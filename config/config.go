@@ -1,11 +1,11 @@
 package config
 
 import (
-	"Wahoo++/core"
-	"Wahoo++/crypto"
-	"Wahoo++/pool"
 	"encoding/json"
 	"fmt"
+	"octopus/core"
+	"octopus/crypto"
+	"octopus/pool"
 	"os"
 	"strconv"
 )

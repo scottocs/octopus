@@ -1,13 +1,13 @@
 package node
 
 import (
-	"Wahoo++/config"
-	"Wahoo++/core"
-	"Wahoo++/crypto"
-	"Wahoo++/logger"
-	"Wahoo++/pool"
-	"Wahoo++/store"
 	"fmt"
+	"octopus/config"
+	"octopus/core"
+	"octopus/crypto"
+	"octopus/logger"
+	"octopus/pool"
+	"octopus/store"
 )
 
 type Node struct {

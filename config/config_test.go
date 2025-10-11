@@ -1,8 +1,8 @@
 package config
 
 import (
-	"Wahoo++/crypto"
 	"fmt"
+	"octopus/crypto"
 	"testing"
 )
 

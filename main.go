@@ -1,9 +1,9 @@
 package main
 
 import (
-	"Wahoo++/config"
-	"Wahoo++/logger"
-	"Wahoo++/node"
+	"octopus/config"
+	"octopus/logger"
+	"octopus/node"
 
 	"github.com/spf13/cobra"
 )

@@ -1,6 +1,6 @@
 package core
 
-import "Wahoo++/crypto"
+import "octopus/crypto"
 
 const (
 	GradeZero = 0

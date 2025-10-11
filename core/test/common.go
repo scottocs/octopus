@@ -1,10 +1,10 @@
 package core
 
 import (
-	"Wahoo++/core"
-	"Wahoo++/crypto"
-	"Wahoo++/logger"
-	"Wahoo++/pool"
+	"octopus/core"
+	"octopus/crypto"
+	"octopus/logger"
+	"octopus/pool"
 	"testing"
 )
 

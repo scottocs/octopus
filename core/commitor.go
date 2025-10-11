@@ -1,7 +1,7 @@
 package core
 
 import (
-	"Wahoo++/logger"
+	"octopus/logger"
 	"sort"
 )
 

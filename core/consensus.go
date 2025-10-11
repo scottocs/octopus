@@ -1,13 +1,13 @@
 package core
 
 import (
-	"Wahoo++/crypto"
-	"Wahoo++/logger"
-	"Wahoo++/network"
-	"Wahoo++/pool"
-	"Wahoo++/store"
 	"fmt"
 	"net"
+	"octopus/crypto"
+	"octopus/logger"
+	"octopus/network"
+	"octopus/pool"
+	"octopus/store"
 	"strings"
 	"sync"
 	"time"

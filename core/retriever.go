@@ -1,9 +1,9 @@
 package core
 
 import (
-	"Wahoo++/crypto"
-	"Wahoo++/logger"
-	"Wahoo++/store"
+	"octopus/crypto"
+	"octopus/logger"
+	"octopus/store"
 	"time"
 )
 

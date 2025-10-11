@@ -1,9 +1,9 @@
 package network
 
 import (
-	"Wahoo++/logger"
 	"io"
 	"net"
+	"octopus/logger"
 )
 
 type NetMessage struct {

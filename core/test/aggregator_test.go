@@ -1,8 +1,8 @@
 package core_test
 
 import (
-	"Wahoo++/config"
-	"Wahoo++/core"
+	"octopus/config"
+	"octopus/core"
 	"testing"
 
 	"github.com/stretchr/testify/assert"

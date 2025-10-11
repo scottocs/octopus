@@ -1,7 +1,7 @@
 package core
 
 import (
-	"Wahoo++/network"
+	"octopus/network"
 	"time"
 )
 

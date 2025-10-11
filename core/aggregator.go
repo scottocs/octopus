@@ -1,7 +1,7 @@
 package core
 
 import (
-	"Wahoo++/crypto"
+	"octopus/crypto"
 )
 
 type Aggregator struct {

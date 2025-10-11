@@ -1,10 +1,10 @@
 package core_test
 
 import (
-	// "Wahoo++/config"
-	// "Wahoo++/core"
-	// "Wahoo++/crypto"
-	// "Wahoo++/network"
+	// "octopus/config"
+	// "octopus/core"
+	// "octopus/crypto"
+	// "octopus/network"
 	// "context"
 	// "sync"
 	"testing"

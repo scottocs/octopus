@@ -1,8 +1,8 @@
 package network_test
 
 import (
-	"Wahoo++/core"
-	"Wahoo++/network"
+	"octopus/core"
+	"octopus/network"
 	"sync"
 	"testing"
 	"time"

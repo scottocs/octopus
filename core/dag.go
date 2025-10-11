@@ -1,7 +1,7 @@
 package core
 
 import (
-	"Wahoo++/logger"
+	"octopus/logger"
 )
 
 type dag struct {
@@ -137,7 +137,7 @@ func (d *dag) handleRefReq(req *refReq) {
 }
 
 func (d *dag) isAnchorReady(curR int) bool {
-	for r := d.commitMark + 2; r <= curR; r+=2 {
+	for r := d.commitMark + 2; r <= curR; r += 2 {
 		if _, ok := d.uncommitted[r]; !ok {
 			return false
 		}
@@ -242,8 +242,6 @@ func (d *dag) run() {
 		switch msg.MsgType() {
 		case ProposeType:
 			d.handleBlockPushReq(msg.(*Block))
-		case RefReqType:
-			d.handleRefReq(msg.(*refReq))
 		case CommitReqType:
 			d.handleCommitReq(msg.(*commitReq))
 		case BlockReqType:

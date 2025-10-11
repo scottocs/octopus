@@ -1,10 +1,10 @@
 package core
 
 import (
-	"Wahoo++/crypto"
-	"Wahoo++/pool"
 	"bytes"
 	"encoding/gob"
+	"octopus/crypto"
+	"octopus/pool"
 	"reflect"
 	"strconv"
 )
@@ -24,35 +24,24 @@ type Slot struct {
 	Height int
 }
 
-type Header struct {
-	Slot      Slot
-	Round     int // Block round
-	FirstRefH int // Height of the first block of round R
-}
-
 type Block struct {
-	Header Header
-	Batch  pool.Batch
-	Ref    []Header
-	Sig    crypto.Signature
+	Slot  Slot
+	Batch pool.Batch
+	Sig   crypto.Signature
 }
 
 func NewBlock(
 	author NodeID,
 	height int,
-	round int,
-	firstH int,
 	batch pool.Batch,
-	ref []Header,
 	sigService *crypto.SigService,
 ) (*Block, error) {
 
 	slot := Slot{author, height}
 
 	block := &Block{
-		Header: Header{slot, round, firstH},
-		Batch:  batch,
-		Ref:    ref,
+		Slot:  slot,
+		Batch: batch,
 	}
 
 	if sig, err := sigService.RequestSignature(block.Hash()); err != nil {
@@ -80,14 +69,14 @@ func (b *Block) Decode(data []byte) error {
 }
 
 func (b *Block) Verify(committee Committee) bool {
-	return b.Sig.Verify(committee.Name(b.Header.Slot.Author), b.Hash())
+	return b.Sig.Verify(committee.Name(b.Slot.Author), b.Hash())
 }
 
 func (b *Block) Hash() crypto.Digest {
 
 	hasher := crypto.NewHasher()
-	hasher.Add(strconv.AppendInt(nil, int64(b.Header.Slot.Author), 2))
-	hasher.Add(strconv.AppendInt(nil, int64(b.Header.Slot.Height), 2))
+	hasher.Add(strconv.AppendInt(nil, int64(b.Slot.Author), 2))
+	hasher.Add(strconv.AppendInt(nil, int64(b.Slot.Height), 2))
 	for _, tx := range b.Batch.Txs {
 		hasher.Add(tx)
 	}
@@ -106,7 +95,7 @@ func (b *Block) MsgType() int {
 // Echo
 type Echo struct {
 	Author NodeID
-	Header Header
+	Slot   Slot
 	Sig    crypto.Signature
 }
 
@@ -117,7 +106,7 @@ func NewEcho(
 ) (*Echo, error) {
 	e := &Echo{
 		Author: author,
-		Header: block.Header,
+		Slot:   block.Slot,
 	}
 	sig, err := sigService.RequestSignature(e.Hash())
 	if err != nil {
@@ -134,8 +123,8 @@ func (msg *Echo) Verify(committee Committee) bool {
 func (msg *Echo) Hash() crypto.Digest {
 	hasher := crypto.NewHasher()
 	hasher.Add(strconv.AppendInt(nil, int64(msg.Author), 2))
-	hasher.Add(strconv.AppendInt(nil, int64(msg.Header.Slot.Author), 2))
-	hasher.Add(strconv.AppendInt(nil, int64(msg.Header.Slot.Height), 2))
+	hasher.Add(strconv.AppendInt(nil, int64(msg.Slot.Author), 2))
+	hasher.Add(strconv.AppendInt(nil, int64(msg.Slot.Height), 2))
 	return hasher.Sum256(nil)
 }
 
@@ -277,21 +266,12 @@ func (msg *LoopBackMsg) MsgType() int {
 
 // Definition for inner messages passed between core, dag and commitor.
 type checkReq struct {
-	items      []Header
-	missRespCh chan<- []Header
+	//items      []Header
+	//missRespCh chan<- []Header
 }
 
 func (r *checkReq) MsgType() int {
 	return CheckReqType
-}
-
-type refReq struct {
-	round     int
-	refRespCh chan<- []Header
-}
-
-func (r *refReq) MsgType() int {
-	return RefReqType
 }
 
 type commitReq struct {
@@ -338,7 +318,6 @@ const (
 
 	// Dag & commiter messages
 	CheckReqType
-	RefReqType
 	CommitReqType
 
 	BlockReqType
