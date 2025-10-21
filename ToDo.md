@@ -12,7 +12,7 @@
 	
 	> crypto/crypto.go
 
-	[kyber/sign/tbls](https://pkg.go.dev/go.dedis.ch/kyber/v3@v3.0.14/sign/tbls) 已实现BLS 阈值签名，其中在set up阶段可以使用 [kyber/share](https://pkg.go.dev/go.dedis.ch/kyber/v3@v3.0.14/share) 中的DKG算法，目前暂不考虑分布式DKG
+	[kyber/sign/tbls](https://pkg.go.dev/go.dedis.ch/kyber/v3@v3.0.14/sign/tbls) 已实现BLS 阈值签名，其中在set up阶段可以使用 [kyber/share](https://pkg.go.dev/go.dedis.ch/kyber/v3@v3.0.14/share) 中的DKG算法，目前暂不考虑动态DKG
 	
 - [ ] Common Coin
 	
@@ -82,6 +82,8 @@
 
   - [ ] Ledger
 
+	> pool/pool.go
+
   - [ ] h_list
 
 - [ ] State
@@ -95,3 +97,6 @@
   - [ ] Handle Message
   - [ ] Network
   - [ ] Run protocol loop
+
+## 5. Dynamic Member
+> 暂不考虑
