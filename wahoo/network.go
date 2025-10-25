@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/gitzhang10/BFT/conn"
+	"github.com/scottocs/octopus/conn"
 )
 
 // start the node to listen for P2P connection

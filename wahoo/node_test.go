@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gitzhang10/BFT/config"
-	"github.com/gitzhang10/BFT/sign"
+	"github.com/scottocs/octopus/config"
+	"github.com/scottocs/octopus/sign"
 )
 
 var clusterAddr = map[string]string{

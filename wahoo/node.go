@@ -9,10 +9,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gitzhang10/BFT/config"
-	"github.com/gitzhang10/BFT/conn"
-	"github.com/gitzhang10/BFT/sign"
 	"github.com/hashicorp/go-hclog"
+	"github.com/scottocs/octopus/config"
+	"github.com/scottocs/octopus/conn"
+	"github.com/scottocs/octopus/sign"
 	"go.dedis.ch/kyber/v3/share"
 )
 

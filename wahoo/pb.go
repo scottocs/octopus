@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/gitzhang10/BFT/conn"
-	"github.com/gitzhang10/BFT/sign"
+	"github.com/scottocs/octopus/conn"
+	"github.com/scottocs/octopus/sign"
 	"go.dedis.ch/kyber/v3/share"
 )
 
@@ -92,7 +92,7 @@ func (c *PB) sendVote(blockSender string, round uint64) {
 	}
 }
 
-//in our design, block2 is emptyblock
+// in our design, block2 is emptyblock
 func (c *PB) broadcastBlock2(block *Block) {
 	err := c.broadcast(ProposalTag, block)
 	if err != nil {
@@ -251,7 +251,7 @@ func (c *PB) tryToOutputBlocks(round uint64, sender string) {
 	c.blockCh <- *block
 }
 
-//an empty block
+// an empty block
 func (c *PB) generateBlock2(round uint64, blockSender string) *Block {
 	return &Block{
 		Sender:       blockSender,
@@ -285,7 +285,7 @@ func (c *PB) broadcast(msgType uint8, msg interface{}) error {
 	return nil
 }
 
-//only send message to one node
+// only send message to one node
 func (c *PB) send(msgType uint8, msg interface{}, target string) error {
 	msgAsBytes, err := encode(msg)
 	if err != nil {

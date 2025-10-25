@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"errors"
-	"github.com/gitzhang10/BFT/conn"
-	"github.com/gitzhang10/BFT/sign"
-	"github.com/hashicorp/go-hclog"
 	"sync"
+
+	"github.com/hashicorp/go-hclog"
+	"github.com/scottocs/octopus/conn"
+	"github.com/scottocs/octopus/sign"
 )
 
 type RbcMsgType map[string]uint8
@@ -28,10 +29,10 @@ type ReliableBroadcaster struct {
 	hashCacheMM          map[uint64]map[string][]byte
 	dataLenCacheMM       map[uint64]map[string]uint64
 
-	name   string
+	name    string
 	rbcName string
-	logger hclog.Logger
-	dataCh chan []byte
+	logger  hclog.Logger
+	dataCh  chan []byte
 }
 
 func (rbcer *ReliableBroadcaster) ReturnDataChan() chan []byte {
@@ -128,8 +129,6 @@ func (rbcer *ReliableBroadcaster) BroadcastVALMsg(priKey ed25519.PrivateKey, dat
 	}
 	return nil
 }
-
-
 
 func (rbcer *ReliableBroadcaster) HandleRBCValMsg(priKey ed25519.PrivateKey, msg *VALMsg) error {
 	connPool := rbcer.connPool

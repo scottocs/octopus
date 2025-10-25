@@ -5,10 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/gitzhang10/BFT/config"
-	"github.com/gitzhang10/BFT/gradeddag"
-	"github.com/gitzhang10/BFT/tusk"
-	"github.com/gitzhang10/BFT/wahoo"
+	"github.com/scottocs/octopus/config"
+	"github.com/scottocs/octopus/wahoo"
 )
 
 var conf *config.Config
@@ -22,36 +20,12 @@ func init() {
 }
 
 func main() {
-	if conf.Protocol == "gradeddag" {
-		startGradedDAG()
-	} else if conf.Protocol == "tusk" {
-		startTusk()
-	} else if conf.Protocol == "wahoo" {
+	if conf.Protocol == "wahoo" {
 		startWahoo()
 	} else {
-		panic(errors.New("the protocol is unknown"))
+		panic(errors.New("the protocol is unknown or not available in this build"))
 	}
 }
-
-func startGradedDAG() {
-	node := gradeddag.NewNode(conf)
-	if err = node.StartP2PListen(); err != nil {
-		panic(err)
-	}
-	// wait for each node to start
-	time.Sleep(time.Second * 5)
-	if err = node.EstablishP2PConns(); err != nil {
-		panic(err)
-	}
-	node.InitCBC(conf)
-	fmt.Println("node starts the GradedDAG!")
-	go node.RunLoop()
-	go node.HandleMsgLoop()
-	go node.CBCOutputBlockLoop()
-	node.DoneOutputLoop()
-
-}
-
 func startWahoo() {
 	node := wahoo.NewNode(conf)
 	if err = node.StartP2PListen(); err != nil {
@@ -67,21 +41,4 @@ func startWahoo() {
 	go node.RunLoop()
 	go node.HandleMsgLoop()
 	node.PBOutputBlockLoop()
-}
-
-func startTusk() {
-	node := tusk.NewNode(conf)
-	if err = node.StartP2PListen(); err != nil {
-		panic(err)
-	}
-	// wait for each node to start
-	time.Sleep(time.Second * 15)
-	if err = node.EstablishP2PConns(); err != nil {
-		panic(err)
-	}
-	node.InitRBC(conf)
-	fmt.Println("node starts the Tusk!")
-	go node.RunLoop()
-	go node.HandleMsgLoop()
-	node.ConstructedBlockLoop()
 }

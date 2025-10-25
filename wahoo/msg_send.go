@@ -3,8 +3,8 @@ package wahoo
 import (
 	"strconv"
 
-	"github.com/gitzhang10/BFT/conn"
-	"github.com/gitzhang10/BFT/sign"
+	"github.com/scottocs/octopus/conn"
+	"github.com/scottocs/octopus/sign"
 )
 
 func (n *Node) broadcastBlock(round uint64) {
@@ -96,7 +96,7 @@ func (n *Node) broadcast(msgType uint8, msg interface{}) error {
 	return nil
 }
 
-//only send message to one node
+// only send message to one node
 func (n *Node) send(msgType uint8, msg interface{}, target string) error {
 	msgAsBytes, err := encode(msg)
 	if err != nil {

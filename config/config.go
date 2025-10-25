@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/gitzhang10/BFT/sign"
+	"github.com/scottocs/octopus/sign"
 	"github.com/spf13/viper"
 	"go.dedis.ch/kyber/v3/share"
 )

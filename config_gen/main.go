@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gitzhang10/BFT/sign"
+	"github.com/scottocs/octopus/sign"
 	"github.com/spf13/viper"
 )
 
