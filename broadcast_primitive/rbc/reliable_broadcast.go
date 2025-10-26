@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/hashicorp/go-hclog"
+	"github.com/scottocs/octopus/broadcast_primitive/utils"
 	"github.com/scottocs/octopus/conn"
 	"github.com/scottocs/octopus/sign"
 )
@@ -72,12 +73,12 @@ func (rbcer *ReliableBroadcaster) BroadcastVALMsg(priKey ed25519.PrivateKey, dat
 	connPool := rbcer.connPool
 
 	// encode the data into n shards
-	shards, err := encode(data, rbcer.n-rbcer.f, rbcer.f)
+	shards, err := utils.Encode(data, rbcer.n-rbcer.f, rbcer.f)
 	if err != nil {
 		return err
 	}
 
-	tree, err := buildMerkleTree(shards)
+	tree, err := utils.BuildMerkleTree(shards)
 	if err != nil {
 		return err
 	}
@@ -86,7 +87,7 @@ func (rbcer *ReliableBroadcaster) BroadcastVALMsg(priKey ed25519.PrivateKey, dat
 
 	branches := make(map[uint8][][]byte, rbcer.n)
 	for i := 0; i < rbcer.n; i++ {
-		branches[uint8(i)], err = getMerkleBranch(tree, i)
+		branches[uint8(i)], err = utils.GetMerkleBranch(tree, i)
 		if err != nil {
 			return err
 		}
@@ -112,7 +113,7 @@ func (rbcer *ReliableBroadcaster) BroadcastVALMsg(priKey ed25519.PrivateKey, dat
 			ShardData:    shards[i],
 		}
 
-		msgAsBytes, err := encodeBytes(valMsg)
+		msgAsBytes, err := utils.EncodeBytes(valMsg)
 		if err != nil {
 			return err
 		}
@@ -149,7 +150,7 @@ func (rbcer *ReliableBroadcaster) HandleRBCValMsg(priKey ed25519.PrivateKey, msg
 		ShardData:    msg.ShardData,
 	}
 
-	msgAsBytes, err := encodeBytes(echoMsg)
+	msgAsBytes, err := utils.EncodeBytes(echoMsg)
 	if err != nil {
 		return err
 	}
@@ -176,7 +177,7 @@ func (rbcer *ReliableBroadcaster) InitMapStructures(dataSN uint64, proposer stri
 	shardCacheMM, ok := rbcer.shardCacheMMM[dataSN]
 	if !ok {
 		rbcer.shardCacheMMM[dataSN] = make(map[string]map[uint8][]byte)
-		shardCacheMM, _ = rbcer.shardCacheMMM[dataSN]
+		shardCacheMM = rbcer.shardCacheMMM[dataSN]
 	}
 	_, ok = shardCacheMM[proposer]
 	if !ok {
@@ -216,13 +217,13 @@ func (rbcer *ReliableBroadcaster) HandleRBCEchoMsg(priKey ed25519.PrivateKey, in
 			"proposer", msg.Proposer, "sender", msg.Sender)
 		return errors.New("merkle branch is empty")
 	}
-	dataHash := genMsgHashSum(msg.ShardData)
+	dataHash := utils.GenMsgHashSum(msg.ShardData)
 	if !bytes.Equal(dataHash, msg.MerkleBranch[0]) {
 		rbcer.logger.Error("shard data does not match the merkle branch", "node", rbcer.name, "dataSN",
 			msg.DataSN, "proposer", msg.Proposer, "sender", msg.Sender)
 		return errors.New("shard data does not match the merkle branch")
 	}
-	calcRootHash, err := rootFromMerkleBranch(msg.MerkleBranch, index)
+	calcRootHash, err := utils.RootFromMerkleBranch(msg.MerkleBranch, index)
 	if err != nil {
 		rbcer.logger.Error("calcRootHash error", "node", rbcer.name, "dataSN", msg.DataSN,
 			"proposer", msg.Proposer, "sender", msg.Sender)
@@ -305,7 +306,7 @@ func (rbcer *ReliableBroadcaster) reconstructData(dataID uint64, proposer string
 	rbcer.cacheLock.Unlock()
 
 	// reconstruct data
-	data, err := decode(shards, rbcer.n-rbcer.f, rbcer.f, int(dataLen))
+	data, err := utils.Decode(shards, rbcer.n-rbcer.f, rbcer.f, int(dataLen))
 	if err != nil {
 		return nil, err
 	}
@@ -334,7 +335,7 @@ func (rbcer *ReliableBroadcaster) BroadcastReadyMsg(priKey ed25519.PrivateKey, d
 		RootHash: rootHash,
 	}
 
-	msgAsBytes, err := encodeBytes(readyMsg)
+	msgAsBytes, err := utils.EncodeBytes(readyMsg)
 	if err != nil {
 		return err
 	}
@@ -376,7 +377,7 @@ func (rbcer *ReliableBroadcaster) HandleRBCReadyMsg(priKey ed25519.PrivateKey, m
 	readyCountM, ok := rbcer.readyCountMM[msg.DataSN]
 	if !ok {
 		rbcer.readyCountMM[msg.DataSN] = make(map[string]int)
-		readyCountM, _ = rbcer.readyCountMM[msg.DataSN]
+		readyCountM = rbcer.readyCountMM[msg.DataSN]
 	}
 	readyCount, ok := readyCountM[msg.Proposer]
 	if !ok {

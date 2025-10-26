@@ -1,8 +1,9 @@
-package rbc
+package utils
 
 import (
 	"bytes"
 	"fmt"
+
 	"github.com/klauspost/reedsolomon"
 )
 
@@ -46,16 +47,16 @@ func decode(shards [][]byte, k, p int, dataLen int) ([]byte, error) {
 	}
 
 	// Verify the shards, reconstruct it if needed
-	if ok, err := enc.Verify(shards); !ok {
-		err = enc.Reconstruct(shards)
-		if err != nil {
+	ok, verr := enc.Verify(shards)
+	if !ok || verr != nil {
+		if err := enc.Reconstruct(shards); err != nil {
 			fmt.Println("Reconstruct failed -", err)
 			return nil, err
 		}
-		ok, err = enc.Verify(shards)
-		if !ok || err != nil {
+		ok, verr = enc.Verify(shards)
+		if !ok || verr != nil {
 			fmt.Println("Verification failed after reconstruction, data likely corrupted.")
-			return nil, err
+			return nil, verr
 		}
 	}
 
@@ -67,3 +68,11 @@ func decode(shards [][]byte, k, p int, dataLen int) ([]byte, error) {
 
 	return buffer.Bytes(), nil
 }
+
+// Exported wrappers for use by other packages
+
+// Encode splits and encodes data into k+p shards using Reed-Solomon.
+func Encode(data []byte, k, p int) ([][]byte, error) { return encode(data, k, p) }
+
+// Decode reconstructs the original data from shards with known original length.
+func Decode(shards [][]byte, k, p, dataLen int) ([]byte, error) { return decode(shards, k, p, dataLen) }

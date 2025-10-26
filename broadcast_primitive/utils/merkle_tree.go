@@ -1,21 +1,22 @@
-package rbc
+package utils
 
 import (
 	"bytes"
 	"errors"
 )
 
-/* build merkle tree from a list of `N` elements:
-	@return: a list of `2*TwoPowerCeil(N)` hashes
-	The root hash is at tree[1], while tree[0] is always blank
-   Example as follows (three elements):
-				tree[1]
-			   /       \
-          tree[2]      tree[3]
-           /    \       /    \
-     tree[4] tree[5] tree[6] tree[7]
-		^		^		^		^
-      elem1    elem2   elem3
+/*
+	 build merkle tree from a list of `N` elements:
+		@return: a list of `2*TwoPowerCeil(N)` hashes
+		The root hash is at tree[1], while tree[0] is always blank
+	   Example as follows (three elements):
+					tree[1]
+				   /       \
+	          tree[2]      tree[3]
+	           /    \       /    \
+	     tree[4] tree[5] tree[6] tree[7]
+			^		^		^		^
+	      elem1    elem2   elem3
 */
 func buildMerkleTree(elems [][]byte) ([][]byte, error) {
 	elemNum := len(elems)
@@ -105,4 +106,17 @@ func merkleBranchVerify(branch [][]byte, rootHash []byte, index int) (bool, erro
 		return false, err
 	}
 	return bytes.Equal(hashComp, rootHash), nil
+}
+
+// Exported wrappers for use by other packages
+
+// BuildMerkleTree builds a Merkle tree from leaf elements and returns the node hashes.
+func BuildMerkleTree(elems [][]byte) ([][]byte, error) { return buildMerkleTree(elems) }
+
+// GetMerkleBranch returns the Merkle branch for a leaf index.
+func GetMerkleBranch(tree [][]byte, index int) ([][]byte, error) { return getMerkleBranch(tree, index) }
+
+// RootFromMerkleBranch computes the Merkle root from a branch and index.
+func RootFromMerkleBranch(branch [][]byte, index int) ([]byte, error) {
+	return rootFromMerkleBranch(branch, index)
 }

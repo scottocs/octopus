@@ -1,4 +1,4 @@
-package rbc
+package utils
 
 import (
 	"bytes"
@@ -74,3 +74,14 @@ func decodeBytes(s []byte, data interface{}) error {
 	}
 	return nil
 }
+
+// Exported wrappers for use by other packages
+
+// GenMsgHashSum returns the SHA-256 hash of data.
+func GenMsgHashSum(data []byte) []byte { return genMsgHashSum(data) }
+
+// EncodeBytes encodes any Go value to JSON bytes.
+func EncodeBytes(data interface{}) ([]byte, error) { return encodeBytes(data) }
+
+// DecodeBytes decodes JSON bytes into the provided pointer value.
+func DecodeBytes(s []byte, data interface{}) error { return decodeBytes(s, data) }

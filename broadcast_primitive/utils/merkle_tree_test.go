@@ -1,4 +1,4 @@
-package rbc
+package utils
 
 import (
 	"bytes"
@@ -126,13 +126,14 @@ func TestMerkleTreeBuildingFour(t *testing.T) {
 
 /*
 Merkle tree example of three elements:
-             tree[1]
-			/       \
-       tree[2]      tree[3]
-        /    \       /    \
-	tree[4] tree[5] tree[6] tree[7]
-	  ^		   ^		^		^
-    elem1    elem2   elem3
+
+	             tree[1]
+				/       \
+	       tree[2]      tree[3]
+	        /    \       /    \
+		tree[4] tree[5] tree[6] tree[7]
+		  ^		   ^		^		^
+	    elem1    elem2   elem3
 */
 func TestGetMerkleBranch(t *testing.T) {
 	elems := [][]byte{[]byte("elem1"), []byte("elem2"), []byte("elem3")}
@@ -154,7 +155,7 @@ func TestGetMerkleBranch(t *testing.T) {
 	branch1_mock := [][]byte{hash4, hash5, hash3}
 	branch1, err := getMerkleBranch(tree, 0)
 	if err != nil {
-
+		t.Fatal(err)
 	}
 	for i, hash := range branch1_mock {
 		if !bytes.Equal(hash, branch1[i]) {
@@ -166,7 +167,7 @@ func TestGetMerkleBranch(t *testing.T) {
 	branch2_mock := [][]byte{hash5, hash4, hash3}
 	branch2, err := getMerkleBranch(tree, 1)
 	if err != nil {
-
+		t.Fatal(err)
 	}
 	for i, hash := range branch2_mock {
 		if !bytes.Equal(hash, branch2[i]) {
@@ -178,7 +179,7 @@ func TestGetMerkleBranch(t *testing.T) {
 	branch3_mock := [][]byte{hash6, hash7, hash2}
 	branch3, err := getMerkleBranch(tree, 2)
 	if err != nil {
-
+		t.Fatal(err)
 	}
 	for i, hash := range branch3_mock {
 		if !bytes.Equal(hash, branch3[i]) {
@@ -195,6 +196,9 @@ func TestMerkleBranchVerify(t *testing.T) {
 	}
 
 	branch, err := getMerkleBranch(tree, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if len(branch) != 3 {
 		t.Fatal("length of branch is wrong")
