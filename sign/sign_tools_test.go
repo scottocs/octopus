@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"fmt"
 	"testing"
+
+	"go.dedis.ch/kyber/v3"
 )
 
-// test if keys created twice are the sanme
+// test if keys created twice are the same
 func TestGenED25519KeysDuplicate(t *testing.T) {
 	privKey1, pubKey1 := GenED25519Keys()
 	privKey2, pubKey2 := GenED25519Keys()
@@ -14,6 +16,47 @@ func TestGenED25519KeysDuplicate(t *testing.T) {
 		fmt.Println("keys generated twice may be the same")
 	} else {
 		fmt.Println("keys generated twice are different")
+	}
+}
+
+
+// test aggregate BLS signatures (multiple signers sign the same message)
+func TestBLSAggregateSignatures(t *testing.T) {
+	n := 3
+	data := []byte("A message for aggregate BLS")
+
+	sigs := make([][]byte, n)
+	pubs := make([]kyber.Point, n)
+
+	for i := 0; i < n; i++ {
+		x, X := GenBLSKeys()
+		pubs[i] = X
+		sig, err := SignBLS(x, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sigs[i] = sig
+	}
+
+	aggSig, err := AggregateBLSSignatures(sigs...)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	aggPub := AggregateBLSPublicKeys(pubs...)
+
+	ok, err := VerifyBLSAggregate(aggPub, data, aggSig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("aggregated BLS signature failed to verify")
+	}
+
+	// negative test: altered data should not verify
+	ok2, err2 := VerifyBLSAggregate(aggPub, []byte("tampered"), aggSig)
+	if err2 == nil && ok2 {
+		t.Fatal("verification should fail for altered message")
 	}
 }
 
@@ -93,8 +136,7 @@ func TestTSVerificationAfterEncoding(t *testing.T) {
 		shareKeyByNodes[i] = <-chs[i]
 	}
 
-	var pubKeyByNode3 []byte
-	pubKeyByNode3 = <-chs[3]
+	var pubKeyByNode3 = <-chs[3]
 
 	// Node0, Node1, Node2: sign the ts partial signature and send to Node3
 	for i := 0; i < 3; i++ {

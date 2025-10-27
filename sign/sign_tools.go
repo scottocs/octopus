@@ -11,12 +11,17 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
+
 	"go.dedis.ch/kyber/v3"
 	"go.dedis.ch/kyber/v3/pairing/bn256"
 	"go.dedis.ch/kyber/v3/share"
 	"go.dedis.ch/kyber/v3/sign/bls"
 	"go.dedis.ch/kyber/v3/sign/tbls"
 )
+
+// -----------------------------
+// Digital Signature Ed25519
+// -----------------------------
 
 // GenED25519Keys generates private and public keys for ED25519 signature.
 func GenED25519Keys() (ed25519.PrivateKey, ed25519.PublicKey) {
@@ -52,6 +57,78 @@ func VerifySignEd25519(publicKey ed25519.PublicKey, data []byte, sig []byte) (bo
 
 	return ed25519.Verify(publicKey, msgHashSum, sig), nil
 }
+
+// -----------------------------
+// Aggregate Signature BLS
+// -----------------------------
+
+// GenBLSKeys generates a BLS key pair (private scalar on G2 and public point on G2).
+// The private key is a kyber.Scalar and the public key is a kyber.Point on G2.
+func GenBLSKeys() (kyber.Scalar, kyber.Point) {
+	suite := bn256.NewSuite()
+	x := suite.G2().Scalar().Pick(suite.RandomStream())
+	X := suite.G2().Point().Mul(x, nil)
+	return x, X
+}
+
+// SignBLS creates a BLS signature on the given message using the private key x.
+// The signature is a point on G1 serialized to bytes.
+func SignBLS(x kyber.Scalar, data []byte) ([]byte, error) {
+	suite := bn256.NewSuite()
+	return bls.Sign(suite, x, data)
+}
+
+// VerifyBLS verifies a single BLS signature with the given public key on the message.
+func VerifyBLS(X kyber.Point, data []byte, sig []byte) (bool, error) {
+	suite := bn256.NewSuite()
+	if err := bls.Verify(suite, X, data, sig); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// AggregateBLSSignatures aggregates multiple BLS signatures (all on the same message)
+// into a single signature by summing the points on G1.
+func AggregateBLSSignatures(sigs ...[]byte) ([]byte, error) {
+	suite := bn256.NewSuite()
+	return bls.AggregateSignatures(suite, sigs...)
+}
+
+// AggregateBLSPublicKeys aggregates multiple public keys (G2 points) into a single public key
+// for verifying a multisignature on a single message.
+func AggregateBLSPublicKeys(keys ...kyber.Point) kyber.Point {
+	suite := bn256.NewSuite()
+	return bls.AggregatePublicKeys(suite, keys...)
+}
+
+// VerifyBLSAggregate verifies an aggregated signature against an aggregated public key
+// for the case where all signers signed the same message.
+func VerifyBLSAggregate(aggPub kyber.Point, data []byte, aggSig []byte) (bool, error) {
+	suite := bn256.NewSuite()
+	if err := bls.Verify(suite, aggPub, data, aggSig); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// EncodeBLSPublicKey encodes a G2 public key to bytes.
+func EncodeBLSPublicKey(X kyber.Point) ([]byte, error) {
+	return X.MarshalBinary()
+}
+
+// DecodeBLSPublicKey decodes bytes into a G2 public key point.
+func DecodeBLSPublicKey(data []byte) (kyber.Point, error) {
+	suite := bn256.NewSuite()
+	X := suite.G2().Point()
+	if err := X.UnmarshalBinary(data); err != nil {
+		return nil, err
+	}
+	return X, nil
+}
+
+// -----------------------------
+// Threshold Signature BLS (t-n)
+// -----------------------------
 
 // GenTSKeys generate private and public keys for threshold signature.
 // @t: the number of threshold (e.g., 2f+1 in BFT).
