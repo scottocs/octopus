@@ -1,6 +1,7 @@
 package conn
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -22,7 +23,7 @@ type Address struct {
 	Code     int
 }
 
-var typesMap map[uint8]string
+// var typesMap map[uint8]string
 
 // TestSimpleComm tests if node1 (addr1, client) can connect to node2 (addr2, server) correctly
 // And if node1 can send message of type 'MsgType1' to node2
@@ -43,15 +44,19 @@ func TestSimpleComm(t *testing.T) {
 	defer tran1.Close()
 
 	// Listen for a request
+	errCh := make(chan error, 1)
 	go func() {
 		msgWithSig := <-tran1.msgCh
 		receivedPerson, ok := msgWithSig.Msg.(Person)
 		if !ok {
-			t.Fatal("received msg is not of type: Person")
+			errCh <- fmt.Errorf("received msg is not of type: Person")
+			return
 		}
 		if receivedPerson.Name != person.Name || receivedPerson.Age != person.Age {
-			t.Fatal("received person does not match the original one")
+			errCh <- fmt.Errorf("received person does not match the original one")
+			return
 		}
+		errCh <- nil
 	}()
 
 	addr2 := "127.0.0.1:9999"
@@ -61,11 +66,11 @@ func TestSimpleComm(t *testing.T) {
 
 	conn, err := tran2.GetConn(addr1)
 	if err != nil {
-		t.Errorf(err.Error())
+		t.Fatalf("GetConn error: %v", err)
 	}
 
 	if err := SendMsg(conn, personLabel, &person, nil); err != nil {
-		t.Errorf(err.Error())
+		t.Fatalf("SendMsg error: %v", err)
 	}
 
 	time.Sleep(time.Second)
