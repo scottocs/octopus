@@ -1,0 +1,336 @@
+package cbc
+
+import (
+	"crypto/ed25519"
+	"errors"
+	"strconv"
+	"sync"
+
+	"github.com/hashicorp/go-hclog"
+	"github.com/scottocs/octopus/broadcast_primitive/utils"
+	"github.com/scottocs/octopus/conn"
+	"github.com/scottocs/octopus/sign"
+	"go.dedis.ch/kyber/v3/share"
+)
+
+// Implementation of CBC using BLS threshold signatures
+
+// Echo Broadcast[Rei94]
+// 	upon c-broadcast(m): 												// only Ps
+// 		send message (SEND, m) to all
+// 	upon receiving a message (SEND, m) from Ps:
+// 		σ ← sign_i(ECHO‖s‖m)
+// 		send message (ECHO, m, σ) to Ps
+// 	upon receiving (n+f+1)/2 messages (ECHO, m, σ_j) with valid σ_j:	// only Ps
+//		let Σ be the list of all received signatures σ_j
+// 		send message (FINAL, m, Σ) to all
+// 	upon receiving a message (FINAL, m, Σ) from Ps with d ((n+f+1)/2) valid signatures in Σ:
+// 		c-deliver(m)
+
+// If using aggregate signatures, the message complexity is O(n^2) because we need to send bitmaps of signers in FINAL messages. But with TS, we can achieve O(n) message complexity.
+
+type CbcMsgType map[string]uint8
+
+type ConsistentBroadcaster struct {
+	name                 string
+	cbcName              string
+	addrWithPort         string
+	clusterAddr          map[string]string // name -> addr
+	clusterPort          map[string]int    // name -> port
+	clusterAddrWithPorts map[string]uint8  // addr:port -> index
+	connPool             *conn.NetworkTransport
+	msgTypes             CbcMsgType
+
+	// parameters
+	n int
+	f int
+	t int // threshold parameter for TS (t=2f+1 assume n=3f+1)
+
+	// threshold signature keys
+	tsPub  *share.PubPoly
+	tsPriv *share.PriShare
+
+	// state
+	lock           sync.Mutex
+	echoSigs       map[uint64]map[string][][]byte        // DataSN -> Proposer -> partial sig list
+	echoFromSender map[uint64]map[string]map[string]bool // DataSN -> Proposer -> sender -> seen
+	valCache       map[uint64]map[string][]byte          // DataSN -> Proposer -> data
+	finalSent      map[uint64]map[string]bool            // proposer-only: whether FINAL was sent
+	delivered      map[uint64]map[string]bool            // whether delivered already
+
+	logger hclog.Logger
+	dataCh chan []byte
+}
+
+func (c *ConsistentBroadcaster) ReturnDataChan() chan []byte { return c.dataCh }
+
+// NewCBCer constructs a CBC instance.
+func NewCBCer(name, cbcName, addrWithPort string,
+	clusterAddr map[string]string,
+	clusterPort map[string]int,
+	clusterAddrWithPorts map[string]uint8,
+	msgTypes CbcMsgType,
+	connPool *conn.NetworkTransport,
+	f, n, t, logLevel int,
+	tsPub *share.PubPoly,
+	tsPriv *share.PriShare,
+) *ConsistentBroadcaster {
+	return &ConsistentBroadcaster{
+		name:                 name,
+		cbcName:              cbcName,
+		addrWithPort:         addrWithPort,
+		clusterAddr:          clusterAddr,
+		clusterPort:          clusterPort,
+		clusterAddrWithPorts: clusterAddrWithPorts,
+		connPool:             connPool,
+		msgTypes:             msgTypes,
+		f:                    f,
+		n:                    n,
+		t:                    t,
+		tsPub:                tsPub,
+		tsPriv:               tsPriv,
+		echoSigs:             make(map[uint64]map[string][][]byte),
+		echoFromSender:       make(map[uint64]map[string]map[string]bool),
+		valCache:             make(map[uint64]map[string][]byte),
+		finalSent:            make(map[uint64]map[string]bool),
+		delivered:            make(map[uint64]map[string]bool),
+		logger: hclog.New(&hclog.LoggerOptions{
+			Name:   "BFT-cbc",
+			Output: hclog.DefaultOutput,
+			Level:  hclog.Level(logLevel),
+		}),
+		dataCh: make(chan []byte),
+	}
+}
+
+// ensure maps exist
+func (c *ConsistentBroadcaster) ensureMaps(sn uint64, proposer string) {
+	if _, ok := c.echoSigs[sn]; !ok {
+		c.echoSigs[sn] = make(map[string][][]byte)
+	}
+	if _, ok := c.echoFromSender[sn]; !ok {
+		c.echoFromSender[sn] = make(map[string]map[string]bool)
+	}
+	if _, ok := c.echoFromSender[sn][proposer]; !ok {
+		c.echoFromSender[sn][proposer] = make(map[string]bool)
+	}
+	if _, ok := c.valCache[sn]; !ok {
+		c.valCache[sn] = make(map[string][]byte)
+	}
+	if _, ok := c.finalSent[sn]; !ok {
+		c.finalSent[sn] = make(map[string]bool)
+	}
+	if _, ok := c.delivered[sn]; !ok {
+		c.delivered[sn] = make(map[string]bool)
+	}
+}
+
+func (c *ConsistentBroadcaster) quorum() int {
+	// quorum is 2f+1 assume n=3f+1
+	return 2*c.f + 1
+}
+
+func (c *ConsistentBroadcaster) echoDigestBytes(proposer string, sn uint64, data []byte) ([]byte, error) {
+	digest := EchoDigest{
+		Tag:      "ECHO",
+		Cbcname:  c.cbcName,
+		Proposer: proposer,
+		DataSN:   sn,
+		Data:     data,
+	}
+	return utils.EncodeBytes(digest)
+}
+
+// BroadcastVALMsg: proposer sends (VAL, data) to all.
+func (c *ConsistentBroadcaster) BroadcastVALMsg(priKey ed25519.PrivateKey, dataSN uint64, data []byte) error {
+	msgType, ok := c.msgTypes["VAL"]
+	if !ok {
+		return errors.New("type of 'VAL' is not defined")
+	}
+	val := VALMsg{Cbcname: c.cbcName, Proposer: c.name, DataSN: dataSN, Data: data}
+	payload, err := utils.EncodeBytes(val)
+	if err != nil {
+		return err
+	}
+	sig := sign.SignEd25519(priKey, payload)
+	for name, addr := range c.clusterAddr {
+		_ = name // iteration order; not used here beyond building address
+		port := c.clusterPort[name]
+		target := addr + ":" + strconv.Itoa(port)
+		netConn, err := c.connPool.GetConn(target)
+		if err != nil {
+			return err
+		}
+		if err := conn.SendMsg(netConn, msgType, val, sig); err != nil {
+			return err
+		}
+		if err := c.connPool.ReturnConn(netConn); err != nil {
+			return err
+		}
+	}
+	// cache own VAL in case FINAL assembly needs it
+	c.lock.Lock()
+	c.ensureMaps(dataSN, c.name)
+	c.valCache[dataSN][c.name] = data
+	c.lock.Unlock()
+	return nil
+}
+
+// HandleCBCValMsg: upon receiving VAL from proposer, sign and send ECHO back to proposer only.
+func (c *ConsistentBroadcaster) HandleCBCValMsg(priKey ed25519.PrivateKey, msg *VALMsg) error {
+	// compute digest to sign
+	digestBytes, err := c.echoDigestBytes(msg.Proposer, msg.DataSN, msg.Data)
+	if err != nil {
+		return err
+	}
+	// create TS partial signature
+	if c.tsPriv == nil {
+		return errors.New("ts private key not set")
+	}
+	parSig := sign.SignTSPartial(c.tsPriv, digestBytes)
+
+	echo := ECHOMsg{
+		Cbcname:    c.cbcName,
+		Sender:     c.name,
+		Proposer:   msg.Proposer,
+		DataSN:     msg.DataSN,
+		PartialSig: parSig,
+	}
+
+	payload, err := utils.EncodeBytes(echo)
+	if err != nil {
+		return err
+	}
+	sig := sign.SignEd25519(priKey, payload)
+
+	// send only to proposer
+	addr, ok1 := c.clusterAddr[msg.Proposer]
+	port, ok2 := c.clusterPort[msg.Proposer]
+	if !ok1 || !ok2 {
+		return errors.New("unknown proposer address")
+	}
+	target := addr + ":" + strconv.Itoa(port)
+	netConn, err := c.connPool.GetConn(target)
+	if err != nil {
+		return err
+	}
+	if err := conn.SendMsg(netConn, c.msgTypes["ECHO"], echo, sig); err != nil {
+		return err
+	}
+	if err := c.connPool.ReturnConn(netConn); err != nil {
+		return err
+	}
+	return nil
+}
+
+// HandleCBCEchoMsg: proposer collects partial signatures; once quorum achieved, assemble and broadcast FINAL to all.
+func (c *ConsistentBroadcaster) HandleCBCEchoMsg(priKey ed25519.PrivateKey, msg *ECHOMsg) error {
+	// only proposer for this instance should aggregate
+	if msg.Proposer != c.name {
+		// ignore echoes not addressed to us
+		return nil
+	}
+	c.lock.Lock()
+	c.ensureMaps(msg.DataSN, msg.Proposer)
+	// de-dup senders
+	if c.echoFromSender[msg.DataSN][msg.Proposer][msg.Sender] {
+		c.lock.Unlock()
+		return nil
+	}
+	c.echoFromSender[msg.DataSN][msg.Proposer][msg.Sender] = true
+	c.echoSigs[msg.DataSN][msg.Proposer] = append(c.echoSigs[msg.DataSN][msg.Proposer], msg.PartialSig)
+	// ensure we have the value (from our own VAL)
+	data := c.valCache[msg.DataSN][msg.Proposer]
+	// if data not cached (e.g., proposer restarted), cannot proceed yet
+	haveData := (data != nil)
+	count := len(c.echoSigs[msg.DataSN][msg.Proposer])
+	need := c.quorum()
+	alreadySent := c.finalSent[msg.DataSN][msg.Proposer]
+	c.lock.Unlock()
+
+	if alreadySent || !haveData || count < need {
+		return nil
+	}
+
+	// try to assemble final signature
+	digestBytes, err := c.echoDigestBytes(msg.Proposer, msg.DataSN, data)
+	if err != nil {
+		return err
+	}
+	var intact []byte
+	var assembleErr error
+	// Recover may fail if some partials are invalid; try subsets up to a few attempts
+	c.lock.Lock()
+	partials := append([][]byte(nil), c.echoSigs[msg.DataSN][msg.Proposer]...)
+	c.lock.Unlock()
+
+	// Use as-is first
+	intact = sign.AssembleIntactTSPartial(partials, c.tsPub, digestBytes, c.t, c.n)
+	// Verify
+	ok, verr := sign.VerifyTS(c.tsPub, digestBytes, intact)
+	if verr != nil || !ok {
+		assembleErr = errors.New("failed to verify assembled TS signature")
+	}
+	if assembleErr != nil {
+		return assembleErr
+	}
+
+	// broadcast FINAL
+	return c.broadcastFINAL(priKey, msg.DataSN, msg.Proposer, data, intact)
+}
+
+func (c *ConsistentBroadcaster) broadcastFINAL(priKey ed25519.PrivateKey, dataSN uint64, proposer string, data []byte, finalSig []byte) error {
+	msgType, ok := c.msgTypes["FINAL"]
+	if !ok {
+		return errors.New("type of 'FINAL' is not defined")
+	}
+	fin := FINALMsg{Cbcname: c.cbcName, Sender: c.name, Proposer: proposer, DataSN: dataSN, Data: data, FinalSig: finalSig}
+	payload, err := utils.EncodeBytes(fin)
+	if err != nil {
+		return err
+	}
+	sig := sign.SignEd25519(priKey, payload)
+	for name, addr := range c.clusterAddr {
+		port := c.clusterPort[name]
+		target := addr + ":" + strconv.Itoa(port)
+		netConn, err := c.connPool.GetConn(target)
+		if err != nil {
+			return err
+		}
+		if err := conn.SendMsg(netConn, msgType, fin, sig); err != nil {
+			return err
+		}
+		if err := c.connPool.ReturnConn(netConn); err != nil {
+			return err
+		}
+	}
+	c.lock.Lock()
+	c.ensureMaps(dataSN, proposer)
+	c.finalSent[dataSN][proposer] = true
+	c.lock.Unlock()
+	return nil
+}
+
+// HandleCBCFinalMsg: upon receiving FINAL with a valid aggregated TS signature, deliver data.
+func (c *ConsistentBroadcaster) HandleCBCFinalMsg(msg *FINALMsg) error {
+	// verify TS signature over the same digest
+	digestBytes, err := c.echoDigestBytes(msg.Proposer, msg.DataSN, msg.Data)
+	if err != nil {
+		return err
+	}
+	ok, verr := sign.VerifyTS(c.tsPub, digestBytes, msg.FinalSig)
+	if verr != nil || !ok {
+		return errors.New("invalid FINAL threshold signature")
+	}
+	c.lock.Lock()
+	c.ensureMaps(msg.DataSN, msg.Proposer)
+	if c.delivered[msg.DataSN][msg.Proposer] {
+		c.lock.Unlock()
+		return nil
+	}
+	c.delivered[msg.DataSN][msg.Proposer] = true
+	c.lock.Unlock()
+	// deliver
+	c.dataCh <- msg.Data
+	return nil
+}
