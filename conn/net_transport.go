@@ -5,14 +5,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/hashicorp/go-hclog"
-	"github.com/hashicorp/go-msgpack/codec"
 	"io"
 	"net"
 	"os"
 	"reflect"
 	"sync"
 	"time"
+
+	"github.com/hashicorp/go-hclog"
+	"github.com/hashicorp/go-msgpack/codec"
 )
 
 var (
@@ -176,10 +177,13 @@ func (n *NetworkTransport) handleMsg(r *bufio.Reader, dec *codec.Decoder) error 
 	if !ok {
 		return errors.New(fmt.Sprintf("type of the msg (%d) is unknown", rpcType))
 	}
-	msgBody := reflect.Zero(reflectedType).Interface()
-	if err := dec.Decode(&msgBody); err != nil {
+	// Allocate a new instance of the reflected type and decode into it to ensure addressability
+	msgPtr := reflect.New(reflectedType).Interface()
+	if err := dec.Decode(msgPtr); err != nil {
 		return err
 	}
+	// Dereference pointer to obtain the concrete value
+	msgBody := reflect.ValueOf(msgPtr).Elem().Interface()
 
 	var sig []byte
 	if err := dec.Decode(&sig); err != nil {
