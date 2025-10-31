@@ -44,7 +44,7 @@ type ConsistentBroadcaster struct {
 	// parameters
 	n int
 	f int
-	t int // threshold parameter for TS (t=2f+1 assume n=3f+1)
+	t int // threshold parameter for TS (t=n-f assume n=3f+1)
 
 	// threshold signature keys
 	tsPub  *share.PubPoly
