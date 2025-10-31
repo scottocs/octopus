@@ -126,8 +126,8 @@ func (c *ConsistentBroadcaster) ensureMaps(sn uint64, proposer string) {
 }
 
 func (c *ConsistentBroadcaster) quorum() int {
-	// quorum is 2f+1 assume n=3f+1
-	return 2*c.f + 1
+	// quorum is n-f assume n=3f+1
+	return c.n - c.f
 }
 
 func (c *ConsistentBroadcaster) echoDigestBytes(proposer string, sn uint64, data []byte) ([]byte, error) {
