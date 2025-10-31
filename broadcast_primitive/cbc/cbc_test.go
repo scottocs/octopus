@@ -1,0 +1,163 @@
+package cbc
+
+import (
+	"context"
+	"crypto/ed25519"
+	"net"
+	"reflect"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/scottocs/octopus/conn"
+	"github.com/scottocs/octopus/sign"
+)
+
+// helper to create a transport bound to a temp port
+func newTestTransport(t *testing.T, types map[uint8]reflect.Type) *conn.NetworkTransport {
+	t.Helper()
+	trans, err := conn.NewTCPTransport("127.0.0.1:0", 2*time.Second, nil, 8, types)
+	if err != nil {
+		t.Fatalf("failed to create transport: %v", err)
+	}
+	// touch channel to ensure initialized
+	trans.MsgChan()
+	return trans
+}
+
+// start a per-node dispatcher that routes incoming messages to the proper CBC handlers
+func startCBCDispatcher(ctx context.Context, cbcer *ConsistentBroadcaster, trans *conn.NetworkTransport, pri ed25519.PrivateKey) {
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case msgWithSig := <-trans.MsgChan():
+				switch m := msgWithSig.Msg.(type) {
+				case VALMsg:
+					_ = cbcer.HandleCBCValMsg(pri, &m)
+				case ECHOMsg:
+					_ = cbcer.HandleCBCEchoMsg(pri, &m)
+				case FINALMsg:
+					_ = cbcer.HandleCBCFinalMsg(&m)
+				}
+			}
+		}
+	}()
+}
+
+func TestCBC4Nodes(t *testing.T) {
+	// Focus: CBC with 3 correct nodes and 1 crashed node.
+	// Expectation: all 3 correct nodes eventually deliver (commit) the proposer message.
+
+	// message type id mapping and reflection types for conn decoder
+	types := map[uint8]reflect.Type{
+		1: reflect.TypeOf(VALMsg{}),
+		2: reflect.TypeOf(ECHOMsg{}),
+		3: reflect.TypeOf(FINALMsg{}),
+	}
+	msgTypes := CbcMsgType{"VAL": 1, "ECHO": 2, "FINAL": 3}
+
+	n := 4
+	f := 1
+	tParam := n - f // threshold for TS
+
+	// create transports and collect addresses
+	transports := make([]*conn.NetworkTransport, n)
+	addrs := make([]string, n)
+	for i := 0; i < n; i++ {
+		transports[i] = newTestTransport(t, types)
+		addrs[i] = transports[i].LocalAddr()
+	}
+
+	// cluster maps
+	clusterAddr := make(map[string]string, n)         // name -> host
+	clusterPort := make(map[string]int, n)            // name -> port
+	clusterAddrWithPorts := make(map[string]uint8, n) // addr:port -> index
+	for i, ap := range addrs {
+		host, portStr, err := net.SplitHostPort(ap)
+		if err != nil {
+			t.Fatalf("invalid local addr %q: %v", ap, err)
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil {
+			t.Fatalf("invalid port in %q: %v", ap, err)
+		}
+		name := ap // use address string as node identity
+		clusterAddr[name] = host
+		clusterPort[name] = port
+		clusterAddrWithPorts[ap] = uint8(i)
+	}
+
+	// threshold signature keys
+	shares, tsPub := sign.GenTSKeys(tParam, n)
+
+	// keys and cbc instances
+	pris := make([]ed25519.PrivateKey, n)
+	cbcers := make([]*ConsistentBroadcaster, n)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	for i := range n {
+		pri, _ := sign.GenED25519Keys()
+		pris[i] = pri
+		name := addrs[i]
+		cbcers[i] = NewCBCer(name, "test-cbc", addrs[i], clusterAddr, clusterPort, clusterAddrWithPorts,
+			msgTypes, transports[i], f, n, tParam, 4, tsPub, shares[i])
+	}
+
+	// Simulate one crashed (silent) node: do NOT start its dispatcher.
+	crashedIdx := 3
+	for i := range n {
+		if i == crashedIdx {
+			continue
+		}
+		startCBCDispatcher(ctx, cbcers[i], transports[i], pris[i])
+	}
+
+	// proposer broadcasts from a correct node
+	proposer := 0
+	data := []byte("hello consistent broadcast")
+	dataSN := uint64(1)
+	if err := cbcers[proposer].BroadcastVALMsg(pris[proposer], dataSN, data); err != nil {
+		t.Fatalf("BroadcastVALMsg failed: %v", err)
+	}
+
+	// Verify the 3 correct nodes eventually deliver (receive on dataCh).
+	type result struct {
+		idx int
+		ok  bool
+		err error
+	}
+	resCh := make(chan result, n-1)
+	timeout := 8 * time.Second
+
+	for i := 0; i < n; i++ {
+		if i == crashedIdx {
+			continue
+		}
+		i := i
+		go func() {
+			select {
+			case <-cbcers[i].ReturnDataChan():
+				resCh <- result{idx: i, ok: true, err: nil}
+			case <-time.After(timeout):
+				resCh <- result{idx: i, ok: false, err: context.DeadlineExceeded}
+			}
+		}()
+	}
+
+	committed := 0
+	for committed < n-1 { // expect 3 commits
+		r := <-resCh
+		if !r.ok {
+			t.Fatalf("node %d did not deliver within timeout: %v", r.idx, r.err)
+		}
+		committed++
+	}
+
+	// cleanup transports
+	for _, tr := range transports {
+		_ = tr.Close()
+	}
+}
