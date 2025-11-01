@@ -61,12 +61,9 @@
 	func VerifyTS(pubPoly *share.PubPoly, data []byte, intactSig []byte) (bool, error)
 	```
 	
-- [ ] Common Coin
+- [x] Common Coin
 	
 	> broadcast_primitive/aba/commoncoin.go
-	
-	基于已实现的 Threshold Signature 实现CC,可参考 [Alea-BFT的CC实现](https://github.com/MatheusFranco99/ssv/tree/main/protocol/v2_alea/alea/instance)
-
 
 
 ## 2. Network Layer               
@@ -133,11 +130,9 @@
 	
 	> broadcast_primitive/rbc/rbc.go
 
-- [ ] Asynchronous Binary Agreement
+- [x] Asynchronous Binary Agreement
 	
-	> broadcast_primitive/rbc/aba.go
-	
-	可参考 [Alea-BFT的ABA实现](https://github.com/MatheusFranco99/ssv/tree/main/protocol/v2_alea/alea/instance)
+	> broadcast_primitive/aba/aba.go
 	
 	
 
