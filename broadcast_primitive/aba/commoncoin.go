@@ -146,8 +146,8 @@ func (cc *CommonCoinContainer) ReconstructSignatureAndVerify(msg []byte) ([]byte
 }
 
 // ComputeCommonCoinMessage builds the domain-separated coin message.
-func ComputeCommonCoinMessage(instanceID string, height, round uint64) []byte {
-	return []byte(fmt.Sprintf("ABACommonCoin|%s|%d|%d", instanceID, height, round))
+func ComputeCommonCoinMessage(instanceID string, round uint64) []byte {
+	return []byte(fmt.Sprintf("ABACommonCoin|%s|%d", instanceID, round))
 }
 
 // SignCommonCoinShare creates a partial threshold signature for the coin message using a private share.

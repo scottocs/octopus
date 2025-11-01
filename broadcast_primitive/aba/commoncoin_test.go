@@ -16,7 +16,7 @@ func TestCommonCoin4Nodes(t *testing.T) {
 	shares, pub := sign.GenTSKeys(tParam, n)
 
 	// Build the shared coin message
-	msg := ComputeCommonCoinMessage("inst-1", 1, 1)
+	msg := ComputeCommonCoinMessage("inst-1", 1)
 
 	// Simulate node3 as crashed (no share)
 	crashed := 3
