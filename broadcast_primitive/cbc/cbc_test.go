@@ -139,7 +139,12 @@ func TestCBC4Nodes(t *testing.T) {
 		i := i
 		go func() {
 			select {
-			case <-cbcers[i].ReturnDataChan():
+			case commitMsg := <-cbcers[i].ReturnDataChan():
+				// verify committed data correctness
+				if !reflect.DeepEqual(commitMsg, data) {
+					resCh <- result{idx: i, ok: false, err: nil}
+					return
+				}
 				resCh <- result{idx: i, ok: true, err: nil}
 			case <-time.After(timeout):
 				resCh <- result{idx: i, ok: false, err: context.DeadlineExceeded}

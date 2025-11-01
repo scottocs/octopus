@@ -122,7 +122,12 @@ func TestRBC4Nodes(t *testing.T) {
 		i := i
 		go func() {
 			select {
-			case <-rbcers[i].ReturnDataChan(): // committed(data reconstructed)
+			case commitMsg := <-rbcers[i].ReturnDataChan(): // committed(data reconstructed)
+				// verify committed data correctness
+				if !reflect.DeepEqual(commitMsg, data) {
+					resCh <- result{idx: i, ok: false, err: nil}
+					return
+				}
 				resCh <- result{idx: i, ok: true, err: nil}
 			case <-time.After(timeout): // timeout
 				resCh <- result{idx: i, ok: false, err: context.DeadlineExceeded}
