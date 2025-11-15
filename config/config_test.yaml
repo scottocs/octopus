@@ -1,4 +1,9 @@
 batch_size: 100
+cluster_index:
+    node0: 0
+    node1: 1
+    node2: 2
+    node3: 3
 cluster_ips:
     node0: 192.168.5.10
     node1: 192.168.5.11

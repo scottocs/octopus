@@ -12,6 +12,7 @@ func TestConfigRead(t *testing.T) {
 	}
 
 	fmt.Println("name:", config.Name)
+	fmt.Println("clusterIndex:", config.ClusterIndex)
 	fmt.Println("clusterPort:", config.ClusterPort)
 	fmt.Println("clusterAddr:", config.ClusterAddr)
 	fmt.Println("clusterAddrWithPorts:", config.ClusterAddrWithPorts)

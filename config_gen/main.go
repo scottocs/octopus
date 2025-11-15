@@ -58,6 +58,17 @@ func main() {
 	leaderCount := 1  // the number of nodes in first machine
 	ProcessCount := 1 // the number of nodes in other machines
 
+	// deal with index as a string map
+	IndexMapInterface := viperRead.GetStringMap("index")
+	clusterIndex := make(map[string]int)
+	for name, index := range IndexMapInterface {
+		if indexAsInt, ok := index.(int); ok {
+			clusterIndex[name] = indexAsInt
+		} else {
+			panic("index in the config file cannot be decoded correctly")
+		}
+	}
+
 	// deal with cluster as a string map
 	ClusterMapInterface := viperRead.GetStringMap("IPs")
 	clusterMapInterface := make(map[string]string)
@@ -214,6 +225,7 @@ func main() {
 			viperWrite.Set("TSPubKey", hex.EncodeToString(tsPubKeyAsBytes))
 			viperWrite.Set("log_level", logLevel)
 			viperWrite.Set("cluster_ips", clusterMapInterface)
+			viperWrite.Set("cluster_index", clusterIndex)
 			viperWrite.Set("round", round)
 			viperWrite.Set("protocol", protocol)
 

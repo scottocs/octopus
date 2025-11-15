@@ -6,6 +6,11 @@
 #   - Nest keys where appropriate, and sort alphabetically for easier parsing.
 #
 ################################################################################
+index:
+  node0: 0
+  node1: 1
+  node2: 2
+  node3: 3
 IPs:
   node0: 192.168.1.2
   node1: 192.168.1.3

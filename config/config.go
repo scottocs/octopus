@@ -20,6 +20,7 @@ import (
 type Config struct {
 	Name                 string
 	MaxPool              int
+	ClusterIndex         map[string]int // map from name to proposer index
 	ClusterAddr          map[string]string // map from name to address
 	ClusterPort          map[string]int    // map from name to port
 	ClusterAddrWithPorts map[string]uint8
@@ -37,11 +38,12 @@ type Config struct {
 }
 
 // NewConfig creates a new variable of type Config for test
-func New(name string, maxPool int, clusterAddr map[string]string, clusterPort map[string]int,
+func New(name string, maxPool int, clusterIndex map[string]int, clusterAddr map[string]string, clusterPort map[string]int,
 	rpcPort map[string]int, clusterAddrWithPorts map[string]uint8, rpcAddrWithPorts map[string]uint8, publicKeyMap map[string]ed25519.PublicKey, privateKey ed25519.PrivateKey, tsPublicKey *share.PubPoly, tsPrivateKey *share.PriShare, logLevel int, isFaulty bool, batchSize int, round int) *Config {
 	return &Config{
 		Name:                 name,
 		MaxPool:              maxPool,
+		ClusterIndex:         clusterIndex,
 		ClusterAddr:          clusterAddr,
 		ClusterPort:          clusterPort,
 		RPCPort:              rpcPort,
@@ -115,8 +117,10 @@ func LoadConfig(configPrefix, configName string) (*Config, error) {
 
 	peersP2PPortMapString := viperConfig.GetStringMap("peers_p2p_port")
 	peersIPsMapString := viperConfig.GetStringMap("cluster_ips")
+	peersIndexMapString := viperConfig.GetStringMap("cluster_index")
 	pubKeyMapString := viperConfig.GetStringMap("cluster_pubkeyed")
 	pubKeyMap := make(map[string]ed25519.PublicKey, len(pubKeyMapString))
+	clusterIndex := make(map[string]int, len(pubKeyMapString))
 	clusterAddr := make(map[string]string, len(pubKeyMapString))
 	clusterPort := make(map[string]int, len(pubKeyMapString))
 	clusterAddrWithPorts := make(map[string]uint8, len(pubKeyMapString))
@@ -124,6 +128,7 @@ func LoadConfig(configPrefix, configName string) (*Config, error) {
 	for name, pkAsInterface := range pubKeyMapString {
 		clusterPort[name] = peersP2PPortMapString[name].(int)
 		clusterAddr[name] = peersIPsMapString[name].(string)
+		clusterIndex[name] = peersIndexMapString[name].(int)
 		if pkAsString, ok := pkAsInterface.(string); ok {
 			pubKey, err := hex.DecodeString(pkAsString)
 			if err != nil {
@@ -144,6 +149,7 @@ func LoadConfig(configPrefix, configName string) (*Config, error) {
 	}
 
 	conf.PublicKeyMap = pubKeyMap
+	conf.ClusterIndex = clusterIndex
 	conf.ClusterPort = clusterPort
 	conf.ClusterAddr = clusterAddr
 	conf.ClusterAddrWithPorts = clusterAddrWithPorts
