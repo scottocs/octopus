@@ -31,6 +31,11 @@ import (
 
 type CbcMsgType map[string]uint8
 
+type Decision struct {
+	Data     []byte
+	FinalSig []byte
+}
+
 type ConsistentBroadcaster struct {
 	name                 string
 	cbcName              string
@@ -59,10 +64,10 @@ type ConsistentBroadcaster struct {
 	delivered      map[uint64]map[string]bool            // whether delivered already
 
 	logger hclog.Logger
-	dataCh chan []byte
+	dataCh chan Decision
 }
 
-func (c *ConsistentBroadcaster) ReturnDataChan() chan []byte { return c.dataCh }
+func (c *ConsistentBroadcaster) ReturnDataChan() chan Decision { return c.dataCh }
 
 // NewCBCer constructs a CBC instance.
 func NewCBCer(name, cbcName, addrWithPort string,
@@ -99,7 +104,7 @@ func NewCBCer(name, cbcName, addrWithPort string,
 			Output: hclog.DefaultOutput,
 			Level:  hclog.Level(logLevel),
 		}),
-		dataCh: make(chan []byte),
+		dataCh: make(chan Decision),
 	}
 }
 
@@ -331,6 +336,6 @@ func (c *ConsistentBroadcaster) HandleCBCFinalMsg(msg *FINALMsg) error {
 	c.delivered[msg.DataSN][msg.Proposer] = true
 	c.lock.Unlock()
 	// deliver
-	c.dataCh <- msg.Data
+	c.dataCh <- Decision{Data: msg.Data, FinalSig: msg.FinalSig}
 	return nil
 }

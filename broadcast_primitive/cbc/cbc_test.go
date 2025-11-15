@@ -141,7 +141,7 @@ func TestCBC4Nodes(t *testing.T) {
 			select {
 			case commitMsg := <-cbcers[i].ReturnDataChan():
 				// verify committed data correctness
-				if !reflect.DeepEqual(commitMsg, data) {
+				if !reflect.DeepEqual(commitMsg.Data, data) {
 					resCh <- result{idx: i, ok: false, err: nil}
 					return
 				}
