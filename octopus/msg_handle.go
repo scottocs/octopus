@@ -18,6 +18,18 @@ func (n *Node) HandleMsgLoop() {
 					"sender", msgAsserted.Proposer)
 				continue
 			}
+			// update pendingBlocks
+			block := &Block{}
+			err := decode(msgAsserted.Data, block)
+			if err != nil {
+				n.logger.Error("failed to decode block from VALMsg data", "error", err)
+				continue
+			}
+			if _, ok := n.pendingBlocks[block.BlockHeight_k]; !ok {
+				n.pendingBlocks[block.BlockHeight_k] = make(map[uint64]*Block)
+			}
+			n.pendingBlocks[block.BlockHeight_k][block.BlockHeight_i] = block
+
 			go n.cbc.HandleCBCValMsg(n.privateKey, &msgAsserted)
 		case cbc.ECHOMsg:
 			if !n.verifySigED25519(msgAsserted.Sender, msgWithSig.Msg, msgWithSig.Sig) {
@@ -117,11 +129,11 @@ func (n *Node) onABADecided(decision aba.Decision) {
 	if decision.Value {
 		for i := blockHeight_i_start; i < blockHeight_i_end; i++ {
 			n.pendingBlocks[blockHeight_k][uint64(i)].BlockStatus = ResolvedRQC
-			
+
 			// add to ledger
 			n.ledger.blocks[blockHeight_k][uint64(i)] = n.pendingBlocks[blockHeight_k][uint64(i)]
 			n.ledger.blockStatus[blockHeight_k][uint64(i)] = ResolvedRQC
-			if(i == uint64(n.nodeNum) - 1) {
+			if i == uint64(n.nodeNum)-1 {
 				n.ledger.h = blockHeight_k + 1
 				n.nextHeight <- n.ledger.h
 			}

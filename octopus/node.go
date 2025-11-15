@@ -6,13 +6,14 @@ import (
 	"reflect"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/hashicorp/go-hclog"
-	"github.com/scottocs/octopus/sign"
 	"github.com/scottocs/octopus/broadcast_primitive/aba"
 	"github.com/scottocs/octopus/broadcast_primitive/cbc"
 	"github.com/scottocs/octopus/config"
 	"github.com/scottocs/octopus/conn"
+	"github.com/scottocs/octopus/sign"
 	"go.dedis.ch/kyber/v3/share"
 )
 
@@ -27,6 +28,7 @@ type Node struct {
 	nodeNum   int
 	quorumNum int
 
+	index                uint64            // proposer index i
 	clusterIndex         map[string]uint64 // map from name to proposer index i
 	clusterAddr          map[string]string // map from name to address
 	clusterPort          map[string]int    // map from name to p2pPort
@@ -50,6 +52,9 @@ type Node struct {
 
 	nextHeight chan uint64 // inform that the protocol can enter to next height
 
+	evaluation []int64 // store the latency of every blocks
+	commitTime []int64 // the time that the leader is committed
+
 	cbc *cbc.ConsistentBroadcaster
 	aba *aba.AsynchronousBinaryAgreement
 }
@@ -65,7 +70,6 @@ func NewNode(conf *config.Config) *Node {
 		hList:       make(map[uint64]uint64),
 	}
 	n.pendingBlocks = make(map[uint64]map[uint64]*Block)
-	n.blockSend = make(map[uint64]map[uint64]bool)
 
 	n.logger = hclog.New(&hclog.LoggerOptions{
 		Name:   "octopus-node",
@@ -77,6 +81,7 @@ func NewNode(conf *config.Config) *Node {
 	for k, v := range conf.ClusterIndex {
 		newClusterIndex[k] = uint64(v)
 	}
+	n.index = newClusterIndex[n.name]
 	n.clusterIndex = newClusterIndex
 	n.clusterAddr = conf.ClusterAddr
 	n.clusterPort = conf.ClusterPort
@@ -95,7 +100,43 @@ func NewNode(conf *config.Config) *Node {
 	n.reflectedTypesMap = reflectedTypesMap
 	n.nextHeight = make(chan uint64, 1)
 
+	n.evaluation = make([]int64, 0)
+	n.commitTime = make([]int64, 0)
+
 	return &n
+}
+
+// start the protocol and make it run target rounds
+func (n *Node) RunLoop() {
+	var currentHeight uint64
+	currentHeight = 1
+	start := time.Now().UnixNano()
+	for {
+		if currentHeight > n.roundNumber {
+			break
+		}
+		go n.broadcastBlock(currentHeight, n.index)
+		select {
+		case currentHeight = <-n.nextHeight:
+		}
+	}
+	// wait all blocks are committed
+	time.Sleep(5 * time.Second)
+
+	n.lock.Lock()
+	end := n.commitTime[len(n.commitTime)-1]
+	pastTime := float64(end-start) / 1e9
+	blockNum := len(n.evaluation)
+	throughPut := float64(blockNum*n.batchSize) / pastTime
+	totalTime := int64(0)
+	for _, t := range n.evaluation {
+		totalTime += t
+	}
+	latency := float64(totalTime) / 1e9 / float64(blockNum)
+	n.lock.Unlock()
+
+	n.logger.Info("the average", "latency", latency, "throughput", throughPut)
+	n.logger.Info("the total commit", "block number", blockNum, "time", pastTime)
 }
 
 func (n *Node) InitCBC(conf *config.Config) {
@@ -146,6 +187,26 @@ func (n *Node) InitABA(conf *config.Config) {
 		n.tsPublicKey,
 		n.tsPrivateKey,
 	)
+}
+
+func (n *Node) NewBlock(k uint64, i uint64) *Block {
+	var batch [][]byte
+	tx := generateTX(20)
+	for i := 0; i < n.batchSize; i++ {
+		batch = append(batch, tx)
+	}
+	timestamp := time.Now().UnixNano()
+	return &Block{
+		Proposer:      n.name,
+		Transactions:  batch,
+		Timestamp:     timestamp,
+		
+		BlockHeight_i: i,
+		BlockHeight_k: k,
+		BlockStatus:   Unknown,
+		RQC:           nil,
+		DQC:           nil,
+	}
 }
 
 func (n *Node) verifySigED25519(peer string, data interface{}, sig []byte) bool {

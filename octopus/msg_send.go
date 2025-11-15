@@ -8,7 +8,11 @@ import (
 )
 
 func (n *Node) broadcastBlock(k uint64, i uint64) {
-	
+	block := n.NewBlock(k, i)
+	n.lock.Lock()
+	n.broadcast(CBCValTag, block)
+	n.lock.Unlock()
+	n.pendingBlocks[k][i] = block
 }
 
 

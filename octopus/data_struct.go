@@ -12,6 +12,8 @@ type Block struct {
 	DQC           []byte
 }
 
+
+
 const (
 	Unknown       uint8 = iota // unknown status
 	UnresolvedRQC              // normal block determined with RQC
