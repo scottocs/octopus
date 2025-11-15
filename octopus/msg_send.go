@@ -7,6 +7,11 @@ import (
 	"github.com/scottocs/octopus/sign"
 )
 
+func (n *Node) broadcastBlock(k uint64, i uint64) {
+	
+}
+
+
 // send message to all nodes
 func (n *Node) broadcast(msgType uint8, msg interface{}) error {
 	msgAsBytes, err := encode(msg)

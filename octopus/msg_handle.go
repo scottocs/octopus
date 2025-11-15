@@ -1,8 +1,8 @@
 package octopus
 
 import (
-	"github.com/scottocs/octopus/broadcast_primitive/cbc"
 	"github.com/scottocs/octopus/broadcast_primitive/aba"
+	"github.com/scottocs/octopus/broadcast_primitive/cbc"
 )
 
 func (n *Node) HandleMsgLoop() {
@@ -69,7 +69,7 @@ func (n *Node) HandleMsgLoop() {
 					"sender", msgAsserted.Sender)
 				continue
 			}
-			go n.aba.HandleDECIDE(&msgAsserted)	
+			go n.aba.HandleDECIDE(&msgAsserted)
 		}
 	}
 
@@ -79,15 +79,56 @@ func (n *Node) HandleMsgLoop() {
 	}
 
 	abaDecideCh := n.aba.ReturnDecisionChan()
-	for bit := range abaDecideCh {
-		n.onABADecided(bit)
+	for decision := range abaDecideCh {
+		n.onABADecided(decision)
 	}
 }
 
-func (n *Node) onCBCDelivered(data []byte) {
-
+func (n *Node) onCBCDelivered(decision cbc.Decision) {
+	block := &Block{}
+	err := decode(decision.Data, block)
+	block.RQC = decision.FinalSig
+	block.BlockStatus = UnresolvedRQC
+	if err != nil {
+		n.logger.Error("failed to decode block from CBC delivered data", "error", err)
+		return
+	}
+	n.pendingBlocks[block.BlockHeight_k][block.BlockHeight_k] = block
+	if n.isAllRQCReceived(block.BlockHeight_k) {
+		// start ABA for this block height
+		n.aba.Propose(uint64(n.nodeNum)*(block.BlockHeight_k-1), uint64(n.nodeNum)*block.BlockHeight_k, true)
+	}
 }
 
-func (n *Node) onABADecided(bit bool) {
+func (n *Node) isAllRQCReceived(blockHeight uint64) bool {
+	for _, block := range n.pendingBlocks[blockHeight] {
+		if block.BlockStatus == Unknown {
+			return false
+		}
+	}
+	return true
+}
 
+func (n *Node) onABADecided(decision aba.Decision) {
+	blockHeight_k := decision.Start / uint64(n.nodeNum)
+	blockHeight_i_start := decision.Start % uint64(n.nodeNum)
+	blockHeight_i_end := decision.End % uint64(n.nodeNum)
+
+	if decision.Value {
+		for i := blockHeight_i_start; i < blockHeight_i_end; i++ {
+			n.pendingBlocks[blockHeight_k][uint64(i)].BlockStatus = ResolvedRQC
+			
+			// add to ledger
+			n.ledger.blocks[blockHeight_k][uint64(i)] = n.pendingBlocks[blockHeight_k][uint64(i)]
+			n.ledger.blockStatus[blockHeight_k][uint64(i)] = ResolvedRQC
+			if(i == uint64(n.nodeNum) - 1) {
+				n.ledger.h = blockHeight_k + 1
+				n.nextHeight <- n.ledger.h
+			}
+
+			// remove from pendingBlocks
+			delete(n.pendingBlocks[blockHeight_k], uint64(i))
+			delete(n.blockSend[blockHeight_k], uint64(i))
+		}
+	}
 }
