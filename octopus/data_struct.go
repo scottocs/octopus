@@ -13,11 +13,10 @@ type Block struct {
 }
 
 const (
-	Unresolved  uint8 = iota // unknown status
-	ResolvedRQC              // normal block determined with RQC
-	ResolvedDQC              // dummy block determined without DQC
-	CommitRQC                // block committed with RQC
-	CommitDQC                // block committed without DQC
+	Unknown  uint8 = iota 		// unknown status
+	UnresolvedRQC              	// normal block determined with RQC
+	ResolvedRQC			  		// a block appended to the ledger with RQC
+	ResolvedDQC              	// a dummy block generated with DQC
 )
 
 type Ledger struct {
