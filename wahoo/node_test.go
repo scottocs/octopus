@@ -11,6 +11,13 @@ import (
 	"github.com/scottocs/octopus/sign"
 )
 
+var clusterIndex = map[string]int{
+	"node0": 0,
+	"node1": 1,
+	"node2": 2,
+	"node3": 3,
+}
+
 var clusterAddr = map[string]string{
 	"node0": "127.0.0.1",
 	"node1": "127.0.0.1",
@@ -52,7 +59,7 @@ func setupNodes(logLevel int, batchSize int, round int) []*Node {
 	confs := make([]*config.Config, 4)
 	nodes := make([]*Node, 4)
 	for i := 0; i < 4; i++ {
-		confs[i] = config.New(names[i], 10, clusterAddr, clusterPort, nil, clusterAddrWithPorts, nil, pubKeyMap, privKeys[i], pubPoly, shares[i], logLevel, false, batchSize, round)
+		confs[i] = config.New(names[i], 10, clusterIndex, clusterAddr, clusterPort, nil, clusterAddrWithPorts, nil, pubKeyMap, privKeys[i], pubPoly, shares[i], logLevel, false, batchSize, round)
 		nodes[i] = NewNode(confs[i])
 		if err := nodes[i].StartP2PListen(); err != nil {
 			panic(err)
