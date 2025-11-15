@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/hashicorp/go-hclog"
+	"github.com/scottocs/octopus/sign"
 	"github.com/scottocs/octopus/broadcast_primitive/aba"
 	"github.com/scottocs/octopus/broadcast_primitive/cbc"
 	"github.com/scottocs/octopus/config"
@@ -145,4 +146,27 @@ func (n *Node) InitABA(conf *config.Config) {
 		n.tsPublicKey,
 		n.tsPrivateKey,
 	)
+}
+
+func (n *Node) verifySigED25519(peer string, data interface{}, sig []byte) bool {
+	pubKey, ok := n.publicKeyMap[peer]
+	if !ok {
+		n.logger.Error("node is unknown", "node", peer)
+		return false
+	}
+	dataAsBytes, err := encode(data)
+	if err != nil {
+		n.logger.Error("fail to encode the data", "error", err)
+		return false
+	}
+	ok, err = sign.VerifySignEd25519(pubKey, dataAsBytes, sig)
+	if err != nil {
+		n.logger.Error("fail to verify the ED25519 signature", "error", err)
+		return false
+	}
+	return ok
+}
+
+func (n *Node) IsFaultyNode() bool {
+	return n.isFaulty
 }

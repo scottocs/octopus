@@ -1,0 +1,54 @@
+package octopus
+
+import (
+	"strconv"
+
+	"github.com/scottocs/octopus/conn"
+	"github.com/scottocs/octopus/sign"
+)
+
+// send message to all nodes
+func (n *Node) broadcast(msgType uint8, msg interface{}) error {
+	msgAsBytes, err := encode(msg)
+	if err != nil {
+		return err
+	}
+	sig := sign.SignEd25519(n.privateKey, msgAsBytes)
+	for addrWithPort := range n.clusterAddrWithPorts {
+		netConn, err := n.trans.GetConn(addrWithPort)
+		if err != nil {
+			return err
+		}
+		if err = conn.SendMsg(netConn, msgType, msg, sig); err != nil {
+			return err
+		}
+
+		if err = n.trans.ReturnConn(netConn); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// only send message to one node
+func (n *Node) send(msgType uint8, msg interface{}, target string) error {
+	msgAsBytes, err := encode(msg)
+	if err != nil {
+		return err
+	}
+	sig := sign.SignEd25519(n.privateKey, msgAsBytes)
+	addr := n.clusterAddr[target]
+	port := n.clusterPort[target]
+	addWithPort := addr + ":" + strconv.Itoa(port)
+	netConn, err := n.trans.GetConn(addWithPort)
+	if err != nil {
+		return err
+	}
+	if err = conn.SendMsg(netConn, msgType, msg, sig); err != nil {
+		return err
+	}
+	if err = n.trans.ReturnConn(netConn); err != nil {
+		return err
+	}
+	return nil
+}
