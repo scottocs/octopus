@@ -25,6 +25,8 @@ package aba
 type BVALMsg struct {
 	Abaname string
 	Sender  string
+	Start   uint64
+	End     uint64
 	Round   uint64
 	Value   bool
 }
@@ -32,6 +34,8 @@ type BVALMsg struct {
 type AUXMsg struct {
 	Abaname string
 	Sender  string
+	Start   uint64
+	End     uint64
 	Round   uint64
 	Value   bool
 }
@@ -39,6 +43,8 @@ type AUXMsg struct {
 type CONFMsg struct {
 	Abaname string
 	Sender  string
+	Start   uint64
+	End     uint64
 	Round   uint64
 	Values  []bool
 }
@@ -46,6 +52,8 @@ type CONFMsg struct {
 type DECIDEMsg struct {
 	Abaname string
 	Sender  string
+	Start   uint64
+	End     uint64
 	Round   uint64
 	Value   bool
 }
@@ -54,6 +62,8 @@ type DECIDEMsg struct {
 type COINSHAREMsg struct {
 	Abaname    string
 	Sender     string
+	Start      uint64
+	End        uint64
 	Round      uint64
 	PartialSig []byte
 }

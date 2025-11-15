@@ -135,9 +135,10 @@ func TestABA4Nodes(t *testing.T) {
 
 	// Start with mixed proposals
 	// Node 0 proposes true, 1 proposes false, 2 proposes true; node 3 crashed.
-	abas[0].Propose(true)
-	abas[1].Propose(false)
-	abas[2].Propose(true)
+	// Use a dummy instance range [0,0] for this test
+	abas[0].Propose(0, 0, true)
+	abas[1].Propose(0, 0, false)
+	abas[2].Propose(0, 0, true)
 
 	type result struct {
 		idx int
@@ -155,8 +156,8 @@ func TestABA4Nodes(t *testing.T) {
 		i := i
 		go func() {
 			select {
-			case v := <-abas[i].ReturnDecisionChan():
-				resCh <- result{idx: i, val: v, ok: true, err: nil}
+			case d := <-abas[i].ReturnDecisionChan():
+				resCh <- result{idx: i, val: d.Value, ok: true, err: nil}
 			case <-time.After(timeout):
 				resCh <- result{idx: i, ok: false, err: context.DeadlineExceeded}
 			}
