@@ -45,6 +45,7 @@ type CONFMsg struct {
 
 type DECIDEMsg struct {
 	Abaname string
+	Sender  string
 	Round   uint64
 	Value   bool
 }

@@ -250,7 +250,7 @@ func (a *AsynchronousBinaryAgreement) broadcastCONF(r uint64, values []bool) {
 }
 
 func (a *AsynchronousBinaryAgreement) broadcastDECIDE(r uint64, v bool) {
-	msg := DECIDEMsg{Abaname: a.abaName, Round: r, Value: v}
+	msg := DECIDEMsg{Abaname: a.abaName, Sender: a.name, Round: r, Value: v}
 	_ = a.broadcast("DECIDE", msg)
 }
 
