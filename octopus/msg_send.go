@@ -9,12 +9,14 @@ import (
 
 func (n *Node) broadcastBlock(k uint64, i uint64) {
 	block := n.NewBlock(k, i)
-	n.lock.Lock()
-	n.broadcast(CBCValTag, block)
-	n.lock.Unlock()
+	data, err := encode(block)
+	if err != nil {
+		n.logger.Error("fail to encode the block", "error", err)
+		return
+	}
+	n.cbc.BroadcastVALMsg(n.privateKey, uint64(n.nodeNum)*(k-1)+i, data)
 	n.pendingBlocks[k][i] = block
 }
-
 
 // send message to all nodes
 func (n *Node) broadcast(msgType uint8, msg interface{}) error {
