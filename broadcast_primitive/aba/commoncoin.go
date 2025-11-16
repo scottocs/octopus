@@ -134,7 +134,21 @@ func (cc *CommonCoinContainer) ReconstructSignatureAndVerify(msg []byte) ([]byte
 	}
 	cc.mu.Unlock()
 
-	intact := sign.AssembleIntactTSPartial(parts, cc.pub, msg, cc.t, cc.n)
+	var (
+		intact   []byte
+		panicErr error
+	)
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				panicErr = fmt.Errorf("failed to assemble threshold signature: %v", r)
+			}
+		}()
+		intact = sign.AssembleIntactTSPartial(parts, cc.pub, msg, cc.t, cc.n)
+	}()
+	if panicErr != nil {
+		return nil, panicErr
+	}
 	ok, err := sign.VerifyTS(cc.pub, msg, intact)
 	if err != nil {
 		return nil, err
