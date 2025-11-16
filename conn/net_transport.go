@@ -153,12 +153,16 @@ func (n *NetworkTransport) handleConn(connCtx context.Context, conn net.Conn) {
 		}
 
 		if err := n.handleMsg(r, dec); err != nil {
-			if err != io.EOF {
-				n.logger.Error("failed to decode incoming command", "error", err)
+			if err == io.EOF || errors.Is(err, ErrTransportShutdown) || n.IsShutdown() {
+				return
 			}
+			n.logger.Error("failed to decode incoming command", "error", err)
 			return
 		}
 		if err := w.Flush(); err != nil {
+			if errors.Is(err, ErrTransportShutdown) || n.IsShutdown() {
+				return
+			}
 			n.logger.Error("failed to flush response", "error", err)
 			return
 		}
@@ -175,7 +179,7 @@ func (n *NetworkTransport) handleMsg(r *bufio.Reader, dec *codec.Decoder) error 
 
 	reflectedType, ok := n.reflectedTypesMap[rpcType]
 	if !ok {
-		return errors.New(fmt.Sprintf("type of the msg (%d) is unknown", rpcType))
+		return fmt.Errorf("type of the msg (%d) is unknown", rpcType)
 	}
 	// Allocate a new instance of the reflected type and decode into it to ensure addressability
 	msgPtr := reflect.New(reflectedType).Interface()
@@ -276,7 +280,7 @@ func (n *NetworkTransport) ReturnConn(netC *NetConn) error {
 	defer n.connPoolLock.Unlock()
 
 	key := netC.target
-	netConns, _ := n.connPool[key]
+	netConns := n.connPool[key]
 
 	if !n.IsShutdown() && len(netConns) < n.maxPool {
 		n.connPool[key] = append(netConns, netC)

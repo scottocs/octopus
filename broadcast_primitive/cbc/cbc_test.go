@@ -167,7 +167,6 @@ func TestCBC4Nodes(t *testing.T) {
 		if !r.ok {
 			testLogf(t, "node %d failed to deliver: %v", r.idx, r.err)
 		}
-		testLogf(t, "result confirmed for node %d", r.idx)
 		committed++
 	}
 
