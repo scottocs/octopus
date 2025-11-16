@@ -30,8 +30,6 @@ func (n *Node) HandleMsgLoop() {
 			}
 			n.pendingBlocks[block.BlockHeight_k][block.BlockHeight_i] = block
 
-			n.logger.Info(msgAsserted.Cbcname, "received VALMsg from proposer", msgAsserted.Proposer, "DataSN", msgAsserted.DataSN)
-
 			go n.cbc.HandleCBCValMsg(n.privateKey, &msgAsserted)
 		case cbc.ECHOMsg:
 			if !n.verifySigED25519(msgAsserted.Sender, msgWithSig.Msg, msgWithSig.Sig) {
@@ -48,7 +46,6 @@ func (n *Node) HandleMsgLoop() {
 				continue
 			}
 			go n.cbc.HandleCBCFinalMsg(&msgAsserted)
-
 		case aba.BVALMsg:
 			if !n.verifySigED25519(msgAsserted.Sender, msgWithSig.Msg, msgWithSig.Sig) {
 				n.logger.Error("fail to verify the BVALMsg's signature", "instanceID", msgAsserted.Abaname,

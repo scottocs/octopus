@@ -100,7 +100,7 @@ func NewCBCer(name, cbcName, addrWithPort string,
 		finalSent:            make(map[uint64]map[string]bool),
 		delivered:            make(map[uint64]map[string]bool),
 		logger: hclog.New(&hclog.LoggerOptions{
-			Name:   "BFT-cbc",
+			Name:   name + "-cbc",
 			Output: hclog.DefaultOutput,
 			Level:  hclog.Level(logLevel),
 		}),
@@ -147,6 +147,8 @@ func (c *ConsistentBroadcaster) echoDigestBytes(proposer string, sn uint64, data
 
 // BroadcastVALMsg: proposer sends (VAL, data) to all.
 func (c *ConsistentBroadcaster) BroadcastVALMsg(priKey ed25519.PrivateKey, dataSN uint64, data []byte) error {
+	c.logger.Info(c.name, "broadcast VAL for DataSN", dataSN)
+
 	msgType, ok := c.msgTypes["VAL"]
 	if !ok {
 		return errors.New("type of 'VAL' is not defined")
@@ -224,6 +226,9 @@ func (c *ConsistentBroadcaster) HandleCBCValMsg(priKey ed25519.PrivateKey, msg *
 	if err := c.connPool.ReturnConn(netConn); err != nil {
 		return err
 	}
+
+	c.logger.Info(c.name, "sent ECHO to proposer", msg.Proposer, "DataSN", msg.DataSN)
+
 	return nil
 }
 
@@ -280,6 +285,7 @@ func (c *ConsistentBroadcaster) HandleCBCEchoMsg(priKey ed25519.PrivateKey, msg 
 	}
 
 	// broadcast FINAL
+	c.logger.Info(c.name, "broadcast FINAL for DataSN", msg.DataSN, "proposer", msg.Proposer)
 	return c.broadcastFINAL(priKey, msg.DataSN, msg.Proposer, data, intact)
 }
 
@@ -336,5 +342,8 @@ func (c *ConsistentBroadcaster) HandleCBCFinalMsg(msg *FINALMsg) error {
 	c.lock.Unlock()
 	// deliver
 	c.dataCh <- Decision{Data: msg.Data, FinalSig: msg.FinalSig}
+
+	c.logger.Info(c.name, "delivered data for DataSN", msg.DataSN, "proposer", msg.Proposer)
+
 	return nil
 }

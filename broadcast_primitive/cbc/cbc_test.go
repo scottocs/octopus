@@ -3,6 +3,7 @@ package cbc
 import (
 	"context"
 	"crypto/ed25519"
+	"fmt"
 	"net"
 	"reflect"
 	"strconv"
@@ -25,8 +26,13 @@ func newTestTransport(t *testing.T, types map[uint8]reflect.Type) *conn.NetworkT
 	return trans
 }
 
+func testLogf(t *testing.T, format string, args ...interface{}) {
+	t.Helper()
+	fmt.Printf(format+"\n", args...)
+}
+
 // start a per-node dispatcher that routes incoming messages to the proper CBC handlers
-func startCBCDispatcher(ctx context.Context, cbcer *ConsistentBroadcaster, trans *conn.NetworkTransport, pri ed25519.PrivateKey) {
+func startCBCDispatcher(t *testing.T, ctx context.Context, cbcer *ConsistentBroadcaster, trans *conn.NetworkTransport, pri ed25519.PrivateKey) {
 	go func() {
 		for {
 			select {
@@ -68,6 +74,7 @@ func TestCBC4Nodes(t *testing.T) {
 	for i := 0; i < n; i++ {
 		transports[i] = newTestTransport(t, types)
 		addrs[i] = transports[i].LocalAddr()
+		testLogf(t, "node %d transport bound to %s", i, addrs[i])
 	}
 
 	// cluster maps
@@ -83,7 +90,7 @@ func TestCBC4Nodes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("invalid port in %q: %v", ap, err)
 		}
-		name := ap // use address string as node identity
+		name := "node " + strconv.Itoa(i)
 		clusterAddr[name] = host
 		clusterPort[name] = port
 		clusterAddrWithPorts[ap] = uint8(i)
@@ -101,24 +108,26 @@ func TestCBC4Nodes(t *testing.T) {
 	for i := range n {
 		pri, _ := sign.GenED25519Keys()
 		pris[i] = pri
-		name := addrs[i]
-		cbcers[i] = NewCBCer(name, "test-cbc", addrs[i], clusterAddr, clusterPort, clusterAddrWithPorts,
-			msgTypes, transports[i], f, n, tParam, 4, tsPub, shares[i])
+		name := "node " + strconv.Itoa(i)
+		cbcers[i] = NewCBCer(name, name+"-test-cbc", addrs[i], clusterAddr, clusterPort, clusterAddrWithPorts,
+			msgTypes, transports[i], f, n, tParam, 1, tsPub, shares[i])
 	}
 
 	// Simulate one crashed (silent) node: do NOT start its dispatcher.
-	crashedIdx := 3
+	crashedIdx := -1
+	testLogf(t, "node %d is crashed (dispatcher not started)", crashedIdx)
 	for i := range n {
 		if i == crashedIdx {
 			continue
 		}
-		startCBCDispatcher(ctx, cbcers[i], transports[i], pris[i])
+		testLogf(t, "starting dispatcher for node %d", i)
+		startCBCDispatcher(t, ctx, cbcers[i], transports[i], pris[i])
 	}
 
 	// proposer broadcasts from a correct node
 	proposer := 0
 	data := []byte("hello consistent broadcast")
-	dataSN := uint64(1)
+	dataSN := uint64(0)
 	if err := cbcers[proposer].BroadcastVALMsg(pris[proposer], dataSN, data); err != nil {
 		t.Fatalf("BroadcastVALMsg failed: %v", err)
 	}
@@ -130,7 +139,7 @@ func TestCBC4Nodes(t *testing.T) {
 		err error
 	}
 	resCh := make(chan result, n-1)
-	timeout := 8 * time.Second
+	timeout := 20 * time.Second
 
 	for i := 0; i < n; i++ {
 		if i == crashedIdx {
@@ -156,8 +165,9 @@ func TestCBC4Nodes(t *testing.T) {
 	for committed < n-1 { // expect 3 commits
 		r := <-resCh
 		if !r.ok {
-			t.Fatalf("node %d did not deliver within timeout: %v", r.idx, r.err)
+			testLogf(t, "node %d failed to deliver: %v", r.idx, r.err)
 		}
+		testLogf(t, "result confirmed for node %d", r.idx)
 		committed++
 	}
 

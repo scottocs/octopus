@@ -19,8 +19,6 @@ func (n *Node) broadcastBlock(k uint64, i uint64) {
 		return
 	}
 
-	n.logger.Info(n.name + ": broadcast VALMsg for block", "k", k, "i", i)
-
 	if _, ok := n.pendingBlocks[k]; !ok {
 		n.pendingBlocks[k] = make(map[uint64]*Block)
 	}
