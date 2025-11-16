@@ -114,7 +114,7 @@ func TestCBC4Nodes(t *testing.T) {
 	}
 
 	// Simulate one crashed (silent) node: do NOT start its dispatcher.
-	crashedIdx := -1
+	crashedIdx := 3
 	testLogf(t, "node %d is crashed (dispatcher not started)", crashedIdx)
 	for i := range n {
 		if i == crashedIdx {

@@ -292,6 +292,7 @@ func (c *ConsistentBroadcaster) HandleCBCEchoMsg(priKey ed25519.PrivateKey, msg 
 	c.logger.Info(c.name, "broadcast FINAL for DataSN", msg.DataSN, "proposer", msg.Proposer)
 	if err := c.broadcastFINAL(priKey, msg.DataSN, msg.Proposer, data, intact); err != nil {
 		resetFinalSent()
+		c.logger.Error("failed to broadcast FINAL", "error", err)
 		return err
 	}
 	return nil
@@ -315,6 +316,7 @@ func (c *ConsistentBroadcaster) broadcastFINAL(priKey ed25519.PrivateKey, dataSN
 		if err != nil {
 			return err
 		}
+		//c.logger.Info(c.name, "sent FINAL to", name, "DataSN", dataSN)
 		if err := conn.SendMsg(netConn, msgType, fin, sig); err != nil {
 			return err
 		}
@@ -334,18 +336,24 @@ func (c *ConsistentBroadcaster) HandleCBCFinalMsg(msg *FINALMsg) error {
 	// verify TS signature over the same digest
 	digestBytes, err := c.echoDigestBytes(msg.Proposer, msg.DataSN, msg.Data)
 	if err != nil {
+		c.logger.Error("failed to get digest bytes for FINALMsg", "error", err)
 		return err
 	}
+
 	ok, verr := sign.VerifyTS(c.tsPub, digestBytes, msg.FinalSig)
 	if verr != nil || !ok {
+		c.logger.Error("failed to verify FINAL threshold signature", "error", verr)
 		return errors.New("invalid FINAL threshold signature")
 	}
+
 	c.lock.Lock()
 	c.ensureMaps(msg.DataSN, msg.Proposer)
 	if c.delivered[msg.DataSN][msg.Proposer] {
 		c.lock.Unlock()
+		c.logger.Info(c.name, "already delivered data for DataSN", msg.DataSN, "proposer", msg.Proposer)
 		return nil
 	}
+
 	c.delivered[msg.DataSN][msg.Proposer] = true
 	c.lock.Unlock()
 	// deliver
