@@ -104,14 +104,14 @@ func TestABA4Nodes(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	logLevel := 4 // warn/info to keep tests quieter
+	logLevel := 1
 	for i := 0; i < n; i++ {
 		pri, _ := sign.GenED25519Keys()
 		pris[i] = pri
-		name := addrs[i]
+		name := "node-" + strconv.Itoa(i)
 		abas[i] = NewABA(
 			name,
-			"test-aba",
+			name+"-test-aba",
 			addrs[i],
 			clusterAddr,
 			clusterPort,

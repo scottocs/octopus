@@ -325,13 +325,13 @@ func (a *AsynchronousBinaryAgreement) broadcastDECIDE(id ABAInstanceID, r uint64
 
 func (a *AsynchronousBinaryAgreement) broadcastCOINShare(id ABAInstanceID, r uint64) {
 	// create TS partial over common coin message
-	instanceID := fmt.Sprintf("%s|%d|%d", a.abaName, id.Start, id.End)
+	instanceID := fmt.Sprintf("%d|%d", id.Start, id.End)
 	coinMsg := ComputeCommonCoinMessage(instanceID, r)
 	part := sign.SignTSPartial(a.tsPriv, coinMsg)
 	msg := COINSHAREMsg{Abaname: a.abaName, Sender: a.name, Start: id.Start, End: id.End, Round: r, PartialSig: part}
 	_ = a.broadcast("COINSHARE", msg)
 
-	a.logger.Info(a.name, "broadcast COINSHARE for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
+	a.logger.Info(a.name, "broadcast COINSHARE for ABA instance", fmt.Sprintf("[%d|%d %d]", r, id.Start, id.End))
 }
 
 // Handlers
@@ -543,11 +543,12 @@ func (a *AsynchronousBinaryAgreement) HandleCOINShare(msg *COINSHAREMsg) {
 
 	if has {
 		// reconstruct intact and derive bit if not already ready
-		instanceID := fmt.Sprintf("%s|%d|%d", a.abaName, id.Start, id.End)
+		instanceID := fmt.Sprintf("%d|%d", id.Start, id.End)
 		coinMsg := ComputeCommonCoinMessage(instanceID, r)
 		intact, err := a.coinContainer[id][r].ReconstructSignatureAndVerify(coinMsg)
 		if err != nil {
-			// verification failed; ignore
+			// verification failed
+			a.logger.Error(a.name, "failed to reconstruct/verify common coin signature for ABA instance", fmt.Sprintf("[%d|%d %d]", r, id.Start, id.End), "round", r, "error", err)
 			return
 		}
 		seed := DeriveSeedFromSignature(intact)
