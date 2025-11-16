@@ -117,7 +117,9 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 	n.pendingBlocks[block.BlockHeight_k][block.BlockHeight_i] = block
 	if n.isAllRQCReceived(block.BlockHeight_k) {
 		// start ABA for this block height
-		n.aba.Propose(uint64(n.nodeNum)*(block.BlockHeight_k-1), uint64(n.nodeNum)*block.BlockHeight_k, true)
+		start := uint64(n.nodeNum) * block.BlockHeight_k
+		end := start + uint64(n.nodeNum) - 1
+		n.aba.Propose(start, end, true)
 	}
 }
 
