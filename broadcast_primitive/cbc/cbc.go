@@ -239,6 +239,12 @@ func (c *ConsistentBroadcaster) HandleCBCEchoMsg(priKey ed25519.PrivateKey, msg 
 		// ignore echoes not addressed to us
 		return nil
 	}
+
+	var (
+		data     []byte
+		partials [][]byte
+	)
+
 	c.lock.Lock()
 	c.ensureMaps(msg.DataSN, msg.Proposer)
 	// de-dup senders
@@ -248,45 +254,47 @@ func (c *ConsistentBroadcaster) HandleCBCEchoMsg(priKey ed25519.PrivateKey, msg 
 	}
 	c.echoFromSender[msg.DataSN][msg.Proposer][msg.Sender] = true
 	c.echoSigs[msg.DataSN][msg.Proposer] = append(c.echoSigs[msg.DataSN][msg.Proposer], msg.PartialSig)
-	// ensure we have the value (from our own VAL)
-	data := c.valCache[msg.DataSN][msg.Proposer]
-	// if data not cached (e.g., proposer restarted), cannot proceed yet
+	data = c.valCache[msg.DataSN][msg.Proposer]
 	haveData := (data != nil)
 	count := len(c.echoSigs[msg.DataSN][msg.Proposer])
 	need := c.quorum()
 	alreadySent := c.finalSent[msg.DataSN][msg.Proposer]
-	c.lock.Unlock()
-
 	if alreadySent || !haveData || count < need {
+		c.lock.Unlock()
 		return nil
 	}
-
-	// try to assemble final signature
-	digestBytes, err := c.echoDigestBytes(msg.Proposer, msg.DataSN, data)
-	if err != nil {
-		return err
-	}
-	var intact []byte
-	var assembleErr error
-	// Recover may fail if some partials are invalid; try subsets up to a few attempts
-	c.lock.Lock()
-	partials := append([][]byte(nil), c.echoSigs[msg.DataSN][msg.Proposer]...)
+	partials = append([][]byte(nil), c.echoSigs[msg.DataSN][msg.Proposer]...)
+	c.finalSent[msg.DataSN][msg.Proposer] = true // mark before unlocking to avoid duplicate broadcasts
 	c.lock.Unlock()
 
-	// Use as-is first
-	intact = sign.AssembleIntactTSPartial(partials, c.tsPub, digestBytes, c.t, c.n)
-	// Verify
-	ok, verr := sign.VerifyTS(c.tsPub, digestBytes, intact)
-	if verr != nil || !ok {
-		assembleErr = errors.New("failed to verify assembled TS signature")
-	}
-	if assembleErr != nil {
-		return assembleErr
+	resetFinalSent := func() {
+		c.lock.Lock()
+		c.finalSent[msg.DataSN][msg.Proposer] = false
+		c.lock.Unlock()
 	}
 
-	// broadcast FINAL
+	digestBytes, err := c.echoDigestBytes(msg.Proposer, msg.DataSN, data)
+	if err != nil {
+		resetFinalSent()
+		return err
+	}
+
+	intact := sign.AssembleIntactTSPartial(partials, c.tsPub, digestBytes, c.t, c.n)
+	ok, verr := sign.VerifyTS(c.tsPub, digestBytes, intact)
+	if verr != nil || !ok {
+		resetFinalSent()
+		if verr != nil {
+			return verr
+		}
+		return errors.New("failed to verify assembled TS signature")
+	}
+
 	c.logger.Info(c.name, "broadcast FINAL for DataSN", msg.DataSN, "proposer", msg.Proposer)
-	return c.broadcastFINAL(priKey, msg.DataSN, msg.Proposer, data, intact)
+	if err := c.broadcastFINAL(priKey, msg.DataSN, msg.Proposer, data, intact); err != nil {
+		resetFinalSent()
+		return err
+	}
+	return nil
 }
 
 func (c *ConsistentBroadcaster) broadcastFINAL(priKey ed25519.PrivateKey, dataSN uint64, proposer string, data []byte, finalSig []byte) error {
