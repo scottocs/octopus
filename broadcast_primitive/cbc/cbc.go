@@ -138,7 +138,6 @@ func (c *ConsistentBroadcaster) quorum() int {
 func (c *ConsistentBroadcaster) echoDigestBytes(proposer string, sn uint64, data []byte) ([]byte, error) {
 	digest := EchoDigest{
 		Tag:      "ECHO",
-		Cbcname:  c.cbcName,
 		Proposer: proposer,
 		DataSN:   sn,
 		Data:     data,

@@ -24,7 +24,6 @@ type VALMsg struct {
 // for partial signatures
 type EchoDigest struct {
 	Tag      string // "ECHO"
-	Cbcname  string
 	Proposer string
 	DataSN   uint64
 	Data     []byte
