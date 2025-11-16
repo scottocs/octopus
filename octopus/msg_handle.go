@@ -137,21 +137,51 @@ func (n *Node) onABADecided(decision aba.Decision) {
 	blockHeight_i_start := decision.Start % uint64(n.nodeNum)
 	blockHeight_i_end := decision.End % uint64(n.nodeNum)
 
-	if decision.Value {
-		for i := blockHeight_i_start; i < blockHeight_i_end; i++ {
-			n.pendingBlocks[blockHeight_k][uint64(i)].BlockStatus = ResolvedRQC
+	if !decision.Value {
+		return
+	}
 
-			// add to ledger
-			n.ledger.blocks[blockHeight_k][uint64(i)] = n.pendingBlocks[blockHeight_k][uint64(i)]
-			n.ledger.blockStatus[blockHeight_k][uint64(i)] = ResolvedRQC
-			if i == uint64(n.nodeNum)-1 {
+	blockMap, ok := n.pendingBlocks[blockHeight_k]
+	if !ok || blockMap == nil {
+		n.logger.Warn("ABA decided with no pending blocks", "height", blockHeight_k)
+		return
+	}
+
+	for idx := blockHeight_i_start; ; idx++ {
+		block, ok := blockMap[idx]
+		if !ok || block == nil {
+			n.logger.Warn("ABA decided missing block", "height", blockHeight_k, "index", idx)
+		} else {
+			block.BlockStatus = ResolvedRQC
+
+			// add to ledger, creating bucket lazily
+			if _, ok := n.ledger.blocks[blockHeight_k]; !ok {
+				n.ledger.blocks[blockHeight_k] = make(map[uint64]*Block)
+				n.ledger.blockStatus[blockHeight_k] = make(map[uint64]uint8)
+			}
+
+			n.ledger.blocks[blockHeight_k][idx] = block
+			n.ledger.blockStatus[blockHeight_k][idx] = ResolvedRQC
+			if idx == uint64(n.nodeNum)-1 {
 				n.ledger.h = blockHeight_k + 1
 				n.nextHeight <- n.ledger.h
 			}
-
-			// remove from pendingBlocks
-			delete(n.pendingBlocks[blockHeight_k], uint64(i))
-			delete(n.blockSend[blockHeight_k], uint64(i))
 		}
+
+		delete(blockMap, idx)
+		if sendMap, ok := n.blockSend[blockHeight_k]; ok {
+			delete(sendMap, idx)
+			if len(sendMap) == 0 {
+				delete(n.blockSend, blockHeight_k)
+			}
+		}
+
+		if idx == blockHeight_i_end {
+			break
+		}
+	}
+
+	if len(blockMap) == 0 {
+		delete(n.pendingBlocks, blockHeight_k)
 	}
 }
