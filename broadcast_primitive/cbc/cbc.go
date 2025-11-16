@@ -100,7 +100,7 @@ func NewCBCer(name, cbcName, addrWithPort string,
 		finalSent:            make(map[uint64]map[string]bool),
 		delivered:            make(map[uint64]map[string]bool),
 		logger: hclog.New(&hclog.LoggerOptions{
-			Name:   name + "-cbc",
+			Name:   cbcName,
 			Output: hclog.DefaultOutput,
 			Level:  hclog.Level(logLevel),
 		}),

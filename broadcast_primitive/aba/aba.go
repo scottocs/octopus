@@ -151,7 +151,7 @@ func NewABA(
 		coinBit:        make(map[ABAInstanceID]map[uint64]byte),
 		coinReady:      make(map[ABAInstanceID]map[uint64]bool),
 		logger: hclog.New(&hclog.LoggerOptions{
-			Name:   "BFT-aba",
+			Name:   abaName,
 			Output: hclog.DefaultOutput,
 			Level:  hclog.Level(logLevel),
 		}),
@@ -283,6 +283,9 @@ func (a *AsynchronousBinaryAgreement) broadcastBVAL(id ABAInstanceID, r uint64, 
 	b := BVALMsg{Abaname: a.abaName, Sender: a.name, Start: id.Start, End: id.End, Round: r, Value: v}
 	a.lock.Unlock()
 	_ = a.broadcast("BVAL", b)
+
+	a.logger.Info(a.name, "broadcast BVAL", v, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
+
 }
 
 func (a *AsynchronousBinaryAgreement) broadcastAUX(id ABAInstanceID, r uint64, v bool) {
@@ -295,6 +298,8 @@ func (a *AsynchronousBinaryAgreement) broadcastAUX(id ABAInstanceID, r uint64, v
 	msg := AUXMsg{Abaname: a.abaName, Sender: a.name, Start: id.Start, End: id.End, Round: r, Value: v}
 	a.lock.Unlock()
 	_ = a.broadcast("AUX", msg)
+
+	a.logger.Info(a.name, "broadcast AUX", v, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
 }
 
 func (a *AsynchronousBinaryAgreement) broadcastCONF(id ABAInstanceID, r uint64, values []bool) {
@@ -307,11 +312,15 @@ func (a *AsynchronousBinaryAgreement) broadcastCONF(id ABAInstanceID, r uint64, 
 	msg := CONFMsg{Abaname: a.abaName, Sender: a.name, Start: id.Start, End: id.End, Round: r, Values: values}
 	a.lock.Unlock()
 	_ = a.broadcast("CONF", msg)
+
+	a.logger.Info(a.name, "broadcast CONF", values, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
 }
 
 func (a *AsynchronousBinaryAgreement) broadcastDECIDE(id ABAInstanceID, r uint64, v bool) {
 	msg := DECIDEMsg{Abaname: a.abaName, Sender: a.name, Start: id.Start, End: id.End, Round: r, Value: v}
 	_ = a.broadcast("DECIDE", msg)
+
+	a.logger.Info(a.name, "broadcast DECIDE", v, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
 }
 
 func (a *AsynchronousBinaryAgreement) broadcastCOINShare(id ABAInstanceID, r uint64) {
@@ -321,6 +330,8 @@ func (a *AsynchronousBinaryAgreement) broadcastCOINShare(id ABAInstanceID, r uin
 	part := sign.SignTSPartial(a.tsPriv, coinMsg)
 	msg := COINSHAREMsg{Abaname: a.abaName, Sender: a.name, Start: id.Start, End: id.End, Round: r, PartialSig: part}
 	_ = a.broadcast("COINSHARE", msg)
+
+	a.logger.Info(a.name, "broadcast COINSHARE for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
 }
 
 // Handlers
@@ -576,4 +587,6 @@ func (a *AsynchronousBinaryAgreement) HandleDECIDE(msg *DECIDEMsg) {
 		go func() { a.decideCh <- d }()
 	})
 	a.lock.Unlock()
+
+	a.logger.Info(a.name, "finalized DECIDE", val, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
 }
