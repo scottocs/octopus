@@ -30,7 +30,7 @@ func (n *Node) HandleMsgLoop() {
 			}
 			n.pendingBlocks[block.BlockHeight_k][block.BlockHeight_i] = block
 
-			n.logger.Info("node received VALMsg for block", "node", n.name, "k", block.BlockHeight_k, "i", block.BlockHeight_i)
+			n.logger.Info(msgAsserted.Cbcname, "received VALMsg from proposer", msgAsserted.Proposer, "DataSN", msgAsserted.DataSN)
 
 			go n.cbc.HandleCBCValMsg(n.privateKey, &msgAsserted)
 		case cbc.ECHOMsg:
@@ -39,6 +39,7 @@ func (n *Node) HandleMsgLoop() {
 					"sender", msgAsserted.Sender)
 				continue
 			}
+
 			go n.cbc.HandleCBCEchoMsg(n.privateKey, &msgAsserted)
 		case cbc.FINALMsg:
 			if !n.verifySigED25519(msgAsserted.Sender, msgWithSig.Msg, msgWithSig.Sig) {
@@ -107,7 +108,10 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 		n.logger.Error("failed to decode block from CBC delivered data", "error", err)
 		return
 	}
-	n.pendingBlocks[block.BlockHeight_k][block.BlockHeight_k] = block
+	if _, ok := n.pendingBlocks[block.BlockHeight_k]; !ok {
+		n.pendingBlocks[block.BlockHeight_k] = make(map[uint64]*Block)
+	}
+	n.pendingBlocks[block.BlockHeight_k][block.BlockHeight_i] = block
 	if n.isAllRQCReceived(block.BlockHeight_k) {
 		// start ABA for this block height
 		n.aba.Propose(uint64(n.nodeNum)*(block.BlockHeight_k-1), uint64(n.nodeNum)*block.BlockHeight_k, true)

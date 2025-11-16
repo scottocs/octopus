@@ -152,7 +152,7 @@ func (n *Node) InitCBC(conf *config.Config) {
 	// Create CBC instance
 	n.cbc = cbc.NewCBCer(
 		n.name,
-		"octo-cbc",
+		n.name+"-cbc",
 		local,
 		n.clusterAddr,
 		n.clusterPort,
@@ -177,7 +177,7 @@ func (n *Node) InitABA(conf *config.Config) {
 	// Create ABA instance
 	n.aba = aba.NewABA(
 		n.name,
-		"octo-aba",
+		n.name+"-aba",
 		local,
 		n.clusterAddr,
 		n.clusterPort,
