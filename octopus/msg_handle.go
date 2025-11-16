@@ -30,6 +30,8 @@ func (n *Node) HandleMsgLoop() {
 			}
 			n.pendingBlocks[block.BlockHeight_k][block.BlockHeight_i] = block
 
+			n.logger.Info("node received VALMsg for block", "node", n.name, "k", block.BlockHeight_k, "i", block.BlockHeight_i)
+
 			go n.cbc.HandleCBCValMsg(n.privateKey, &msgAsserted)
 		case cbc.ECHOMsg:
 			if !n.verifySigED25519(msgAsserted.Sender, msgWithSig.Msg, msgWithSig.Sig) {

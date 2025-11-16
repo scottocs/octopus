@@ -70,6 +70,7 @@ func NewNode(conf *config.Config) *Node {
 		hList:       make(map[uint64]uint64),
 	}
 	n.pendingBlocks = make(map[uint64]map[uint64]*Block)
+	n.blockSend = make(map[uint64]map[uint64]bool)
 
 	n.logger = hclog.New(&hclog.LoggerOptions{
 		Name:   "octopus-node",
@@ -109,7 +110,7 @@ func NewNode(conf *config.Config) *Node {
 // start the protocol and make it run target rounds
 func (n *Node) RunLoop() {
 	var currentHeight uint64
-	currentHeight = 1
+	currentHeight = 0
 	start := time.Now().UnixNano()
 	for {
 		if currentHeight > n.roundNumber {
@@ -197,10 +198,10 @@ func (n *Node) NewBlock(k uint64, i uint64) *Block {
 	}
 	timestamp := time.Now().UnixNano()
 	return &Block{
-		Proposer:      n.name,
-		Transactions:  batch,
-		Timestamp:     timestamp,
-		
+		Proposer:     n.name,
+		Transactions: batch,
+		Timestamp:    timestamp,
+
 		BlockHeight_i: i,
 		BlockHeight_k: k,
 		BlockStatus:   Unknown,

@@ -14,7 +14,12 @@ func (n *Node) broadcastBlock(k uint64, i uint64) {
 		n.logger.Error("fail to encode the block", "error", err)
 		return
 	}
-	n.cbc.BroadcastVALMsg(n.privateKey, uint64(n.nodeNum)*(k-1)+i, data)
+	if err = n.cbc.BroadcastVALMsg(n.privateKey, uint64(n.nodeNum)*k+i, data); err != nil {
+		n.logger.Error("fail to broadcast VALMsg for block", "k", k, "i", i, "error", err)
+		return
+	}
+
+	n.logger.Info("node broadcast VALMsg for block", "node", n.name, "k", k, "i", i)
 	n.pendingBlocks[k][i] = block
 }
 
