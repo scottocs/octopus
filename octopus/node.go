@@ -75,9 +75,9 @@ func NewNode(conf *config.Config) *Node {
 	n.pendingBlocks = make(map[uint64]map[uint64]*Block)
 	n.blockSend = make(map[uint64]map[uint64]bool)
 	// FIXME - avoid magic number and make it configurable
-	n.producerSpace = 10
+	n.producerSpace = 20
 	n.producerBroadcastCurHeight = 0
-	n.producerBroadcastMaxHeight = 10
+	n.producerBroadcastMaxHeight = 20
 
 	n.logger = hclog.New(&hclog.LoggerOptions{
 		Name:   "Octopus-" + n.name,

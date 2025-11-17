@@ -81,7 +81,7 @@ func clean(nodes []*Node) {
 }
 
 func TestWith4Nodes(t *testing.T) {
-	nodes := setupNodes(3, 50, 500)
+	nodes := setupNodes(3, 20, 100)
 	for i := 0; i < 4; i++ {
 		fmt.Printf("node%d starts the Wahoo!\n", i)
 		go nodes[i].RunLoop()
