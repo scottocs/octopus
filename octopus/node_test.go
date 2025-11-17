@@ -116,6 +116,22 @@ func TestOctopus4NodesBasic(t *testing.T) {
 		fmt.Printf("octopus node%d starting loops\n", i)
 
 		go nodes[i].HandleMsgLoop()
+		go nodes[i].RunLoopBlockEveryHeight()
+	}
+
+	time.Sleep(15 * time.Second)
+
+	cleanupOctopus(nodes)
+}
+
+func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
+	// logLevel=1 (Debug) so we can see VAL receive logs (Info also shows)
+	nodes := setupOctopusNodes(1, 5, 5)
+	// Start core loops
+	for i := 0; i < 4; i++ {
+		fmt.Printf("octopus node%d starting loops\n", i)
+
+		go nodes[i].HandleMsgLoop()
 		go nodes[i].RunLoop()
 	}
 

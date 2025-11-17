@@ -177,6 +177,8 @@ func (n *Node) onABADecided(decision aba.Decision) {
 			if idx == uint64(n.nodeNum)-1 {
 				n.ledger.h = blockHeight_k + 1
 				n.nextHeight <- n.ledger.h
+				n.producerBroadcastMaxHeight = n.ledger.h + n.producerSpace - 1
+				n.logger.Info("update producerBroadcastMaxHeight to", "height", n.producerBroadcastMaxHeight)
 			}
 		}
 

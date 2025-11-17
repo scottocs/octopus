@@ -18,13 +18,15 @@ import (
 )
 
 type Node struct {
-	name          string
-	lock          sync.RWMutex
-	ledger        *Ledger
-	pendingBlocks map[uint64]map[uint64]*Block // map from block height k to proposer i to block
-	blockSend     map[uint64]map[uint64]bool   // mark whether have sent pending block at height k from proposer i
-	producerSpace  int               // the space that producer can use to generate new blocks
-	logger        hclog.Logger
+	name                       string
+	lock                       sync.RWMutex
+	ledger                     *Ledger
+	pendingBlocks              map[uint64]map[uint64]*Block // map from block height k to proposer i to block
+	blockSend                  map[uint64]map[uint64]bool   // mark whether have sent pending block at height k from proposer i
+	producerSpace              uint64                       // the maximum space that producer can use to generate new blocks
+	producerBroadcastCurHeight uint64                       // the current height up to which producer will broadcast blocks
+	producerBroadcastMaxHeight uint64                       // the height up to which producer can broadcast blocks
+	logger                     hclog.Logger
 
 	nodeNum   int
 	quorumNum int
@@ -73,10 +75,12 @@ func NewNode(conf *config.Config) *Node {
 	n.pendingBlocks = make(map[uint64]map[uint64]*Block)
 	n.blockSend = make(map[uint64]map[uint64]bool)
 	// FIXME - avoid magic number and make it configurable
-	n.producerSpace = 10
+	n.producerSpace = 1
+	n.producerBroadcastCurHeight = 0
+	n.producerBroadcastMaxHeight = 1
 
 	n.logger = hclog.New(&hclog.LoggerOptions{
-		Name:   "octopus-node",
+		Name:   "Octopus-" + n.name,
 		Output: hclog.DefaultOutput,
 		Level:  hclog.Level(conf.LogLevel),
 	})
@@ -112,52 +116,7 @@ func NewNode(conf *config.Config) *Node {
 }
 
 // NOTE - This is the runloop which Producer are blocked before Consumer finish current height
-// func (n *Node) RunLoop() {
-// 	var currentHeight uint64
-// 	currentHeight = 0
-// 	start := time.Now().UnixNano()
-// 	for {
-// 		if currentHeight > n.roundNumber {
-// 			break
-// 		}
-// 		go n.broadcastBlock(currentHeight, n.index)
-// 		select {
-// 		case currentHeight = <-n.nextHeight:
-// 		}
-// 	}
-// 	// wait all blocks are committed
-// 	time.Sleep(5 * time.Second)
-
-// 	n.lock.Lock()
-// 	commitCount := len(n.commitTime)
-// 	blockNum := len(n.evaluation)
-// 	if commitCount == 0 || blockNum == 0 {
-// 		n.lock.Unlock()
-// 		n.logger.Warn("no committed blocks; skipping metrics", "rounds", n.roundNumber)
-// 		return
-// 	}
-// 	end := n.commitTime[commitCount-1]
-// 	totalTime := int64(0)
-// 	for _, t := range n.evaluation {
-// 		totalTime += t
-// 	}
-// 	n.lock.Unlock()
-
-// 	pastTime := float64(end-start) / 1e9
-// 	if pastTime <= 0 {
-// 		pastTime = 1
-// 	}
-// 	throughPut := float64(blockNum*n.batchSize) / pastTime
-// 	latency := float64(totalTime) / 1e9 / float64(blockNum)
-
-// 	n.logger.Info("the average", "latency", latency, "throughput", throughPut)
-// 	n.logger.Info("the total commit", "block number", blockNum, "time", pastTime)
-// }
-
-// start the protocol and make it run target rounds
-// TODO - modify to add space logic. 
-// Producer are blocked only when space is full
-func (n *Node) RunLoop() {
+func (n *Node) RunLoopBlockEveryHeight() {
 	var currentHeight uint64
 	currentHeight = 0
 	start := time.Now().UnixNano()
@@ -197,6 +156,76 @@ func (n *Node) RunLoop() {
 
 	n.logger.Info("the average", "latency", latency, "throughput", throughPut)
 	n.logger.Info("the total commit", "block number", blockNum, "time", pastTime)
+}
+
+// NOTE - Producer are blocked only when space is full
+func (n *Node) RunLoop() {
+	var currentHeight uint64
+	currentHeight = 0
+	start := time.Now().UnixNano()
+	for {
+		if currentHeight > n.roundNumber {
+			break
+		}
+
+		// broadcast blocks while producer has available space.
+		// All accesses to producerLeftSpace are guarded by the lock to avoid races.
+		go func() {
+			i := n.producerBroadcastCurHeight
+			for {
+				// check and consume space under lock
+				n.lock.Lock()
+				if i > n.producerBroadcastMaxHeight || i > n.roundNumber {
+					n.lock.Unlock()
+					break
+				}
+				n.producerBroadcastCurHeight = i + 1
+				n.lock.Unlock()
+
+				// perform the broadcast without holding the lock (avoid blocking other operations)
+				n.broadcastBlock(i, n.index)
+				i++
+			}
+		}()
+
+		select {
+		case currentHeight = <-n.nextHeight:
+		}
+	}
+	// wait all blocks are committed
+	time.Sleep(5 * time.Second)
+
+	n.lock.Lock()
+	commitCount := len(n.commitTime)
+	blockNum := len(n.evaluation)
+	if commitCount == 0 || blockNum == 0 {
+		n.lock.Unlock()
+		n.logger.Warn("no committed blocks; skipping metrics", "rounds", n.roundNumber)
+		return
+	}
+	end := n.commitTime[commitCount-1]
+	totalTime := int64(0)
+	for _, t := range n.evaluation {
+		totalTime += t
+	}
+	n.lock.Unlock()
+
+	pastTime := float64(end-start) / 1e9
+	if pastTime <= 0 {
+		pastTime = 1
+	}
+	throughPut := float64(blockNum*n.batchSize) / pastTime
+	latency := float64(totalTime) / 1e9 / float64(blockNum)
+
+	n.logger.Info("the average", "latency", latency, "throughput", throughPut)
+	n.logger.Info("the total commit", "block number", blockNum, "time", pastTime)
+}
+
+func (n *Node) FreeSpaceUpToHeight(h uint64) {
+	n.lock.Lock()
+	defer n.lock.Unlock()
+	n.producerBroadcastMaxHeight = h
+	n.logger.Info(n.name+"update producerBroadcastMaxHeight to", "height", h)
 }
 
 func (n *Node) InitCBC(conf *config.Config) {
