@@ -181,7 +181,7 @@ func (n *Node) onABADecided(decision aba.Decision) {
 				n.producerBroadcastMaxHeight = n.ledger.h + n.producerSpace - 1
 				newMax := n.producerBroadcastMaxHeight
 				n.lock.Unlock()
-				n.logger.Info("update producerBroadcastMaxHeight to", "height", newMax)
+				n.logger.Debug("update producerBroadcastMaxHeight to", "height", newMax)
 			}
 		}
 

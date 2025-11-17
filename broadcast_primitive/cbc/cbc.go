@@ -150,7 +150,7 @@ func (c *ConsistentBroadcaster) echoDigestBytes(proposer string, sn uint64, data
 
 // BroadcastVALMsg: proposer sends (VAL, data) to all.
 func (c *ConsistentBroadcaster) BroadcastVALMsg(priKey ed25519.PrivateKey, dataSN uint64, data []byte) error {
-	c.logger.Info("broadcast VAL for", "DataSN", dataSN)
+	c.logger.Debug("broadcast VAL for", "DataSN", dataSN)
 
 	msgType, ok := c.msgTypes["VAL"]
 	if !ok {
@@ -230,7 +230,7 @@ func (c *ConsistentBroadcaster) HandleCBCValMsg(priKey ed25519.PrivateKey, msg *
 		return err
 	}
 
-	c.logger.Info("sent ECHO to "+msg.Proposer, "DataSN", msg.DataSN)
+	c.logger.Debug("sent ECHO to "+msg.Proposer, "DataSN", msg.DataSN)
 
 	return nil
 }
@@ -292,7 +292,7 @@ func (c *ConsistentBroadcaster) HandleCBCEchoMsg(priKey ed25519.PrivateKey, msg 
 		return errors.New("failed to verify assembled TS signature")
 	}
 
-	c.logger.Info("broadcast FINAL for", "DataSN", msg.DataSN, "proposer", msg.Proposer)
+	c.logger.Debug("broadcast FINAL for", "DataSN", msg.DataSN, "proposer", msg.Proposer)
 	if err := c.broadcastFINAL(priKey, msg.DataSN, msg.Proposer, data, intact); err != nil {
 		resetFinalSent()
 		c.logger.Error("failed to broadcast FINAL", "error", err)
@@ -319,7 +319,7 @@ func (c *ConsistentBroadcaster) broadcastFINAL(priKey ed25519.PrivateKey, dataSN
 		if err != nil {
 			return err
 		}
-		//c.logger.Info(c.name, "sent FINAL to", name, "DataSN", dataSN)
+		//c.logger.Debug(c.name, "sent FINAL to", name, "DataSN", dataSN)
 		if err := conn.SendMsg(netConn, msgType, fin, sig); err != nil {
 			return err
 		}
@@ -353,7 +353,7 @@ func (c *ConsistentBroadcaster) HandleCBCFinalMsg(msg *FINALMsg) error {
 	c.ensureMaps(msg.DataSN, msg.Proposer)
 	if c.delivered[msg.DataSN][msg.Proposer] {
 		c.lock.Unlock()
-		c.logger.Info("already delivered data for", "DataSN", msg.DataSN, "proposer", msg.Proposer)
+		c.logger.Debug("already delivered data for", "DataSN", msg.DataSN, "proposer", msg.Proposer)
 		return nil
 	}
 
@@ -362,7 +362,7 @@ func (c *ConsistentBroadcaster) HandleCBCFinalMsg(msg *FINALMsg) error {
 	// deliver
 	c.dataCh <- Decision{DataSN: msg.DataSN, Data: msg.Data, FinalSig: msg.FinalSig}
 
-	c.logger.Info("delivered data for", "DataSN", msg.DataSN, "proposer", msg.Proposer)
+	c.logger.Debug("delivered data for", "DataSN", msg.DataSN, "proposer", msg.Proposer)
 
 	return nil
 }
