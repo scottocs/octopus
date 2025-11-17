@@ -75,9 +75,9 @@ func NewNode(conf *config.Config) *Node {
 	n.pendingBlocks = make(map[uint64]map[uint64]*Block)
 	n.blockSend = make(map[uint64]map[uint64]bool)
 	// FIXME - avoid magic number and make it configurable
-	n.producerSpace = 3
+	n.producerSpace = 10
 	n.producerBroadcastCurHeight = 0
-	n.producerBroadcastMaxHeight = 3
+	n.producerBroadcastMaxHeight = 10
 
 	n.logger = hclog.New(&hclog.LoggerOptions{
 		Name:   "Octopus-" + n.name,
@@ -171,20 +171,19 @@ func (n *Node) RunLoop() {
 		// broadcast blocks while producer has available space.
 		// All accesses to producerLeftSpace are guarded by the lock to avoid races.
 		go func() {
-			i := n.producerBroadcastCurHeight
 			for {
-				// check and consume space under lock
+				var nextHeight uint64
+				// Reserve the next height strictly under the lock to avoid duplicate broadcasts.
 				n.lock.Lock()
-				if i > n.producerBroadcastMaxHeight || i > n.roundNumber {
+				if n.producerBroadcastCurHeight > n.producerBroadcastMaxHeight || n.producerBroadcastCurHeight > n.roundNumber {
 					n.lock.Unlock()
 					break
 				}
-				n.producerBroadcastCurHeight = i + 1
+				nextHeight = n.producerBroadcastCurHeight
+				n.producerBroadcastCurHeight++
 				n.lock.Unlock()
 
-				// perform the broadcast without holding the lock (avoid blocking other operations)
-				n.broadcastBlock(i, n.index)
-				i++
+				n.broadcastBlock(nextHeight, n.index)
 			}
 		}()
 

@@ -110,7 +110,7 @@ func cleanupOctopus(nodes []*Node) {
 
 func TestOctopus4NodesBasic(t *testing.T) {
 	// logLevel=1 (Debug) so we can see VAL receive logs (Info also shows)
-	nodes := setupOctopusNodes(1, 5, 10)
+	nodes := setupOctopusNodes(1, 5, 50)
 	// Start core loops
 	for i := 0; i < 4; i++ {
 		fmt.Printf("octopus node%d starting loops\n", i)
@@ -126,7 +126,7 @@ func TestOctopus4NodesBasic(t *testing.T) {
 
 func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 	// logLevel=1 (Debug) so we can see VAL receive logs (Info also shows)
-	nodes := setupOctopusNodes(1, 5, 10)
+	nodes := setupOctopusNodes(1, 5, 50)
 	// Start core loops
 	for i := 0; i < 4; i++ {
 		fmt.Printf("octopus node%d starting loops\n", i)
@@ -135,7 +135,7 @@ func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 		go nodes[i].RunLoop()
 	}
 
-	time.Sleep(15 * time.Second)
+	time.Sleep(10 * time.Second)
 
 	cleanupOctopus(nodes)
 }
