@@ -12,6 +12,28 @@ import (
 	"github.com/scottocs/octopus/sign"
 )
 
+// Bracha Broadcast[Bracha, 1987]
+//   step 0. (By process p)
+//     - Send (initial, v) to all the processes
+//   step 1.
+//     - Walt until the receipt of:
+//       - one (initial, v) message
+//       - or (n+t+1)/2 (echo, v) messages
+//       - or t+1 (ready, v) messages
+//     - for some v
+//     - Send (echo, v) to all the processes.
+//   step 2.
+//     - Wait until the receipt of:
+//       - (n+t+1)/2 (echo, v) messages
+//       - or t+1 (ready, v) messages
+//     - (including messages received in step 1) for some v
+//     - Send (ready, v) to all the processes.
+//   step 3.
+//     - Wait until the receipt of:
+//       - 2t+1 (ready, v) messages
+//     - (including messages received in step 1 and step 2) for some v
+//     - Accept v.
+
 type RbcMsgType map[string]uint8
 
 type ReliableBroadcaster struct {
@@ -254,6 +276,7 @@ func (rbcer *ReliableBroadcaster) HandleRBCEchoMsg(priKey ed25519.PrivateKey, in
 
 	rbcer.dataLenCacheMM[msg.DataSN][msg.Proposer] = msg.DataLen
 
+	//REVIEW - RBC quorum number (n+f+1)/2
 	if echoCount+1 >= rbcer.n-rbcer.f && !rbcer.readySentMM[msg.DataSN][msg.Proposer] {
 		rbcer.readySentMM[msg.DataSN][msg.Proposer] = true
 		go rbcer.BroadcastReadyMsg(priKey, msg.DataSN, msg.Proposer, msg.RootHash)
@@ -269,6 +292,8 @@ func (rbcer *ReliableBroadcaster) reconstructData(dataID uint64, proposer string
 	dataLen uint64) ([]byte, error) {
 
 	rbcer.cacheLock.Lock()
+
+	//REVIEW - RBC quorum number (2f+1)
 	if rbcer.readyCountMM[dataID][proposer] < rbcer.n-rbcer.f {
 		rbcer.logger.Debug("Not enough ready messages", "node", rbcer.name, "dataID", dataID,
 			"proposer", proposer, "rbc.readyCountMM[dataID][proposer]", rbcer.readyCountMM[dataID][proposer])
@@ -389,6 +414,7 @@ func (rbcer *ReliableBroadcaster) HandleRBCReadyMsg(priKey ed25519.PrivateKey, m
 	rbcer.logger.Debug("ready count", "count", rbcer.readyCountMM[msg.DataSN][msg.Proposer],
 		"node", rbcer.name, "dataSN", msg.DataSN, "proposer", msg.Proposer)
 
+	//REVIEW - RBC quorum number (f+1)
 	if readyCount+1 >= rbcer.f+1 && !rbcer.readySentMM[msg.DataSN][msg.Proposer] {
 		rbcer.readySentMM[msg.DataSN][msg.Proposer] = true
 		// amplify the ready messages

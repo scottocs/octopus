@@ -65,6 +65,25 @@
 	
 	> broadcast_primitive/aba/commoncoin.go
 
+	```Go
+	// CommonCoin 结构体
+		type CommonCoin struct {
+		mu      sync.Mutex
+		hasSeed bool
+		seed    int64
+		coin    []byte
+		rng     *rand.Rand
+	}
+
+	// CommonCoinContainer 结构体
+	type CommonCoinContainer struct {
+		mu       sync.Mutex
+		t, n     int
+		pub      *share.PubPoly
+		partials map[string][]byte // sender -> partial signature bytes
+	}
+	```
+	- 用法可见 `broadcast_primitive/aba/commoncoin_test.go`
 
 ## 2. Network Layer               
 
@@ -125,42 +144,79 @@
 - [x] Consistent Broadcast
 	
 	> broadcast_primitive/cbc/cbc.go
+	- 用法可见 `broadcast_primitive/cbc/cbc_test.go`
 
 - [x] Reliable Broadcast
 	
 	> broadcast_primitive/rbc/rbc.go
+	- 用法可见 `broadcast_primitive/rbc/rbc_test.go`
 
 - [x] Asynchronous Binary Agreement
 	
 	> broadcast_primitive/aba/aba.go
-	
+	- 用法可见 `broadcast_primitive/aba/aba_test.go`
 	
 
 ## 4. Distributed Producer-Consumer Model
 
-- [ ] Data Structure
+- [x] Data Structure
 
-  - [ ] Block
+	> octopus/data_struct.go
+	```Go
+	type Block struct {
+		Proposer     string
+		Transactions [][]byte
+		Timestamp    int64
 
-    >  core/message.go
+		BlockHeight_i uint64
+		BlockHeight_k uint64
+		BlockStatus   uint8
+		RQC           []byte
+		DQC           []byte
+	}
 
-  - [ ] Ledger
+	const (
+		Unknown       uint8 = iota // unknown status
+		UnresolvedRQC              // normal block determined with RQC
+		ResolvedRQC                // a block appended to the ledger with RQC
+		ResolvedDQC                // a dummy block generated with DQC
+	)
 
-	> pool/pool.go
+	type Ledger struct {
+		blocks      map[uint64]map[uint64]*Block // map from block height k to proposer i to block
+		blockStatus map[uint64]map[uint64]uint8  // map from block height k to proposer i to block status
+		h           uint64                       // current ledger height
+		hList       map[uint64]uint64            // map from proposer i to its ledger height
+	}
+	```
 
-  - [ ] h_list
+- [x] Message Types
 
-- [ ] State
+	> octopus/msg_type.go
+	```Go
+	var cbcMsgType = map[string]uint8{
+		"VAL":   CBCValTag,
+		"ECHO":  CBCEchoTag,
+		"FINAL": CBCFinalTag,
+	}
 
-  - [ ] Block CBC State
-  - [ ] Block ABA State
+	var abaMsgType = map[string]uint8{
+		"BVAL":      ABA_BVALTag,
+		"AUX":       ABA_AUXTag,
+		"CONF":      ABA_CONFTag,
+		"COINSHARE": ABA_COINSHARETag,
+		"DECIDE":    ABA_DECIDETag,
+	}
+	```
 
-- [ ] Node (Core)
-
-  - [ ] Send Message
-  - [ ] Handle Message
-  - [ ] Network
-  - [ ] Run protocol loop
+- [x] Node (Core)
+	- [x] Send Message
+		> octopus/msg_send.go
+  	- [x] Handle Message
+		> octopus/msg_handle.go
+  	- [x] Run protocol loop
+		> octopus/node.go
+	- 用法可见 `octopus/node_test.go`
 
 ## 5. Dynamic Member
 > 暂不考虑

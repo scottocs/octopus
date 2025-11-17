@@ -167,6 +167,7 @@ func main() {
 
 	// create the threshold signature keys
 	TotalNodeNum := (nodeNumber-1)*ProcessCount + leaderCount
+	// REVIEW - threshold signature quorum number
 	numT := TotalNodeNum - TotalNodeNum/3
 	shares, pubPoly := sign.GenTSKeys(numT, TotalNodeNum)
 

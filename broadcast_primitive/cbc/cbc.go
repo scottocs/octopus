@@ -15,7 +15,7 @@ import (
 
 // Implementation of CBC using BLS threshold signatures
 
-// Echo Broadcast[Rei94]
+// Echo Broadcast[Rei, 1994]
 // 	upon c-broadcast(m): 												// only Ps
 // 		send message (SEND, m) to all
 // 	upon receiving a message (SEND, m) from Ps:
@@ -91,6 +91,7 @@ func NewCBCer(name, cbcName, addrWithPort string,
 		msgTypes:             msgTypes,
 		f:                    f,
 		n:                    n,
+		// REVIEW - threshold signature quorum number
 		t:                    t,
 		tsPub:                tsPub,
 		tsPriv:               tsPriv,
@@ -130,6 +131,7 @@ func (c *ConsistentBroadcaster) ensureMaps(sn uint64, proposer string) {
 	}
 }
 
+// REVIEW - cbc quorum number (n+f+1)/2
 func (c *ConsistentBroadcaster) quorum() int {
 	// quorum is n-f assume n=3f+1
 	return c.n - c.f

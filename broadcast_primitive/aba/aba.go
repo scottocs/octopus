@@ -95,6 +95,7 @@ type AsynchronousBinaryAgreement struct {
 	logger hclog.Logger
 }
 
+// REVIEW - ABA quorum number (n - f)
 func (a *AsynchronousBinaryAgreement) quorum() int { return a.n - a.f }
 
 // Decision carries the decided bit with its instance range.
@@ -129,6 +130,7 @@ func NewABA(
 		msgTypes:       msgTypes,
 		n:              n,
 		f:              f,
+		// REVIEW - threshold signature quorum number
 		t:              t,
 		edPriv:         edPriv,
 		tsPub:          tsPub,
@@ -352,6 +354,7 @@ func (a *AsynchronousBinaryAgreement) HandleBVALMsg(msg *BVALMsg) {
 	a.bvalFrom[id][r][msg.Value][msg.Sender] = true
 	count := len(a.bvalFrom[id][r][msg.Value])
 	// amplify when f+1
+	// REVIEW - ABA quorum number (f + 1)
 	if count == a.f+1 && !a.bvalSent[id][r][msg.Value] {
 		// broadcast bval(v) if not yet
 		a.lock.Unlock()
