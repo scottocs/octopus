@@ -284,7 +284,7 @@ func (a *AsynchronousBinaryAgreement) broadcastBVAL(id ABAInstanceID, r uint64, 
 	a.lock.Unlock()
 	_ = a.broadcast("BVAL", b)
 
-	a.logger.Info(a.name, "broadcast BVAL", v, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
+	a.logger.Info(a.name, "broadcast BVAL", v, "for ABA instance", fmt.Sprintf("[%d|%d,%d]", r, id.Start, id.End))
 
 }
 
@@ -299,7 +299,7 @@ func (a *AsynchronousBinaryAgreement) broadcastAUX(id ABAInstanceID, r uint64, v
 	a.lock.Unlock()
 	_ = a.broadcast("AUX", msg)
 
-	a.logger.Info(a.name, "broadcast AUX", v, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
+	a.logger.Info(a.name, "broadcast AUX", v, "for ABA instance", fmt.Sprintf("[%d|%d,%d]", r, id.Start, id.End))
 }
 
 func (a *AsynchronousBinaryAgreement) broadcastCONF(id ABAInstanceID, r uint64, values []bool) {
@@ -313,14 +313,14 @@ func (a *AsynchronousBinaryAgreement) broadcastCONF(id ABAInstanceID, r uint64, 
 	a.lock.Unlock()
 	_ = a.broadcast("CONF", msg)
 
-	a.logger.Info(a.name, "broadcast CONF", values, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
+	a.logger.Info(a.name, "broadcast CONF", values, "for ABA instance", fmt.Sprintf("[%d|%d,%d]", r, id.Start, id.End))
 }
 
 func (a *AsynchronousBinaryAgreement) broadcastDECIDE(id ABAInstanceID, r uint64, v bool) {
 	msg := DECIDEMsg{Abaname: a.abaName, Sender: a.name, Start: id.Start, End: id.End, Round: r, Value: v}
 	_ = a.broadcast("DECIDE", msg)
 
-	a.logger.Info(a.name, "broadcast DECIDE", v, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
+	a.logger.Info(a.name, "broadcast DECIDE", v, "for ABA instance", fmt.Sprintf("[%d|%d,%d]", r, id.Start, id.End))
 }
 
 func (a *AsynchronousBinaryAgreement) broadcastCOINShare(id ABAInstanceID, r uint64) {
@@ -507,6 +507,7 @@ func (a *AsynchronousBinaryAgreement) tryCompleteRound(id ABAInstanceID, r uint6
 			a.decisionOnce[id].Do(func() {
 				d := Decision{Start: id.Start, End: id.End, Value: val}
 				go func() { a.decideCh <- d }()
+				a.logger.Info(a.name, "finalized decision", val, "for ABA instance", fmt.Sprintf("[%d|%d,%d]", r, id.Start, id.End))
 			})
 			a.lock.Unlock()
 			// announce decision
@@ -557,6 +558,8 @@ func (a *AsynchronousBinaryAgreement) HandleCOINShare(msg *COINSHAREMsg) {
 		if !a.coinReady[id][r] {
 			a.coinBit[id][r] = bit
 			a.coinReady[id][r] = true
+			a.logger.Info(a.name, "common coin ready for ABA instance", fmt.Sprintf("[%d|%d %d]", r, id.Start, id.End), "round", r, "bit", bit)
+
 			// after coin ready, try to complete round if we already have conf quorum
 			vals := make(map[bool]bool, 2)
 			for v := range a.confValues[id][r] {
@@ -570,24 +573,27 @@ func (a *AsynchronousBinaryAgreement) HandleCOINShare(msg *COINSHAREMsg) {
 	}
 }
 
-// HandleDECIDE receives a decision announcement; finalize locally.
+// HandleDECIDE receives a decision announcement.
 func (a *AsynchronousBinaryAgreement) HandleDECIDE(msg *DECIDEMsg) {
-	a.lock.Lock()
-	id := ABAInstanceID{Start: msg.Start, End: msg.End}
-	if a.decided[id] {
-		a.lock.Unlock()
-		return
-	}
-	a.decided[id] = true
-	val := msg.Value
-	if _, ok := a.decisionOnce[id]; !ok {
-		a.decisionOnce[id] = &sync.Once{}
-	}
-	a.decisionOnce[id].Do(func() {
-		d := Decision{Start: id.Start, End: id.End, Value: val}
-		go func() { a.decideCh <- d }()
-	})
-	a.lock.Unlock()
+	// Finalize decision upon receiving DECIDE message
+	// a.lock.Lock()
+	// id := ABAInstanceID{Start: msg.Start, End: msg.End}
+	// if a.decided[id] {
+	// 	a.lock.Unlock()
+	// 	return
+	// }
+	// a.decided[id] = true
+	// val := msg.Value
+	// if _, ok := a.decisionOnce[id]; !ok {
+	// 	a.decisionOnce[id] = &sync.Once{}
+	// }
+	// a.decisionOnce[id].Do(func() {
+	// 	d := Decision{Start: id.Start, End: id.End, Value: val}
+	// 	go func() { a.decideCh <- d }()
+	// 	a.logger.Info(a.name, "finalized decision", val, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
 
-	a.logger.Info(a.name, "finalized DECIDE", val, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
+	// })
+	// a.lock.Unlock()
+
+	// TODO: what if DECIDE has arrived but we haven't reached a consensus?
 }
