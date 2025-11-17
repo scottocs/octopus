@@ -32,6 +32,7 @@ import (
 type CbcMsgType map[string]uint8
 
 type Decision struct {
+	DataSN   uint64
 	Data     []byte
 	FinalSig []byte
 }
@@ -92,14 +93,14 @@ func NewCBCer(name, cbcName, addrWithPort string,
 		f:                    f,
 		n:                    n,
 		// REVIEW - threshold signature quorum number
-		t:                    t,
-		tsPub:                tsPub,
-		tsPriv:               tsPriv,
-		echoSigs:             make(map[uint64]map[string][][]byte),
-		echoFromSender:       make(map[uint64]map[string]map[string]bool),
-		valCache:             make(map[uint64]map[string][]byte),
-		finalSent:            make(map[uint64]map[string]bool),
-		delivered:            make(map[uint64]map[string]bool),
+		t:              t,
+		tsPub:          tsPub,
+		tsPriv:         tsPriv,
+		echoSigs:       make(map[uint64]map[string][][]byte),
+		echoFromSender: make(map[uint64]map[string]map[string]bool),
+		valCache:       make(map[uint64]map[string][]byte),
+		finalSent:      make(map[uint64]map[string]bool),
+		delivered:      make(map[uint64]map[string]bool),
 		logger: hclog.New(&hclog.LoggerOptions{
 			Name:   cbcName,
 			Output: hclog.DefaultOutput,
@@ -149,7 +150,7 @@ func (c *ConsistentBroadcaster) echoDigestBytes(proposer string, sn uint64, data
 
 // BroadcastVALMsg: proposer sends (VAL, data) to all.
 func (c *ConsistentBroadcaster) BroadcastVALMsg(priKey ed25519.PrivateKey, dataSN uint64, data []byte) error {
-	c.logger.Info(c.name, "broadcast VAL for DataSN", dataSN)
+	c.logger.Info("broadcast VAL for", "DataSN", dataSN)
 
 	msgType, ok := c.msgTypes["VAL"]
 	if !ok {
@@ -229,7 +230,7 @@ func (c *ConsistentBroadcaster) HandleCBCValMsg(priKey ed25519.PrivateKey, msg *
 		return err
 	}
 
-	c.logger.Info(c.name, "sent ECHO to proposer", msg.Proposer, "DataSN", msg.DataSN)
+	c.logger.Info("sent ECHO to "+msg.Proposer, "DataSN", msg.DataSN)
 
 	return nil
 }
@@ -291,7 +292,7 @@ func (c *ConsistentBroadcaster) HandleCBCEchoMsg(priKey ed25519.PrivateKey, msg 
 		return errors.New("failed to verify assembled TS signature")
 	}
 
-	c.logger.Info(c.name, "broadcast FINAL for DataSN", msg.DataSN, "proposer", msg.Proposer)
+	c.logger.Info("broadcast FINAL for", "DataSN", msg.DataSN, "proposer", msg.Proposer)
 	if err := c.broadcastFINAL(priKey, msg.DataSN, msg.Proposer, data, intact); err != nil {
 		resetFinalSent()
 		c.logger.Error("failed to broadcast FINAL", "error", err)
@@ -352,16 +353,16 @@ func (c *ConsistentBroadcaster) HandleCBCFinalMsg(msg *FINALMsg) error {
 	c.ensureMaps(msg.DataSN, msg.Proposer)
 	if c.delivered[msg.DataSN][msg.Proposer] {
 		c.lock.Unlock()
-		c.logger.Info(c.name, "already delivered data for DataSN", msg.DataSN, "proposer", msg.Proposer)
+		c.logger.Info("already delivered data for", "DataSN", msg.DataSN, "proposer", msg.Proposer)
 		return nil
 	}
 
 	c.delivered[msg.DataSN][msg.Proposer] = true
 	c.lock.Unlock()
 	// deliver
-	c.dataCh <- Decision{Data: msg.Data, FinalSig: msg.FinalSig}
+	c.dataCh <- Decision{DataSN: msg.DataSN, Data: msg.Data, FinalSig: msg.FinalSig}
 
-	c.logger.Info(c.name, "delivered data for DataSN", msg.DataSN, "proposer", msg.Proposer)
+	c.logger.Info("delivered data for", "DataSN", msg.DataSN, "proposer", msg.Proposer)
 
 	return nil
 }
