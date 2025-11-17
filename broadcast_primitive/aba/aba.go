@@ -121,15 +121,15 @@ func NewABA(
 	tsPriv *share.PriShare,
 ) *AsynchronousBinaryAgreement {
 	return &AsynchronousBinaryAgreement{
-		name:           name,
-		abaName:        abaName,
-		addrWithPort:   addrWithPort,
-		clusterAddr:    clusterAddr,
-		clusterPort:    clusterPort,
-		connPool:       connPool,
-		msgTypes:       msgTypes,
-		n:              n,
-		f:              f,
+		name:         name,
+		abaName:      abaName,
+		addrWithPort: addrWithPort,
+		clusterAddr:  clusterAddr,
+		clusterPort:  clusterPort,
+		connPool:     connPool,
+		msgTypes:     msgTypes,
+		n:            n,
+		f:            f,
 		// REVIEW - threshold signature quorum number
 		t:              t,
 		edPriv:         edPriv,
@@ -286,7 +286,7 @@ func (a *AsynchronousBinaryAgreement) broadcastBVAL(id ABAInstanceID, r uint64, 
 	a.lock.Unlock()
 	_ = a.broadcast("BVAL", b)
 
-	a.logger.Info(a.name, "broadcast BVAL", v, "for ABA instance", fmt.Sprintf("[%d|%d,%d]", r, id.Start, id.End))
+	a.logger.Info("broadcast", "BVAL", v, "for ABA instance", fmt.Sprintf("[%d|%d,%d]", r, id.Start, id.End))
 
 }
 
@@ -301,7 +301,7 @@ func (a *AsynchronousBinaryAgreement) broadcastAUX(id ABAInstanceID, r uint64, v
 	a.lock.Unlock()
 	_ = a.broadcast("AUX", msg)
 
-	a.logger.Info(a.name, "broadcast AUX", v, "for ABA instance", fmt.Sprintf("[%d|%d,%d]", r, id.Start, id.End))
+	a.logger.Info("broadcast", "AUX", v, "for ABA instance", fmt.Sprintf("[%d|%d,%d]", r, id.Start, id.End))
 }
 
 func (a *AsynchronousBinaryAgreement) broadcastCONF(id ABAInstanceID, r uint64, values []bool) {
@@ -315,14 +315,14 @@ func (a *AsynchronousBinaryAgreement) broadcastCONF(id ABAInstanceID, r uint64, 
 	a.lock.Unlock()
 	_ = a.broadcast("CONF", msg)
 
-	a.logger.Info(a.name, "broadcast CONF", values, "for ABA instance", fmt.Sprintf("[%d|%d,%d]", r, id.Start, id.End))
+	a.logger.Info("broadcast", "CONF", values, "for ABA instance", fmt.Sprintf("[%d|%d,%d]", r, id.Start, id.End))
 }
 
 func (a *AsynchronousBinaryAgreement) broadcastDECIDE(id ABAInstanceID, r uint64, v bool) {
 	msg := DECIDEMsg{Abaname: a.abaName, Sender: a.name, Start: id.Start, End: id.End, Round: r, Value: v}
 	_ = a.broadcast("DECIDE", msg)
 
-	a.logger.Info(a.name, "broadcast DECIDE", v, "for ABA instance", fmt.Sprintf("[%d|%d,%d]", r, id.Start, id.End))
+	a.logger.Info("broadcast", "DECIDE", v, "for ABA instance", fmt.Sprintf("[%d|%d,%d]", r, id.Start, id.End))
 }
 
 func (a *AsynchronousBinaryAgreement) broadcastCOINShare(id ABAInstanceID, r uint64) {
@@ -333,7 +333,7 @@ func (a *AsynchronousBinaryAgreement) broadcastCOINShare(id ABAInstanceID, r uin
 	msg := COINSHAREMsg{Abaname: a.abaName, Sender: a.name, Start: id.Start, End: id.End, Round: r, PartialSig: part}
 	_ = a.broadcast("COINSHARE", msg)
 
-	a.logger.Info(a.name, "broadcast COINSHARE for ABA instance", fmt.Sprintf("[%d|%d %d]", r, id.Start, id.End))
+	a.logger.Info("broadcast", "COINSHARE for ABA instance", fmt.Sprintf("[%d|%d %d]", r, id.Start, id.End))
 }
 
 // Handlers
@@ -510,7 +510,7 @@ func (a *AsynchronousBinaryAgreement) tryCompleteRound(id ABAInstanceID, r uint6
 			a.decisionOnce[id].Do(func() {
 				d := Decision{Start: id.Start, End: id.End, Value: val}
 				go func() { a.decideCh <- d }()
-				a.logger.Info(a.name, "finalized decision", val, "for ABA instance", fmt.Sprintf("[%d|%d,%d]", r, id.Start, id.End))
+				a.logger.Info("finalized", "decision", val, "for ABA instance", fmt.Sprintf("[%d|%d,%d]", r, id.Start, id.End))
 			})
 			a.lock.Unlock()
 			// announce decision
@@ -552,7 +552,7 @@ func (a *AsynchronousBinaryAgreement) HandleCOINShare(msg *COINSHAREMsg) {
 		intact, err := a.coinContainer[id][r].ReconstructSignatureAndVerify(coinMsg)
 		if err != nil {
 			// verification failed
-			a.logger.Error(a.name, "failed to reconstruct/verify common coin signature for ABA instance", fmt.Sprintf("[%d|%d %d]", r, id.Start, id.End), "round", r, "error", err)
+			a.logger.Error("failed to reconstruct/verify common coin signature for ABA instance", fmt.Sprintf("[%d|%d %d]", r, id.Start, id.End), "round", r, "error", err)
 			return
 		}
 		seed := DeriveSeedFromSignature(intact)
@@ -561,7 +561,7 @@ func (a *AsynchronousBinaryAgreement) HandleCOINShare(msg *COINSHAREMsg) {
 		if !a.coinReady[id][r] {
 			a.coinBit[id][r] = bit
 			a.coinReady[id][r] = true
-			a.logger.Info(a.name, "common coin ready for ABA instance", fmt.Sprintf("[%d|%d %d]", r, id.Start, id.End), "round", r, "bit", bit)
+			a.logger.Info("common coin ready", "for ABA instance", fmt.Sprintf("[%d|%d %d]", r, id.Start, id.End), "round", r, "bit", bit)
 
 			// after coin ready, try to complete round if we already have conf quorum
 			vals := make(map[bool]bool, 2)
