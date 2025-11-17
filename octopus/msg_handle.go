@@ -1,6 +1,8 @@
 package octopus
 
 import (
+	"time"
+
 	"github.com/scottocs/octopus/broadcast_primitive/aba"
 	"github.com/scottocs/octopus/broadcast_primitive/cbc"
 )
@@ -124,8 +126,8 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 }
 
 func (n *Node) isAllRQCReceived(blockHeight uint64) bool {
-	for _, block := range n.pendingBlocks[blockHeight] {
-		if block.BlockStatus == Unknown {
+	for i := 0; i < n.nodeNum; i++ {
+		if block, ok := n.pendingBlocks[blockHeight][uint64(i)]; !ok || block.BlockStatus == Unknown {
 			return false
 		}
 	}
@@ -162,6 +164,16 @@ func (n *Node) onABADecided(decision aba.Decision) {
 
 			n.ledger.blocks[blockHeight_k][idx] = block
 			n.ledger.blockStatus[blockHeight_k][idx] = ResolvedRQC
+			n.ledger.hList[idx] = blockHeight_k
+
+			// record commit metrics for the resolved block
+			commitAt := time.Now().UnixNano()
+			latency := commitAt - block.Timestamp
+			n.lock.Lock()
+			n.evaluation = append(n.evaluation, latency)
+			n.commitTime = append(n.commitTime, commitAt)
+			n.lock.Unlock()
+
 			if idx == uint64(n.nodeNum)-1 {
 				n.ledger.h = blockHeight_k + 1
 				n.nextHeight <- n.ledger.h

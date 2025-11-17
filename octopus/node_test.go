@@ -111,12 +111,12 @@ func cleanupOctopus(nodes []*Node) {
 func TestOctopus4NodesBasic(t *testing.T) {
 	// logLevel=1 (Debug) so we can see VAL receive logs (Info also shows)
 	nodes := setupOctopusNodes(1, 5, 5)
-	go nodes[0].RunLoop()
 	// Start core loops
 	for i := 0; i < 4; i++ {
 		fmt.Printf("octopus node%d starting loops\n", i)
-		
+
 		go nodes[i].HandleMsgLoop()
+		go nodes[i].RunLoop()
 	}
 
 	time.Sleep(15 * time.Second)

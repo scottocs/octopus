@@ -125,16 +125,26 @@ func (n *Node) RunLoop() {
 	time.Sleep(5 * time.Second)
 
 	n.lock.Lock()
-	end := n.commitTime[len(n.commitTime)-1]
-	pastTime := float64(end-start) / 1e9
+	commitCount := len(n.commitTime)
 	blockNum := len(n.evaluation)
-	throughPut := float64(blockNum*n.batchSize) / pastTime
+	if commitCount == 0 || blockNum == 0 {
+		n.lock.Unlock()
+		n.logger.Warn("no committed blocks; skipping metrics", "rounds", n.roundNumber)
+		return
+	}
+	end := n.commitTime[commitCount-1]
 	totalTime := int64(0)
 	for _, t := range n.evaluation {
 		totalTime += t
 	}
-	latency := float64(totalTime) / 1e9 / float64(blockNum)
 	n.lock.Unlock()
+
+	pastTime := float64(end-start) / 1e9
+	if pastTime <= 0 {
+		pastTime = 1
+	}
+	throughPut := float64(blockNum*n.batchSize) / pastTime
+	latency := float64(totalTime) / 1e9 / float64(blockNum)
 
 	n.logger.Info("the average", "latency", latency, "throughput", throughPut)
 	n.logger.Info("the total commit", "block number", blockNum, "time", pastTime)
