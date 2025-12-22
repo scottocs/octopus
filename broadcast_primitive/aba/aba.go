@@ -88,7 +88,7 @@ type AsynchronousBinaryAgreement struct {
 	confSent       map[ABAInstanceID]map[uint64]bool
 
 	// COIN tracking: inst -> round -> container/bit
-	coinContainer map[ABAInstanceID]map[uint64]*CommonCoinContainer
+	coinContainer map[ABAInstanceID]map[uint64]*utils.CommonCoinContainer
 	coinBit       map[ABAInstanceID]map[uint64]byte // 0 or 1; only valid when coinReady[inst][round]==true
 	coinReady     map[ABAInstanceID]map[uint64]bool
 
@@ -149,7 +149,7 @@ func NewABA(
 		confFromSender: make(map[ABAInstanceID]map[uint64]map[string]bool),
 		confValues:     make(map[ABAInstanceID]map[uint64]map[bool]bool),
 		confSent:       make(map[ABAInstanceID]map[uint64]bool),
-		coinContainer:  make(map[ABAInstanceID]map[uint64]*CommonCoinContainer),
+		coinContainer:  make(map[ABAInstanceID]map[uint64]*utils.CommonCoinContainer),
 		coinBit:        make(map[ABAInstanceID]map[uint64]byte),
 		coinReady:      make(map[ABAInstanceID]map[uint64]bool),
 		logger: hclog.New(&hclog.LoggerOptions{
@@ -229,10 +229,10 @@ func (a *AsynchronousBinaryAgreement) ensureInstanceRound(id ABAInstanceID, r ui
 		a.confSent[id] = make(map[uint64]bool)
 	}
 	if _, ok := a.coinContainer[id]; !ok {
-		a.coinContainer[id] = make(map[uint64]*CommonCoinContainer)
+		a.coinContainer[id] = make(map[uint64]*utils.CommonCoinContainer)
 	}
 	if _, ok := a.coinContainer[id][r]; !ok {
-		a.coinContainer[id][r] = NewCommonCoinContainer(a.t, a.n, a.tsPub)
+		a.coinContainer[id][r] = utils.NewCommonCoinContainer(a.t, a.n, a.tsPub)
 	}
 	if _, ok := a.coinBit[id]; !ok {
 		a.coinBit[id] = make(map[uint64]byte)
@@ -328,7 +328,7 @@ func (a *AsynchronousBinaryAgreement) broadcastDECIDE(id ABAInstanceID, r uint64
 func (a *AsynchronousBinaryAgreement) broadcastCOINShare(id ABAInstanceID, r uint64) {
 	// create TS partial over common coin message
 	instanceID := fmt.Sprintf("%d|%d", id.Start, id.End)
-	coinMsg := ComputeCommonCoinMessage(instanceID, r)
+	coinMsg := utils.ComputeCommonCoinMessage(instanceID, r)
 	part := sign.SignTSPartial(a.tsPriv, coinMsg)
 	msg := COINSHAREMsg{Abaname: a.abaName, Sender: a.name, Start: id.Start, End: id.End, Round: r, PartialSig: part}
 	_ = a.broadcast("COINSHARE", msg)
@@ -548,14 +548,14 @@ func (a *AsynchronousBinaryAgreement) HandleCOINShare(msg *COINSHAREMsg) {
 	if has {
 		// reconstruct intact and derive bit if not already ready
 		instanceID := fmt.Sprintf("%d|%d", id.Start, id.End)
-		coinMsg := ComputeCommonCoinMessage(instanceID, r)
+		coinMsg := utils.ComputeCommonCoinMessage(instanceID, r)
 		intact, err := a.coinContainer[id][r].ReconstructSignatureAndVerify(coinMsg)
 		if err != nil {
 			// verification failed
 			a.logger.Error("failed to reconstruct/verify common coin signature for ABA instance", fmt.Sprintf("[%d|%d %d]", r, id.Start, id.End), "round", r, "error", err)
 			return
 		}
-		seed := DeriveSeedFromSignature(intact)
+		seed := utils.DeriveSeedFromSignature(intact)
 		bit := byte(seed & 1)
 		a.lock.Lock()
 		if !a.coinReady[id][r] {
