@@ -6,29 +6,10 @@ import (
 	"github.com/scottocs/octopus/broadcast_primitive/pb"
 )
 
-const (
-	// Broadcast Phase
-	PBVALTag uint8 = iota
-	PBECHOTag
-	PBFINALTAG
+type FINALMsg struct {
+}
 
-	// MVBA Phase
-	SMVBA_PB1_VALTag
-	SMVBA_PB1_ECHOTag
-	SMVBA_PB2_VALTag // i.e. PB1_FINAL
-	SMVBA_PB2_ECHOTag
-	SMVBA_FINTag  // i.e. PB2_FINAL
-	SMVBA_DONETag // i.e. LE_SHARE
-	SMVBA_PREVOTETag
-	SMVBA_VOTETag
-	SMVBA_HALTTag
-
-	// Recovery phase
-	CALLHELPTag
-	HELPTag
-)
-
-type FINMsg struct {
+type FINISHMsg struct {
 }
 
 type DONEMsg struct {
@@ -49,15 +30,37 @@ type CALLHELPMsg struct {
 type HELPMsg struct {
 }
 
+const (
+	// Broadcast Phase
+	PBVALTag uint8 = iota
+	PBECHOTag
+	FINALTAG
+
+	// MVBA Phase
+	SMVBA_PB1_VALTag
+	SMVBA_PB1_ECHOTag
+	SMVBA_PB2_VALTag // i.e. PB1_FINAL
+	SMVBA_PB2_ECHOTag
+	SMVBA_FINISHTag // i.e. PB2_FINAL
+	SMVBA_DONETag   // i.e. LE_SHARE
+	SMVBA_PREVOTETag
+	SMVBA_VOTETag
+	SMVBA_HALTTag
+
+	// Recovery phase
+	CALLHELPTag
+	HELPTag
+)
+
 var pbValMsg pb.VALMsg
 var pbEchoMsg pb.ECHOMsg
-var pbFinalMsg pb.VALMsg
+var finalMsg FINALMsg
 
 var smvbaPB1ValMsg pb.VALMsg
 var smvbaPB1EchoMsg pb.ECHOMsg
 var smvbaPB2ValMsg pb.VALMsg
 var smvbaPB2EchoMsg pb.ECHOMsg
-var smvbaFinMsg FINMsg
+var smvbaFinishMsg FINISHMsg
 var smvbaDoneMsg DONEMsg
 var smvbaPrevoteMsg PREVOTEMsg
 var smvbaVoteMsg VOTEMsg
@@ -67,15 +70,15 @@ var callHelpMsg CALLHELPMsg
 var helpMsg HELPMsg
 
 var reflectedTypesMap = map[uint8]reflect.Type{
-	PBVALTag:   reflect.TypeOf(pbValMsg),
-	PBECHOTag:  reflect.TypeOf(pbEchoMsg),
-	PBFINALTAG: reflect.TypeOf(pbFinalMsg),
+	PBVALTag:  reflect.TypeOf(pbValMsg),
+	PBECHOTag: reflect.TypeOf(pbEchoMsg),
+	FINALTAG:  reflect.TypeOf(finalMsg),
 
 	SMVBA_PB1_VALTag:  reflect.TypeOf(smvbaPB1ValMsg),
 	SMVBA_PB1_ECHOTag: reflect.TypeOf(smvbaPB1EchoMsg),
 	SMVBA_PB2_VALTag:  reflect.TypeOf(smvbaPB2ValMsg),
 	SMVBA_PB2_ECHOTag: reflect.TypeOf(smvbaPB2EchoMsg),
-	SMVBA_FINTag:      reflect.TypeOf(smvbaFinMsg),
+	SMVBA_FINISHTag:   reflect.TypeOf(smvbaFinishMsg),
 	SMVBA_DONETag:     reflect.TypeOf(smvbaDoneMsg),
 	SMVBA_PREVOTETag:  reflect.TypeOf(smvbaPrevoteMsg),
 	SMVBA_VOTETag:     reflect.TypeOf(smvbaVoteMsg),
@@ -86,11 +89,20 @@ var reflectedTypesMap = map[uint8]reflect.Type{
 }
 
 var pbMsgType = map[string]uint8{
-	"VAL":   PBVALTag,
-	"ECHO":  PBECHOTag,
-	"FINAL": PBFINALTAG,
+	"VAL":  PBVALTag,
+	"ECHO": PBECHOTag,
 }
 
-var leMsgType = map[string]uint8{
+var smvbaPb1MsgType = map[string]uint8{
+	"VAL":  SMVBA_PB1_VALTag,
+	"ECHO": SMVBA_PB1_ECHOTag,
+}
+
+var smvbaPb2MsgType = map[string]uint8{
+	"VAL":  SMVBA_PB2_VALTag,
+	"ECHO": SMVBA_PB2_ECHOTag,
+}
+
+var smvbaLeMsgType = map[string]uint8{
 	"SHARE": SMVBA_DONETag,
 }
