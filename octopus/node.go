@@ -57,6 +57,7 @@ type Node struct {
 
 	evaluation []int64 // store the latency of every blocks
 	commitTime []int64 // the time that the leader is committed
+	statisticsFinish chan bool
 
 	cbc *cbc.ConsistentBroadcaster
 	aba *aba.AsynchronousBinaryAgreement
@@ -111,6 +112,7 @@ func NewNode(conf *config.Config) *Node {
 
 	n.evaluation = make([]int64, 0)
 	n.commitTime = make([]int64, 0)
+	n.statisticsFinish = make(chan bool, 1)
 
 	return &n
 }
@@ -129,8 +131,9 @@ func (n *Node) RunLoopBlockEveryHeight() {
 		case currentHeight = <-n.nextHeight:
 		}
 	}
-	// wait all blocks are committed
-	time.Sleep(5 * time.Second)
+	// wait until every proposer reaches the final height and all heights are filled
+	n.waitUntilAllBlocksCommitted()
+	n.statisticsFinish <- true
 
 	n.lock.Lock()
 	commitCount := len(n.commitTime)
@@ -191,8 +194,10 @@ func (n *Node) RunLoop() {
 		case currentHeight = <-n.nextHeight:
 		}
 	}
-	// wait all blocks are committed
-	time.Sleep(5 * time.Second)
+
+	// wait until every proposer reaches the final height and all heights are filled
+	n.waitUntilAllBlocksCommitted()
+	n.statisticsFinish <- true
 
 	n.lock.Lock()
 	commitCount := len(n.commitTime)
@@ -218,6 +223,28 @@ func (n *Node) RunLoop() {
 
 	n.logger.Info("the average", "latency", latency, "throughput", throughPut)
 	n.logger.Info("the total commit", "block number", blockNum, "time", pastTime)
+}
+
+func (n *Node) waitUntilAllBlocksCommitted() {
+	if n.nodeNum == 0 {
+		return
+	}
+	expectedBlocks := (n.roundNumber + 1) * uint64(n.nodeNum)
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		if n.haveCommittedAllBlocks(expectedBlocks) {
+			return
+		}
+		<-ticker.C
+	}
+}
+
+func (n *Node) haveCommittedAllBlocks(expectedBlocks uint64) bool {
+	n.lock.RLock()
+	defer n.lock.RUnlock()
+	return uint64(len(n.evaluation)) >= expectedBlocks
 }
 
 func (n *Node) FreeSpaceUpToHeight(h uint64) {

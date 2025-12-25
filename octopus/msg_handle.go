@@ -21,75 +21,119 @@ func (n *Node) HandleMsgLoop() {
 			if n.isFaulty {
 				continue
 			}
-			switch msgAsserted := msgWithSig.Msg.(type) {
-			case cbc.VALMsg:
-				if !n.verifySigED25519(msgAsserted.Proposer, msgWithSig.Msg, msgWithSig.Sig) {
-					n.logger.Error("fail to verify the VALMsg's signature", "instanceID", msgAsserted.Cbcname,
-						"sender", msgAsserted.Proposer)
-					continue
-				}
-				block := &Block{}
-				if err := decode(msgAsserted.Data, block); err != nil {
-					n.logger.Error("failed to decode block from VALMsg data", "error", err)
-					continue
-				}
-				if _, ok := n.pendingBlocks[block.BlockHeight_k]; !ok {
-					n.pendingBlocks[block.BlockHeight_k] = make(map[uint64]*Block)
-				}
-				n.pendingBlocks[block.BlockHeight_k][block.BlockHeight_i] = block
+			// ED25519 verification and RpcType-based dispatch
+			var signer string
+			var preprocess func() bool
+			var handle func()
+			var onVerifyFail func()
 
-				go n.cbc.HandleCBCValMsg(n.privateKey, &msgAsserted)
-			case cbc.ECHOMsg:
-				if !n.verifySigED25519(msgAsserted.Sender, msgWithSig.Msg, msgWithSig.Sig) {
-					n.logger.Error("fail to verify the ECHOmsg's signature", "instanceID", msgAsserted.Cbcname,
-						"sender", msgAsserted.Sender)
-					continue
+			switch msgWithSig.RpcType {
+			case CBCValTag:
+				if m, ok := msgWithSig.Msg.(cbc.VALMsg); ok {
+					signer = m.Proposer
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify the VALMsg's signature", "instanceID", m.Cbcname,
+							"sender", m.Proposer)
+					}
+					preprocess = func() bool {
+						block := &Block{}
+						if err := decode(m.Data, block); err != nil {
+							n.logger.Error("failed to decode block from VALMsg data", "error", err)
+							return false
+						}
+						if _, ok := n.pendingBlocks[block.BlockHeight_k]; !ok {
+							n.pendingBlocks[block.BlockHeight_k] = make(map[uint64]*Block)
+						}
+						n.pendingBlocks[block.BlockHeight_k][block.BlockHeight_i] = block
+						return true
+					}
+					handle = func() { go n.cbc.HandleCBCValMsg(n.privateKey, &m) }
 				}
-
-				go n.cbc.HandleCBCEchoMsg(n.privateKey, &msgAsserted)
-			case cbc.FINALMsg:
-				if !n.verifySigED25519(msgAsserted.Sender, msgWithSig.Msg, msgWithSig.Sig) {
-					n.logger.Error("fail to verify the READYmsg's signature", "instanceID", msgAsserted.Cbcname,
-						"sender", msgAsserted.Sender)
-					continue
+			case CBCEchoTag:
+				if m, ok := msgWithSig.Msg.(cbc.ECHOMsg); ok {
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify the ECHOmsg's signature", "instanceID", m.Cbcname,
+							"sender", m.Sender)
+					}
+					handle = func() { go n.cbc.HandleCBCEchoMsg(n.privateKey, &m) }
 				}
-				go n.cbc.HandleCBCFinalMsg(&msgAsserted)
-			case aba.BVALMsg:
-				if !n.verifySigED25519(msgAsserted.Sender, msgWithSig.Msg, msgWithSig.Sig) {
-					n.logger.Error("fail to verify the BVALMsg's signature", "instanceID", msgAsserted.Abaname,
-						"sender", msgAsserted.Sender)
-					continue
+			case CBCFinalTag:
+				if m, ok := msgWithSig.Msg.(cbc.FINALMsg); ok {
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify the READYmsg's signature", "instanceID", m.Cbcname,
+							"sender", m.Sender)
+					}
+					handle = func() { go n.cbc.HandleCBCFinalMsg(&m) }
 				}
-				go n.aba.HandleBVALMsg(&msgAsserted)
-			case aba.AUXMsg:
-				if !n.verifySigED25519(msgAsserted.Sender, msgWithSig.Msg, msgWithSig.Sig) {
-					n.logger.Error("fail to verify the AUXMsg's signature", "instanceID", msgAsserted.Abaname,
-						"sender", msgAsserted.Sender)
-					continue
+			case ABA_BVALTag:
+				if m, ok := msgWithSig.Msg.(aba.BVALMsg); ok {
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify the BVALMsg's signature", "instanceID", m.Abaname,
+							"sender", m.Sender)
+					}
+					handle = func() { go n.aba.HandleBVALMsg(&m) }
 				}
-				go n.aba.HandleAUXMsg(&msgAsserted)
-			case aba.CONFMsg:
-				if !n.verifySigED25519(msgAsserted.Sender, msgWithSig.Msg, msgWithSig.Sig) {
-					n.logger.Error("fail to verify the CONFMsg's signature", "instanceID", msgAsserted.Abaname,
-						"sender", msgAsserted.Sender)
-					continue
+			case ABA_AUXTag:
+				if m, ok := msgWithSig.Msg.(aba.AUXMsg); ok {
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify the AUXMsg's signature", "instanceID", m.Abaname,
+							"sender", m.Sender)
+					}
+					handle = func() { go n.aba.HandleAUXMsg(&m) }
 				}
-				go n.aba.HandleCONFMsg(&msgAsserted)
-			case aba.COINSHAREMsg:
-				if !n.verifySigED25519(msgAsserted.Sender, msgWithSig.Msg, msgWithSig.Sig) {
-					n.logger.Error("fail to verify the COINSHAREMsg's signature", "instanceID", msgAsserted.Abaname,
-						"sender", msgAsserted.Sender)
-					continue
+			case ABA_CONFTag:
+				if m, ok := msgWithSig.Msg.(aba.CONFMsg); ok {
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify the CONFMsg's signature", "instanceID", m.Abaname,
+							"sender", m.Sender)
+					}
+					handle = func() { go n.aba.HandleCONFMsg(&m) }
 				}
-				go n.aba.HandleCOINShare(&msgAsserted)
-			case aba.DECIDEMsg:
-				if !n.verifySigED25519(msgAsserted.Sender, msgWithSig.Msg, msgWithSig.Sig) {
-					n.logger.Error("fail to verify the DECIDEMsg's signature", "instanceID", msgAsserted.Abaname,
-						"sender", msgAsserted.Sender)
-					continue
+			case ABA_COINSHARETag:
+				if m, ok := msgWithSig.Msg.(aba.COINSHAREMsg); ok {
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify the COINSHAREMsg's signature", "instanceID", m.Abaname,
+							"sender", m.Sender)
+					}
+					handle = func() { go n.aba.HandleCOINShare(&m) }
 				}
-				go n.aba.HandleDECIDE(&msgAsserted)
+			case ABA_DECIDETag:
+				if m, ok := msgWithSig.Msg.(aba.DECIDEMsg); ok {
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify the DECIDEMsg's signature", "instanceID", m.Abaname,
+							"sender", m.Sender)
+					}
+					handle = func() { go n.aba.HandleDECIDE(&m) }
+				}
 			}
+
+			// If we didn't build a handler, skip this message
+			if handle == nil {
+				continue
+			}
+
+			// Centralized signature verification
+			if !n.verifySigED25519(signer, msgWithSig.Msg, msgWithSig.Sig) {
+				if onVerifyFail != nil {
+					onVerifyFail()
+				}
+				continue
+			}
+
+			// Optional preprocessing (e.g., decode VAL block and cache)
+			if preprocess != nil && !preprocess() {
+				continue
+			}
+
+			// Dispatch to protocol handler
+			handle()
 		case data, ok := <-cbcDataCh:
 			if !ok {
 				return
@@ -164,12 +208,12 @@ func (n *Node) onABADecided(decision aba.Decision) {
 
 			n.ledger.blocks[blockHeight_k][idx] = block
 			n.ledger.blockStatus[blockHeight_k][idx] = ResolvedRQC
-			n.ledger.hList[idx] = blockHeight_k
 
 			// record commit metrics for the resolved block
 			commitAt := time.Now().UnixNano()
 			latency := commitAt - block.Timestamp
 			n.lock.Lock()
+			n.ledger.hList[idx] = blockHeight_k
 			n.evaluation = append(n.evaluation, latency)
 			n.commitTime = append(n.commitTime, commitAt)
 			n.lock.Unlock()
