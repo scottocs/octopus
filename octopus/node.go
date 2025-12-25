@@ -55,8 +55,8 @@ type Node struct {
 
 	nextHeight chan uint64 // inform that the protocol can enter to next height
 
-	evaluation []int64 // store the latency of every blocks
-	commitTime []int64 // the time that the leader is committed
+	evaluation       []int64 // store the latency of every blocks
+	commitTime       []int64 // the time that the leader is committed
 	statisticsFinish chan bool
 
 	cbc *cbc.ConsistentBroadcaster
@@ -163,39 +163,42 @@ func (n *Node) RunLoopBlockEveryHeight() {
 
 // NOTE - Producer are blocked only when space is full
 func (n *Node) RunLoop() {
-	var currentHeight uint64
-	currentHeight = 0
 	start := time.Now().UnixNano()
-	for {
-		if currentHeight > n.roundNumber {
-			break
-		}
+	// Producer goroutine: continuously tries to broadcast blocks
+	producerDone := make(chan bool, 1)
+	go func() {
+		for {
+			var nextHeight uint64
+			var shouldBroadcast bool
 
-		// broadcast blocks while producer has available space.
-		// All accesses to producerLeftSpace are guarded by the lock to avoid races.
-		go func() {
-			for {
-				var nextHeight uint64
-				// Reserve the next height strictly under the lock to avoid duplicate broadcasts.
-				n.lock.Lock()
-				if n.producerBroadcastCurHeight > n.producerBroadcastMaxHeight || n.producerBroadcastCurHeight > n.roundNumber {
-					n.lock.Unlock()
-					break
-				}
+			// Reserve the next height strictly under the lock to avoid duplicate broadcasts.
+			n.lock.Lock()
+			if n.producerBroadcastCurHeight <= n.producerBroadcastMaxHeight && n.producerBroadcastCurHeight <= n.roundNumber {
 				nextHeight = n.producerBroadcastCurHeight
 				n.producerBroadcastCurHeight++
-				n.lock.Unlock()
-
-				n.broadcastBlock(nextHeight, n.index)
+				shouldBroadcast = true
 			}
-		}()
+			n.lock.Unlock()
 
-		select {
-		case currentHeight = <-n.nextHeight:
+			if shouldBroadcast {
+				n.broadcastBlock(nextHeight, n.index)
+			} else {
+				// No space available or all blocks broadcast, sleep briefly
+				time.Sleep(10 * time.Millisecond)
+				// Check if we've truly finished
+				n.lock.RLock()
+				done := n.producerBroadcastCurHeight > n.roundNumber
+				n.lock.RUnlock()
+				if done {
+					producerDone <- true
+					break
+				}
+			}
 		}
-	}
+	}()
 
-	// wait until every proposer reaches the final height and all heights are filled
+	// Wait for producer to finish and all blocks to be committed
+	<-producerDone
 	n.waitUntilAllBlocksCommitted()
 	n.statisticsFinish <- true
 
@@ -244,6 +247,7 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 func (n *Node) haveCommittedAllBlocks(expectedBlocks uint64) bool {
 	n.lock.RLock()
 	defer n.lock.RUnlock()
+	n.logger.Info("committed blocks", "count", len(n.evaluation), "expected", expectedBlocks)
 	return uint64(len(n.evaluation)) >= expectedBlocks
 }
 

@@ -218,14 +218,25 @@ func (n *Node) onABADecided(decision aba.Decision) {
 			n.commitTime = append(n.commitTime, commitAt)
 			n.lock.Unlock()
 
+			// Update global ledger height and sliding window when all proposers at this height are done
 			if idx == uint64(n.nodeNum)-1 {
-				n.ledger.h = blockHeight_k + 1
-				n.nextHeight <- n.ledger.h
 				n.lock.Lock()
-				n.producerBroadcastMaxHeight = n.ledger.h + n.producerSpace - 1
-				newMax := n.producerBroadcastMaxHeight
+				n.ledger.h = blockHeight_k + 1
+				// Sliding window: allow broadcasting up to ledger.h + producerSpace - 1
+				windowLimit := n.ledger.h + n.producerSpace - 1
+				if windowLimit > n.roundNumber {
+					windowLimit = n.roundNumber
+				}
+				if windowLimit > n.producerBroadcastMaxHeight {
+					n.producerBroadcastMaxHeight = windowLimit
+					n.logger.Debug("update producerBroadcastMaxHeight to", "height", windowLimit)
+				}
 				n.lock.Unlock()
-				n.logger.Debug("update producerBroadcastMaxHeight to", "height", newMax)
+				// Try to notify the old-style RunLoopBlockEveryHeight if it's listening (non-blocking)
+				select {
+				case n.nextHeight <- n.ledger.h:
+				default:
+				}
 			}
 		}
 
