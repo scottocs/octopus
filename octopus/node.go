@@ -247,7 +247,6 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 func (n *Node) haveCommittedAllBlocks(expectedBlocks uint64) bool {
 	n.lock.RLock()
 	defer n.lock.RUnlock()
-	n.logger.Info("committed blocks", "count", len(n.evaluation), "expected", expectedBlocks)
 	return uint64(len(n.evaluation)) >= expectedBlocks
 }
 

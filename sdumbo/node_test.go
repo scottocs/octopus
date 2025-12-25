@@ -1,0 +1,128 @@
+package sdumbo
+
+import (
+	"crypto/ed25519"
+	"fmt"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/scottocs/octopus/config"
+	"github.com/scottocs/octopus/sign"
+)
+
+// Cluster definitions mirroring the octopus test pattern
+var testClusterIndex = map[string]int{
+	"node0": 0,
+	"node1": 1,
+	"node2": 2,
+	"node3": 3,
+}
+
+var testClusterAddr = map[string]string{
+	"node0": "127.0.0.1",
+	"node1": "127.0.0.1",
+	"node2": "127.0.0.1",
+	"node3": "127.0.0.1",
+}
+
+var testClusterPort = map[string]int{
+	"node0": 8200,
+	"node1": 8210,
+	"node2": 8220,
+	"node3": 8230,
+}
+
+// setupSDumboNodes initializes nodes and networking for sDumbo
+func setupSDumboNodes(logLevel int, batchSize int, rounds int) []*Node {
+	names := make([]string, 4)
+	clusterAddrWithPorts := make(map[string]uint8)
+	for name, addr := range testClusterAddr {
+		rn := []rune(name)
+		i, _ := strconv.Atoi(string(rn[4:]))
+		names[i] = name
+		clusterAddrWithPorts[addr+":"+strconv.Itoa(testClusterPort[name])] = uint8(i)
+	}
+
+	// Generate ED25519 keys
+	privKeys := make([]ed25519.PrivateKey, 4)
+	pubKeys := make([]ed25519.PublicKey, 4)
+	for i := 0; i < 4; i++ {
+		privKeys[i], pubKeys[i] = sign.GenED25519Keys()
+	}
+	pubKeyMap := make(map[string]ed25519.PublicKey)
+	for i := 0; i < 4; i++ {
+		pubKeyMap[names[i]] = pubKeys[i]
+	}
+
+	// Threshold signature keys (t = 3, n = 4)
+	shares, pubPoly := sign.GenTSKeys(3, 4)
+
+	// Configs and nodes
+	confs := make([]*config.Config, 4)
+	nodes := make([]*Node, 4)
+	for i := 0; i < 4; i++ {
+		confs[i] = config.New(
+			names[i],
+			10, // maxPool
+			testClusterIndex,
+			testClusterAddr,
+			testClusterPort,
+			nil, // rpcPort unused here
+			clusterAddrWithPorts,
+			nil, // rpcAddrWithPorts unused
+			pubKeyMap,
+			privKeys[i],
+			pubPoly,
+			shares[i],
+			logLevel,
+			false, // not faulty
+			batchSize,
+			rounds,
+		)
+		nodes[i] = NewNode(confs[i])
+		if err := nodes[i].StartP2PListen(); err != nil {
+			panic(err)
+		}
+	}
+	for i := 0; i < 4; i++ {
+		go nodes[i].EstablishP2PConns()
+	}
+	// Allow connection establishment
+	time.Sleep(2 * time.Second)
+	return nodes
+}
+
+func cleanupSDumbo(nodes []*Node) {
+	for _, n := range nodes {
+		_ = n.trans.Close()
+	}
+}
+
+func TestSDumbo4NodesBasic(t *testing.T) {
+	// logLevel=3 (Info level) for cleaner output, small batch and rounds for quick test
+	nodes := setupSDumboNodes(3, 10, 2)
+	// Start core loops
+	for i := 0; i < 4; i++ {
+		fmt.Printf("sdumbo node%d starting loops\n", i)
+
+		go nodes[i].HandleMsgLoop()
+		go nodes[i].RunLoop()
+	}
+
+	// Wait for all nodes to finish with timeout
+	done := make(chan bool, 1)
+	go func() {
+		for i := 0; i < 4; i++ {
+			<-nodes[i].statisticsFinish
+		}
+		done <- true
+	}()
+
+	select {
+	case <-time.After(60 * time.Second):
+		t.Fatal("Test timed out after 60 seconds")
+	}
+
+	cleanupSDumbo(nodes)
+}

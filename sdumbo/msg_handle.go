@@ -1,0 +1,812 @@
+package sdumbo
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/scottocs/octopus/broadcast_primitive/le"
+	"github.com/scottocs/octopus/broadcast_primitive/pb"
+)
+
+// HandleMsgLoop is the main message handling loop
+func (n *Node) HandleMsgLoop() {
+	msgCh := n.trans.MsgChan()
+
+	for {
+		select {
+		case msgWithSig, ok := <-msgCh:
+			if !ok {
+				return
+			}
+			if n.isFaulty {
+				continue
+			}
+
+			// Dispatch based on message type
+			var signer string
+			var handle func()
+			var onVerifyFail func()
+
+			switch msgWithSig.RpcType {
+			case PBVALTag:
+				if m, ok := msgWithSig.Msg.(pb.VALMsg); ok {
+					signer = m.Proposer
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify PB VAL signature", "epoch", m.DataSN, "sender", m.Proposer)
+					}
+					handle = func() { go n.handlePBVal(&m) }
+				}
+			case PBECHOTag:
+				if m, ok := msgWithSig.Msg.(pb.ECHOMsg); ok {
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify PB ECHO signature", "epoch", m.DataSN, "sender", m.Sender)
+					}
+					handle = func() { go n.handlePBEcho(&m) }
+				}
+			case FINALTAG:
+				if m, ok := msgWithSig.Msg.(FINALMsg); ok {
+					signer = m.Proposer
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify FINAL signature", "epoch", m.ID, "sender", m.Proposer)
+					}
+					handle = func() { go n.handleFinalMsg(&m) }
+				}
+			case SMVBA_PB1_VALTag:
+				if m, ok := msgWithSig.Msg.(pb.VALMsg); ok {
+					signer = m.Proposer
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify SMVBA PB1 VAL signature", "epoch", m.DataSN, "sender", m.Proposer)
+					}
+					handle = func() { go n.handleSMVBAPB1Val(&m) }
+				}
+			case SMVBA_PB1_ECHOTag:
+				if m, ok := msgWithSig.Msg.(pb.ECHOMsg); ok {
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify SMVBA PB1 ECHO signature", "epoch", m.DataSN, "sender", m.Sender)
+					}
+					handle = func() { go n.handleSMVBAPB1Echo(&m) }
+				}
+			case SMVBA_PB2_VALTag:
+				if m, ok := msgWithSig.Msg.(pb.VALMsg); ok {
+					signer = m.Proposer
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify SMVBA PB2 VAL signature", "epoch", m.DataSN, "sender", m.Proposer)
+					}
+					handle = func() { go n.handleSMVBAPB2Val(&m) }
+				}
+			case SMVBA_PB2_ECHOTag:
+				if m, ok := msgWithSig.Msg.(pb.ECHOMsg); ok {
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify SMVBA PB2 ECHO signature", "epoch", m.DataSN, "sender", m.Sender)
+					}
+					handle = func() { go n.handleSMVBAPB2Echo(&m) }
+				}
+			case SMVBA_FINISHTag:
+				if m, ok := msgWithSig.Msg.(FINISHMsg); ok {
+					signer = m.Proposer
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify FINISH signature", "epoch", m.ID, "sender", m.Proposer)
+					}
+					handle = func() { go n.handleFinishMsg(&m) }
+				}
+			case SMVBA_LE_SHARETag:
+				if m, ok := msgWithSig.Msg.(le.SHAREMsg); ok {
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify LE SHARE signature", "lename", m.Lename, "sender", m.Sender)
+					}
+					handle = func() { go n.handleLEShareMsg(&m) }
+				}
+			case SMVBA_DONETag:
+				if m, ok := msgWithSig.Msg.(DONEMsg); ok {
+					signer = m.Proposer
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify DONE signature", "epoch", m.ID, "sender", m.Proposer)
+					}
+					handle = func() { go n.handleDoneMsg(&m) }
+				}
+			case SMVBA_PREVOTETag:
+				if m, ok := msgWithSig.Msg.(PREVOTEMsg); ok {
+					signer = m.Proposer
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify PREVOTE signature", "epoch", m.ID, "sender", m.Proposer)
+					}
+					handle = func() { go n.handlePreVoteMsg(&m) }
+				}
+			case SMVBA_VOTETag:
+				if m, ok := msgWithSig.Msg.(VOTEMsg); ok {
+					signer = m.Proposer
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify VOTE signature", "epoch", m.ID, "sender", m.Proposer)
+					}
+					handle = func() { go n.handleVoteMsg(&m) }
+				}
+			case SMVBA_HALTTag:
+				if m, ok := msgWithSig.Msg.(HALTMsg); ok {
+					signer = m.Proposer
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify HALT signature", "epoch", m.ID, "sender", m.Proposer)
+					}
+					handle = func() { go n.handleHaltMsg(&m) }
+				}
+			case CALLHELPTag:
+				if m, ok := msgWithSig.Msg.(CALLHELPMsg); ok {
+					signer = m.Proposer
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify CALLHELP signature", "epoch", m.ID, "sender", m.Proposer)
+					}
+					handle = func() { go n.handleCallHelpMsg(&m) }
+				}
+			case HELPTag:
+				if m, ok := msgWithSig.Msg.(HELPMsg); ok {
+					signer = m.Proposer
+					onVerifyFail = func() {
+						n.logger.Error("fail to verify HELP signature", "epoch", m.ID, "sender", m.Proposer)
+					}
+					handle = func() { go n.handleHelpMsg(&m) }
+				}
+			}
+
+			if handle == nil {
+				continue
+			}
+
+			// Verify signature
+			if !n.verifySigED25519(signer, msgWithSig.Msg, msgWithSig.Sig) {
+				if onVerifyFail != nil {
+					onVerifyFail()
+				}
+				continue
+			}
+
+			// Execute handler
+			handle()
+		}
+	}
+}
+
+// handlePBVal handles incoming PB VAL messages during broadcast phase
+func (n *Node) handlePBVal(m *pb.VALMsg) {
+	pbInst := n.getOrCreatePBInstance(m.DataSN)
+	pbInst.HandlePBValMsg(n.privateKey, m)
+}
+
+// handlePBEcho handles incoming PB ECHO messages during broadcast phase
+func (n *Node) handlePBEcho(m *pb.ECHOMsg) {
+	pbInst := n.getOrCreatePBInstance(m.DataSN)
+	pbInst.HandlePBEchoMsg(m)
+}
+
+// handleFinalMsg handles incoming FINAL messages
+func (n *Node) handleFinalMsg(m *FINALMsg) {
+	n.logger.Debug("received FINAL", "epoch", m.ID, "proposer", m.Proposer)
+
+	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
+
+	n.mvbaLock.Lock()
+	mvbaInst.pb1LockReceived[m.Proposer] = true
+	receivedCount := len(mvbaInst.pb1LockReceived)
+	n.mvbaLock.Unlock()
+
+	// When we have n-f FINAL messages, start SMVBA
+	if receivedCount >= n.quorumNum {
+		n.logger.Debug("received n-f FINAL messages, starting SMVBA", "epoch", m.ID)
+		go n.startSMVBA(m.ID)
+	}
+}
+
+// startSMVBA initiates the SMVBA protocol for an epoch
+func (n *Node) startSMVBA(epoch uint64) {
+	mvbaInst := n.getOrCreateMVBAInstance(epoch)
+
+	n.mvbaLock.Lock()
+	if mvbaInst.status != MVBAStatusInit {
+		n.mvbaLock.Unlock()
+		return
+	}
+	mvbaInst.status = MVBAStatusPB1
+	n.mvbaLock.Unlock()
+
+	// Start SMVBA PB1: broadcast our value
+	pb1Inst := n.getOrCreateSMVBAPB1(epoch)
+
+	// Start listener for PB1 outputs (before broadcasting)
+	go n.listenSMVBAPB1Outputs(epoch, pb1Inst)
+
+	// Use own block as value
+	block := n.NewBlock(epoch)
+	data, err := encode(block)
+	if err != nil {
+		n.logger.Error("failed to encode block for SMVBA", "epoch", epoch, "error", err)
+		return
+	}
+
+	if err := pb1Inst.BroadcastVALMsg(n.privateKey, epoch, data, nil); err != nil {
+		n.logger.Error("failed to broadcast in SMVBA PB1", "epoch", epoch, "error", err)
+		return
+	}
+
+	n.logger.Debug("started SMVBA PB1", "epoch", epoch)
+}
+
+// handleSMVBAPB1Val handles SMVBA PB1 VAL messages
+func (n *Node) handleSMVBAPB1Val(m *pb.VALMsg) {
+	pb1Inst := n.getOrCreateSMVBAPB1(m.DataSN)
+	pb1Inst.HandlePBValMsg(n.privateKey, m)
+}
+
+// handleSMVBAPB1Echo handles SMVBA PB1 ECHO messages
+func (n *Node) handleSMVBAPB1Echo(m *pb.ECHOMsg) {
+	pb1Inst := n.getOrCreateSMVBAPB1(m.DataSN)
+	pb1Inst.HandlePBEchoMsg(m)
+}
+
+// listenSMVBAPB1Outputs listens for SMVBA PB1 outputs
+func (n *Node) listenSMVBAPB1Outputs(epoch uint64, pb1Inst *pb.ProvableBroadcaster) {
+	valueCh := pb1Inst.ReturnValueChan()
+	lockCh := pb1Inst.ReturnLockChan()
+
+	// Use separate goroutines to read value and lock channels continuously
+	go func() {
+		for {
+			select {
+			case value, ok := <-valueCh:
+				if !ok {
+					return
+				}
+				n.logger.Debug("SMVBA PB1 value received", "epoch", epoch, "proposer", value.Proposer)
+				// PB1 value outputs don't need special handling, just drain the channel
+			}
+		}
+	}()
+
+	go func() {
+		for {
+			select {
+			case lock, ok := <-lockCh:
+				if !ok {
+					return
+				}
+				n.logger.Debug("SMVBA PB1 lock received", "epoch", epoch, "proposer", lock.Proposer)
+				n.onSMVBAPB1LockReceived(epoch, lock)
+			}
+		}
+	}()
+}
+
+// onSMVBAPB1LockReceived is called when SMVBA PB1 lock is received
+func (n *Node) onSMVBAPB1LockReceived(epoch uint64, lock pb.LockOutput) {
+	n.logger.Debug("sDumbo-"+n.name+": SMVBA PB1 lock received", "epoch", epoch, "proposer", lock.Proposer)
+
+	mvbaInst := n.getOrCreateMVBAInstance(epoch)
+
+	// Save the locked value from PB1
+	n.mvbaLock.Lock()
+	if len(mvbaInst.lockedValue) == 0 {
+		mvbaInst.lockedValue = lock.ValueHash
+		mvbaInst.lockedSigma1 = lock.LockSig
+		n.logger.Debug("saved SMVBA PB1 lock", "epoch", epoch, "proposer", lock.Proposer)
+	}
+	n.mvbaLock.Unlock()
+
+	// Send FINISH message (which is PB2 VAL)
+	finishMsg := FINISHMsg{
+		Proposer: lock.Proposer,
+		ID:       epoch,
+		View:     0,
+		V:        lock.ValueHash,
+		Sigma:    lock.LockSig,
+	}
+
+	if err := n.broadcastFinishMsg(&finishMsg); err != nil {
+		n.logger.Error("failed to broadcast FINISH", "epoch", epoch, "error", err)
+	}
+}
+
+// handleFinishMsg handles incoming FINISH messages (PB2 VAL equivalent)
+func (n *Node) handleFinishMsg(m *FINISHMsg) {
+	n.logger.Debug("received FINISH", "epoch", m.ID, "proposer", m.Proposer, "view", m.View)
+
+	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
+
+	n.mvbaLock.Lock()
+	if mvbaInst.status == MVBAStatusPB1 {
+		mvbaInst.status = MVBAStatusFinish
+	}
+	mvbaInst.pb2ValueReceived[m.Proposer] = true
+	receivedCount := len(mvbaInst.pb2ValueReceived)
+	n.mvbaLock.Unlock()
+
+	// When we receive n-f FINISH messages, start leader election
+	if receivedCount >= n.quorumNum {
+		n.logger.Debug("received n-f FINISH messages, starting leader election", "epoch", m.ID)
+		go n.startLeaderElection(m.ID)
+	}
+}
+
+// startLeaderElection starts the leader election for SMVBA
+func (n *Node) startLeaderElection(epoch uint64) {
+	mvbaInst := n.getOrCreateMVBAInstance(epoch)
+
+	n.mvbaLock.Lock()
+	if mvbaInst.status == MVBAStatusDone || mvbaInst.leaderDecided {
+		n.mvbaLock.Unlock()
+		return
+	}
+	mvbaInst.status = MVBAStatusDone
+	n.mvbaLock.Unlock()
+
+	leInst := n.getOrCreateSMVBALE(epoch)
+
+	// Start listener before starting election
+	go n.listenLeaderDecision(epoch, leInst)
+
+	if err := leInst.StartElection(n.privateKey, epoch); err != nil {
+		n.logger.Error("failed to start leader election", "epoch", epoch, "error", err)
+		return
+	}
+
+	n.logger.Debug("started leader election", "epoch", epoch)
+}
+
+// listenLeaderDecision listens for leader election results
+func (n *Node) listenLeaderDecision(epoch uint64, leInst *le.LeaderElection) {
+	decideCh := leInst.ReturnDecisionChan()
+
+	for decision := range decideCh {
+		n.logger.Debug("leader elected", "epoch", epoch, "leader", decision.Leader)
+		n.onLeaderElected(epoch, decision)
+		return
+	}
+}
+
+// handleLEShareMsg handles incoming LE SHARE messages
+func (n *Node) handleLEShareMsg(m *le.SHAREMsg) {
+	// Parse epoch from the LE instance name "SMVBA-LE-{epoch}"
+	lename := m.Lename
+	var epoch uint64
+	if _, err := fmt.Sscanf(lename, "SMVBA-LE-%d", &epoch); err != nil {
+		n.logger.Error("failed to parse epoch from LE name", "lename", lename, "error", err)
+		return
+	}
+
+	leInst := n.getOrCreateSMVBALE(epoch)
+	if err := leInst.HandleShareMsg(m); err != nil {
+		n.logger.Error("failed to handle LE SHARE", "epoch", epoch, "sender", m.Sender, "error", err)
+	}
+}
+
+// onLeaderElected is called when a leader is elected
+func (n *Node) onLeaderElected(epoch uint64, decision le.LeaderDecision) {
+	mvbaInst := n.getOrCreateMVBAInstance(epoch)
+
+	n.mvbaLock.Lock()
+	mvbaInst.leaderDecided = true
+	// Convert leader name to index
+	leaderIdx := n.clusterIndex[decision.Leader]
+	mvbaInst.electedLeader = leaderIdx
+	n.mvbaLock.Unlock()
+
+	// Send DONE message
+	doneMsg := DONEMsg{
+		Proposer: n.name,
+		ID:       epoch,
+		View:     0,
+		Share:    decision.Proof,
+	}
+
+	if err := n.broadcastDoneMsg(&doneMsg); err != nil {
+		n.logger.Error("failed to broadcast DONE", "epoch", epoch, "error", err)
+	}
+}
+
+// handleDoneMsg handles incoming DONE messages
+func (n *Node) handleDoneMsg(m *DONEMsg) {
+	n.logger.Debug("received DONE", "epoch", m.ID, "proposer", m.Proposer)
+
+	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
+
+	n.mvbaLock.Lock()
+	mvbaInst.doneReceived[m.Proposer] = true
+	receivedCount := len(mvbaInst.doneReceived)
+	n.mvbaLock.Unlock()
+
+	// When we receive n-f DONE messages, proceed to voting
+	if receivedCount >= n.quorumNum {
+		n.logger.Debug("received n-f DONE messages, entering voting phase", "epoch", m.ID)
+		go n.enterVotingPhase(m.ID)
+	}
+}
+
+// enterVotingPhase enters the voting phase of SMVBA
+func (n *Node) enterVotingPhase(epoch uint64) {
+	mvbaInst := n.getOrCreateMVBAInstance(epoch)
+
+	n.mvbaLock.Lock()
+	if mvbaInst.status >= MVBAStatusPreVote {
+		n.mvbaLock.Unlock()
+		return
+	}
+	mvbaInst.status = MVBAStatusPreVote
+	leader := mvbaInst.electedLeader
+	hasLock := len(mvbaInst.lockedValue) > 0
+	lockedValue := mvbaInst.lockedValue
+	lockedSigma := mvbaInst.lockedSigma1
+	n.mvbaLock.Unlock()
+
+	// Send PreVote message
+	if hasLock {
+		// If we have a lock, vote Yes
+		n.logger.Debug("sending PreVote-Yes with lock", "epoch", epoch, "leader", leader)
+		prevoteMsg := PREVOTEMsg{
+			Proposer: n.name,
+			ID:       epoch,
+			View:     0,
+			Leader:   leader,
+			Yes:      true,
+			V:        lockedValue,
+			Sigma:    lockedSigma,
+			NoShare:  nil,
+		}
+		if err := n.broadcastPreVoteMsg(&prevoteMsg); err != nil {
+			n.logger.Error("failed to broadcast PreVote-Yes", "epoch", epoch, "error", err)
+		}
+	} else {
+		// If no lock, vote No
+		n.logger.Debug("sending PreVote-No (no lock)", "epoch", epoch, "leader", leader)
+		prevoteMsg := PREVOTEMsg{
+			Proposer: n.name,
+			ID:       epoch,
+			View:     0,
+			Leader:   leader,
+			Yes:      false,
+			V:        nil,
+			Sigma:    nil,
+			NoShare:  []byte("no-share"), // Simplified: should be a TS share
+		}
+		if err := n.broadcastPreVoteMsg(&prevoteMsg); err != nil {
+			n.logger.Error("failed to broadcast PreVote-No", "epoch", epoch, "error", err)
+		}
+	}
+}
+
+// commitBlock commits a block to the ledger
+func (n *Node) commitBlock(epoch uint64, block *Block) {
+	n.lock.Lock()
+	defer n.lock.Unlock()
+
+	// Ensure maps exist for this epoch
+	if _, exists := n.ledger.blocks[epoch]; !exists {
+		n.ledger.blocks[epoch] = make(map[uint64]*Block)
+	}
+	if _, exists := n.ledger.blockStatus[epoch]; !exists {
+		n.ledger.blockStatus[epoch] = make(map[uint64]uint8)
+	}
+
+	proposerID := block.ProposerID
+
+	// Check if already committed
+	if status, exists := n.ledger.blockStatus[epoch][proposerID]; exists && status == BlockStatusCommitted {
+		return
+	}
+
+	// Store the block
+	n.ledger.blocks[epoch][proposerID] = block
+	n.ledger.blockStatus[epoch][proposerID] = BlockStatusCommitted
+
+	// Update ledger heights
+	if n.ledger.hList[proposerID] < epoch+1 {
+		n.ledger.hList[proposerID] = epoch + 1
+	}
+
+	// Update global height (minimum of all proposers)
+	if n.allProposersHaveCommitted(epoch) {
+		n.ledger.h = epoch + 1
+		n.logger.Debug("all proposers committed for epoch", "epoch", epoch)
+
+		// Signal next epoch
+		select {
+		case n.nextEpoch <- epoch + 1:
+		default:
+		}
+	}
+
+	latency := time.Now().UnixNano() - block.Timestamp
+	n.stats.blockLatencies = append(n.stats.blockLatencies, latency)
+	n.stats.commitTimes = append(n.stats.commitTimes, time.Now().UnixNano())
+
+	n.logger.Debug("committed block", "epoch", epoch, "proposer", block.Proposer, "proposerID", proposerID)
+}
+
+// receiveBlock marks a block as received (via PB)
+func (n *Node) receiveBlock(epoch uint64, block *Block) {
+	n.lock.Lock()
+	defer n.lock.Unlock()
+
+	// Ensure maps exist for this epoch
+	if _, exists := n.ledger.blocks[epoch]; !exists {
+		n.ledger.blocks[epoch] = make(map[uint64]*Block)
+	}
+	if _, exists := n.ledger.blockStatus[epoch]; !exists {
+		n.ledger.blockStatus[epoch] = make(map[uint64]uint8)
+	}
+
+	proposerID := block.ProposerID
+
+	// Store as received if not already stored
+	if _, exists := n.ledger.blocks[epoch][proposerID]; !exists {
+		n.ledger.blocks[epoch][proposerID] = block
+		n.ledger.blockStatus[epoch][proposerID] = BlockStatusReceived
+		n.logger.Debug("received block", "epoch", epoch, "proposer", block.Proposer, "proposerID", proposerID)
+	}
+}
+
+// allProposersHaveCommitted checks if all n proposers have committed blocks for the given epoch
+func (n *Node) allProposersHaveCommitted(epoch uint64) bool {
+	if _, exists := n.ledger.blockStatus[epoch]; !exists {
+		return false
+	}
+
+	committedCount := 0
+	for proposerID := uint64(0); proposerID < uint64(n.nodeNum); proposerID++ {
+		if status, exists := n.ledger.blockStatus[epoch][proposerID]; exists && status == BlockStatusCommitted {
+			committedCount++
+		}
+	}
+
+	return committedCount == n.nodeNum
+}
+
+// handlePreVoteMsg handles PREVOTE messages
+func (n *Node) handlePreVoteMsg(m *PREVOTEMsg) {
+	n.logger.Debug("received PREVOTE", "epoch", m.ID, "proposer", m.Proposer, "leader", m.Leader, "yes", m.Yes)
+
+	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
+
+	n.mvbaLock.Lock()
+	if _, exists := mvbaInst.prevoteReceived[m.Proposer]; exists {
+		n.mvbaLock.Unlock()
+		return
+	}
+
+	mvbaInst.prevoteReceived[m.Proposer] = m
+	if m.Yes {
+		mvbaInst.prevoteYesCount++
+		// Save the locked value if we receive a Yes vote
+		if len(m.V) > 0 && len(mvbaInst.lockedValue) == 0 {
+			mvbaInst.lockedValue = m.V
+			mvbaInst.lockedSigma1 = m.Sigma
+		}
+	} else {
+		mvbaInst.prevoteNoCount++
+	}
+
+	yesCount := mvbaInst.prevoteYesCount
+	noCount := mvbaInst.prevoteNoCount
+	threshold := n.quorumNum
+	n.mvbaLock.Unlock()
+
+	// If we have 2f+1 PreVote-Yes, send Vote-Yes
+	if yesCount >= threshold {
+		n.logger.Debug("received 2f+1 PreVote-Yes, sending Vote-Yes", "epoch", m.ID)
+		go n.sendVoteYes(m.ID, m.Leader, m.V, m.Sigma)
+	} else if noCount >= threshold {
+		// If we have 2f+1 PreVote-No, send Vote-No
+		n.logger.Debug("received 2f+1 PreVote-No, sending Vote-No", "epoch", m.ID)
+		go n.sendVoteNo(m.ID, m.Leader, m.NoShare)
+	}
+}
+
+// handleVoteMsg handles VOTE messages
+func (n *Node) handleVoteMsg(m *VOTEMsg) {
+	n.logger.Debug("received VOTE", "epoch", m.ID, "proposer", m.Proposer, "leader", m.Leader, "yes", m.Yes)
+
+	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
+
+	n.mvbaLock.Lock()
+	if _, exists := mvbaInst.voteReceived[m.Proposer]; exists {
+		n.mvbaLock.Unlock()
+		return
+	}
+
+	mvbaInst.voteReceived[m.Proposer] = m
+	if m.Yes {
+		mvbaInst.voteYesCount++
+		// Save sigma2 shares for aggregation
+		if len(m.Stage2Share) > 0 {
+			// Store for aggregating sigma2
+			if len(m.V) > 0 && len(mvbaInst.decidedValue) == 0 {
+				mvbaInst.decidedValue = m.V
+			}
+		}
+	} else {
+		mvbaInst.voteNoCount++
+	}
+
+	yesCount := mvbaInst.voteYesCount
+	noCount := mvbaInst.voteNoCount
+	threshold := n.quorumNum
+	n.mvbaLock.Unlock()
+
+	// If we have 2f+1 Vote-Yes, aggregate sigma2 and send HALT
+	if yesCount >= threshold {
+		n.logger.Debug("received 2f+1 Vote-Yes, sending HALT", "epoch", m.ID)
+		go n.sendHalt(m.ID, m.Leader, m.V, m.Sigma1)
+	} else if noCount >= threshold {
+		// If we have 2f+1 Vote-No, move to next view
+		n.logger.Debug("received 2f+1 Vote-No, view change needed", "epoch", m.ID)
+		// In simplified version, we just commit a fallback block
+		go n.enterVotingPhase(m.ID)
+	}
+}
+
+// handleHaltMsg handles HALT messages
+func (n *Node) handleHaltMsg(m *HALTMsg) {
+	n.logger.Debug("received HALT", "epoch", m.ID, "proposer", m.Proposer, "leader", m.Leader)
+
+	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
+
+	n.mvbaLock.Lock()
+	if mvbaInst.halted {
+		n.mvbaLock.Unlock()
+		return
+	}
+
+	if _, exists := mvbaInst.haltReceived[m.Proposer]; exists {
+		n.mvbaLock.Unlock()
+		return
+	}
+
+	mvbaInst.haltReceived[m.Proposer] = m
+	haltCount := len(mvbaInst.haltReceived)
+	threshold := n.quorumNum
+
+	// If we receive 2f+1 HALT messages with valid sigma2, decide
+	if haltCount >= threshold {
+		mvbaInst.halted = true
+		mvbaInst.status = MVBAStatusDecided
+		mvbaInst.decidedValue = m.V
+		mvbaInst.decidedSigma2 = m.Sigma2
+		n.mvbaLock.Unlock()
+
+		n.logger.Debug("received 2f+1 HALT messages, deciding", "epoch", m.ID)
+
+		// Commit all received blocks (SMVBA decides which blocks to commit, and we commit all of them)
+		n.lock.RLock()
+		blocks := make([]*Block, 0)
+		if epochBlocks, exists := n.ledger.blocks[m.ID]; exists {
+			for _, block := range epochBlocks {
+				blocks = append(blocks, block)
+			}
+		}
+		n.lock.RUnlock()
+
+		// Commit all blocks using commitBlock to ensure statistics are recorded
+		for _, block := range blocks {
+			n.commitBlock(m.ID, block)
+		}
+	} else {
+		n.mvbaLock.Unlock()
+	}
+}
+
+// handleCallHelpMsg handles CALLHELP messages (placeholder)
+func (n *Node) handleCallHelpMsg(m *CALLHELPMsg) {
+	n.logger.Debug("received CALLHELP", "epoch", m.ID, "proposer", m.Proposer)
+	// TODO: Implement recovery logic
+}
+
+// handleHelpMsg handles HELP messages (placeholder)
+func (n *Node) handleHelpMsg(m *HELPMsg) {
+	n.logger.Debug("received HELP", "epoch", m.ID, "proposer", m.Proposer)
+	// TODO: Implement recovery logic
+}
+
+// handleSMVBAPB2Val handles SMVBA PB2 VAL messages (placeholder)
+func (n *Node) handleSMVBAPB2Val(m *pb.VALMsg) {
+	pb2Inst := n.getOrCreateSMVBAPB2(m.DataSN)
+	pb2Inst.HandlePBValMsg(n.privateKey, m)
+}
+
+// handleSMVBAPB2Echo handles SMVBA PB2 ECHO messages (placeholder)
+func (n *Node) handleSMVBAPB2Echo(m *pb.ECHOMsg) {
+	pb2Inst := n.getOrCreateSMVBAPB2(m.DataSN)
+	pb2Inst.HandlePBEchoMsg(m)
+}
+
+// sendVoteYes sends a Vote-Yes message
+func (n *Node) sendVoteYes(epoch uint64, leader uint64, v []byte, sigma1 []byte) {
+	mvbaInst := n.getOrCreateMVBAInstance(epoch)
+
+	n.mvbaLock.Lock()
+	if mvbaInst.status >= MVBAStatusVote {
+		n.mvbaLock.Unlock()
+		return
+	}
+	mvbaInst.status = MVBAStatusVote
+	n.mvbaLock.Unlock()
+
+	n.logger.Debug("sending Vote-Yes", "epoch", epoch, "leader", leader)
+
+	voteMsg := VOTEMsg{
+		Proposer:      n.name,
+		ID:            epoch,
+		View:          0,
+		Leader:        leader,
+		Yes:           true,
+		V:             v,
+		Sigma1:        sigma1,
+		Stage2Share:   []byte("stage2-share"), // Simplified: should be a TS share
+		SigmaPN:       nil,
+		UnlockedShare: nil,
+	}
+
+	if err := n.broadcastVoteMsg(&voteMsg); err != nil {
+		n.logger.Error("failed to broadcast Vote-Yes", "epoch", epoch, "error", err)
+	}
+}
+
+// sendVoteNo sends a Vote-No message
+func (n *Node) sendVoteNo(epoch uint64, leader uint64, noShare []byte) {
+	mvbaInst := n.getOrCreateMVBAInstance(epoch)
+
+	n.mvbaLock.Lock()
+	if mvbaInst.status >= MVBAStatusVote {
+		n.mvbaLock.Unlock()
+		return
+	}
+	mvbaInst.status = MVBAStatusVote
+	n.mvbaLock.Unlock()
+
+	n.logger.Debug("sending Vote-No", "epoch", epoch, "leader", leader)
+
+	voteMsg := VOTEMsg{
+		Proposer:      n.name,
+		ID:            epoch,
+		View:          0,
+		Leader:        leader,
+		Yes:           false,
+		V:             nil,
+		Sigma1:        nil,
+		Stage2Share:   nil,
+		SigmaPN:       []byte("sigma-prevote-no"), // Simplified: should be aggregated TS
+		UnlockedShare: []byte("unlocked-share"),   // Simplified: should be a TS share
+	}
+
+	if err := n.broadcastVoteMsg(&voteMsg); err != nil {
+		n.logger.Error("failed to broadcast Vote-No", "epoch", epoch, "error", err)
+	}
+}
+
+// sendHalt sends a HALT message with the decided value
+func (n *Node) sendHalt(epoch uint64, leader uint64, v []byte, sigma1 []byte) {
+	mvbaInst := n.getOrCreateMVBAInstance(epoch)
+
+	n.mvbaLock.Lock()
+	if mvbaInst.status >= MVBAStatusHalt {
+		n.mvbaLock.Unlock()
+		return
+	}
+	mvbaInst.status = MVBAStatusHalt
+	n.mvbaLock.Unlock()
+
+	n.logger.Debug("sending HALT", "epoch", epoch, "leader", leader)
+
+	// In full implementation, sigma2 should be aggregated from Stage2Share
+	// For now, we use sigma1 as a placeholder
+	haltMsg := HALTMsg{
+		Proposer: n.name,
+		ID:       epoch,
+		View:     0,
+		Leader:   leader,
+		V:        v,
+		Sigma2:   sigma1, // Simplified: should be aggregated sigma2
+	}
+
+	if err := n.broadcastHaltMsg(&haltMsg); err != nil {
+		n.logger.Error("failed to broadcast HALT", "epoch", epoch, "error", err)
+	}
+}

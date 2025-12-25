@@ -1,0 +1,498 @@
+package sdumbo
+
+import (
+	"crypto/ed25519"
+	"math"
+	"reflect"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/hashicorp/go-hclog"
+	"github.com/scottocs/octopus/broadcast_primitive/le"
+	"github.com/scottocs/octopus/broadcast_primitive/pb"
+	"github.com/scottocs/octopus/config"
+	"github.com/scottocs/octopus/conn"
+	"github.com/scottocs/octopus/sign"
+	"go.dedis.ch/kyber/v3/share"
+)
+
+type Node struct {
+	name   string
+	lock   sync.RWMutex
+	ledger *Ledger
+	logger hclog.Logger
+
+	nodeNum   int
+	quorumNum int
+
+	index                uint64            // node index
+	clusterIndex         map[string]uint64 // map from name to node index
+	clusterAddr          map[string]string // map from name to address
+	clusterPort          map[string]int    // map from name to p2pPort
+	clusterAddrWithPorts map[string]uint8  // map from addr:port to index
+	isFaulty             bool              // true indicates this node is faulty
+
+	maxPool     int
+	trans       *conn.NetworkTransport
+	batchSize   int
+	roundNumber uint64 // the number of rounds (epochs) the protocol will run
+
+	// ED25519 signature
+	publicKeyMap map[string]ed25519.PublicKey
+	privateKey   ed25519.PrivateKey
+
+	// Threshold signature
+	tsPublicKey  *share.PubPoly
+	tsPrivateKey *share.PriShare
+
+	reflectedTypesMap map[uint8]reflect.Type
+
+	// MVBA instances
+	mvbaInstances map[uint64]*MVBAInstance
+	mvbaLock      sync.RWMutex
+
+	// Provable Broadcast instances (one per epoch, for main broadcast)
+	pbInstances map[uint64]*pb.ProvableBroadcaster
+	pbLock      sync.RWMutex
+
+	// SMVBA components
+	smvbaPB1Instances map[uint64]*pb.ProvableBroadcaster
+	smvbaPB2Instances map[uint64]*pb.ProvableBroadcaster
+	smvbaLEInstances  map[uint64]*le.LeaderElection
+	smvbaLock         sync.RWMutex
+
+	// Recovery
+	recovery *RecoveryState
+
+	// Statistics
+	stats            *Statistics
+	statisticsFinish chan bool
+
+	// Control channels
+	nextEpoch chan uint64
+}
+
+func NewNode(conf *config.Config) *Node {
+	var n Node
+	n.name = conf.Name
+
+	n.ledger = &Ledger{
+		blocks:      make(map[uint64]map[uint64]*Block),
+		blockStatus: make(map[uint64]map[uint64]uint8),
+		h:           0,
+		hList:       make(map[uint64]uint64),
+	}
+
+	n.logger = hclog.New(&hclog.LoggerOptions{
+		Name:   "sDumbo-" + n.name,
+		Output: hclog.DefaultOutput,
+		Level:  hclog.Level(conf.LogLevel),
+	})
+
+	newClusterIndex := make(map[string]uint64)
+	for k, v := range conf.ClusterIndex {
+		newClusterIndex[k] = uint64(v)
+	}
+	n.index = newClusterIndex[n.name]
+	n.clusterIndex = newClusterIndex
+	n.clusterAddr = conf.ClusterAddr
+	n.clusterPort = conf.ClusterPort
+	n.clusterAddrWithPorts = conf.ClusterAddrWithPorts
+	n.nodeNum = len(n.clusterAddr)
+	n.quorumNum = int(math.Ceil(float64(2*n.nodeNum) / 3.0))
+
+	n.isFaulty = conf.IsFaulty
+	n.maxPool = conf.MaxPool
+	n.batchSize = conf.BatchSize
+	n.roundNumber = uint64(conf.Round)
+	n.publicKeyMap = conf.PublicKeyMap
+	n.privateKey = conf.PrivateKey
+	n.tsPrivateKey = conf.TsPrivateKey
+	n.tsPublicKey = conf.TsPublicKey
+
+	n.reflectedTypesMap = reflectedTypesMap
+
+	n.mvbaInstances = make(map[uint64]*MVBAInstance)
+	n.pbInstances = make(map[uint64]*pb.ProvableBroadcaster)
+	n.smvbaPB1Instances = make(map[uint64]*pb.ProvableBroadcaster)
+	n.smvbaPB2Instances = make(map[uint64]*pb.ProvableBroadcaster)
+	n.smvbaLEInstances = make(map[uint64]*le.LeaderElection)
+
+	n.recovery = &RecoveryState{
+		callHelpSent:  make(map[uint64]bool),
+		helpReceived:  make(map[uint64]map[string]*HELPMsg),
+		missingEpochs: make([]uint64, 0),
+	}
+
+	n.stats = &Statistics{
+		blockLatencies: make([]int64, 0),
+		commitTimes:    make([]int64, 0),
+	}
+	n.statisticsFinish = make(chan bool, 1)
+	n.nextEpoch = make(chan uint64, 1)
+
+	return &n
+}
+
+// RunLoop is the main execution loop
+func (n *Node) RunLoop() {
+	n.stats.startTime = time.Now()
+	start := n.stats.startTime.UnixNano()
+
+	for epoch := uint64(0); epoch <= n.roundNumber; epoch++ {
+		n.logger.Debug("starting epoch", "epoch", epoch, "node", n.name)
+
+		// Broadcast this node's block
+		go n.broadcastBlock(epoch)
+
+		// Start listeners for this epoch's PB instance
+		go n.startPBListeners(epoch)
+
+		// Wait for epoch to complete
+		<-n.nextEpoch
+	}
+
+	// Wait for all blocks to commit
+	n.waitUntilAllBlocksCommitted()
+	n.statisticsFinish <- true
+
+	// Calculate statistics
+	n.lock.Lock()
+	commitCount := len(n.stats.commitTimes)
+	blockNum := len(n.stats.blockLatencies)
+	if commitCount == 0 || blockNum == 0 {
+		n.lock.Unlock()
+		n.logger.Warn("no committed blocks; skipping metrics", "rounds", n.roundNumber)
+		return
+	}
+	end := n.stats.commitTimes[commitCount-1]
+	totalTime := int64(0)
+	for _, t := range n.stats.blockLatencies {
+		totalTime += t
+	}
+	n.lock.Unlock()
+
+	pastTime := float64(end-start) / 1e9
+	if pastTime <= 0 {
+		pastTime = 1
+	}
+	throughput := float64(blockNum*n.batchSize) / pastTime
+	latency := float64(totalTime) / 1e9 / float64(blockNum)
+
+	n.logger.Info("performance metrics", "latency", latency, "throughput", throughput)
+	n.logger.Info("total commit", "blocks", blockNum, "time", pastTime)
+}
+
+func (n *Node) waitUntilAllBlocksCommitted() {
+	if n.nodeNum == 0 {
+		return
+	}
+	expectedBlocks := n.roundNumber + 1
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		n.lock.RLock()
+		committed := n.ledger.h
+		n.lock.RUnlock()
+
+		if committed >= expectedBlocks {
+			return
+		}
+		<-ticker.C
+	}
+}
+
+// broadcastBlock initiates the broadcast phase for an epoch
+func (n *Node) broadcastBlock(epoch uint64) {
+	// Create new block
+	block := n.NewBlock(epoch)
+
+	// Encode block
+	data, err := encode(block)
+	if err != nil {
+		n.logger.Error("failed to encode block", "epoch", epoch, "error", err)
+		return
+	}
+
+	// Get or create PB instance for this epoch
+	pbInst := n.getOrCreatePBInstance(epoch)
+
+	// Broadcast using provable broadcast
+	if err := pbInst.BroadcastVALMsg(n.privateKey, epoch, data, nil); err != nil {
+		n.logger.Error("failed to broadcast block", "epoch", epoch, "error", err)
+		return
+	}
+
+	n.logger.Debug("broadcast block", "epoch", epoch, "node", n.name)
+}
+
+// getOrCreatePBInstance returns or creates a PB instance for the given epoch
+func (n *Node) getOrCreatePBInstance(epoch uint64) *pb.ProvableBroadcaster {
+	n.pbLock.Lock()
+	defer n.pbLock.Unlock()
+
+	if inst, exists := n.pbInstances[epoch]; exists {
+		return inst
+	}
+
+	// Compute f parameter
+	f := n.nodeNum - n.quorumNum
+
+	// Build local addr:port
+	local := n.clusterAddr[n.name] + ":" + strconv.Itoa(n.clusterPort[n.name])
+
+	// Create new PB instance
+	inst := pb.NewPBer(
+		n.name,
+		"PB-"+strconv.FormatUint(epoch, 10),
+		local,
+		n.clusterAddr,
+		n.clusterPort,
+		n.clusterAddrWithPorts,
+		pbMsgType,
+		n.trans,
+		f, n.nodeNum, int(n.logger.GetLevel()),
+		n.tsPublicKey,
+		n.tsPrivateKey,
+	)
+
+	n.pbInstances[epoch] = inst
+	return inst
+}
+
+// getOrCreateMVBAInstance returns or creates an MVBA instance for the given epoch
+func (n *Node) getOrCreateMVBAInstance(epoch uint64) *MVBAInstance {
+	n.mvbaLock.Lock()
+	defer n.mvbaLock.Unlock()
+
+	if inst, exists := n.mvbaInstances[epoch]; exists {
+		return inst
+	}
+
+	inst := &MVBAInstance{
+		ID:               epoch,
+		view:             0,
+		status:           MVBAStatusInit,
+		pb1ValueReceived: make(map[string]bool),
+		pb1LockReceived:  make(map[string]bool),
+		pb2ValueReceived: make(map[string]bool),
+		pb2LockReceived:  make(map[string]bool),
+		doneReceived:     make(map[string]bool),
+		prevoteReceived:  make(map[string]*PREVOTEMsg),
+		voteReceived:     make(map[string]*VOTEMsg),
+		haltReceived:     make(map[string]*HALTMsg),
+	}
+
+	n.mvbaInstances[epoch] = inst
+	return inst
+}
+
+// getOrCreateSMVBAPB1 returns or creates a PB1 instance for SMVBA
+func (n *Node) getOrCreateSMVBAPB1(epoch uint64) *pb.ProvableBroadcaster {
+	n.smvbaLock.Lock()
+	defer n.smvbaLock.Unlock()
+
+	if inst, exists := n.smvbaPB1Instances[epoch]; exists {
+		return inst
+	}
+
+	f := n.nodeNum - n.quorumNum
+	local := n.clusterAddr[n.name] + ":" + strconv.Itoa(n.clusterPort[n.name])
+
+	inst := pb.NewPBer(
+		n.name,
+		"SMVBA-PB1-"+strconv.FormatUint(epoch, 10),
+		local,
+		n.clusterAddr,
+		n.clusterPort,
+		n.clusterAddrWithPorts,
+		smvbaPb1MsgType,
+		n.trans,
+		f, n.nodeNum, int(n.logger.GetLevel()),
+		n.tsPublicKey,
+		n.tsPrivateKey,
+	)
+
+	n.smvbaPB1Instances[epoch] = inst
+	return inst
+}
+
+// getOrCreateSMVBAPB2 returns or creates a PB2 instance for SMVBA
+func (n *Node) getOrCreateSMVBAPB2(epoch uint64) *pb.ProvableBroadcaster {
+	n.smvbaLock.Lock()
+	defer n.smvbaLock.Unlock()
+
+	if inst, exists := n.smvbaPB2Instances[epoch]; exists {
+		return inst
+	}
+
+	f := n.nodeNum - n.quorumNum
+	local := n.clusterAddr[n.name] + ":" + strconv.Itoa(n.clusterPort[n.name])
+
+	inst := pb.NewPBer(
+		n.name,
+		"SMVBA-PB2-"+strconv.FormatUint(epoch, 10),
+		local,
+		n.clusterAddr,
+		n.clusterPort,
+		n.clusterAddrWithPorts,
+		smvbaPb2MsgType,
+		n.trans,
+		f, n.nodeNum, int(n.logger.GetLevel()),
+		n.tsPublicKey,
+		n.tsPrivateKey,
+	)
+
+	n.smvbaPB2Instances[epoch] = inst
+	return inst
+}
+
+// getOrCreateSMVBALE returns or creates a leader election instance for SMVBA
+func (n *Node) getOrCreateSMVBALE(epoch uint64) *le.LeaderElection {
+	n.smvbaLock.Lock()
+	defer n.smvbaLock.Unlock()
+
+	if inst, exists := n.smvbaLEInstances[epoch]; exists {
+		return inst
+	}
+
+	f := n.nodeNum - n.quorumNum
+	local := n.clusterAddr[n.name] + ":" + strconv.Itoa(n.clusterPort[n.name])
+
+	inst := le.NewLeaderElection(
+		n.name,
+		"SMVBA-LE-"+strconv.FormatUint(epoch, 10),
+		local,
+		n.clusterAddr,
+		n.clusterPort,
+		n.clusterAddrWithPorts,
+		smvbaLeMsgType,
+		n.trans,
+		f, n.nodeNum, int(n.logger.GetLevel()),
+		n.tsPublicKey,
+		n.tsPrivateKey,
+	)
+
+	n.smvbaLEInstances[epoch] = inst
+	return inst
+}
+
+// NewBlock creates a new block for the given epoch
+func (n *Node) NewBlock(epoch uint64) *Block {
+	var batch [][]byte
+	tx := generateTX(20)
+	for i := 0; i < n.batchSize; i++ {
+		batch = append(batch, tx)
+	}
+	timestamp := time.Now().UnixNano()
+	return &Block{
+		Proposer:     n.name,
+		Transactions: batch,
+		Timestamp:    timestamp,
+		Epoch:        epoch,
+		ProposerID:   n.index,
+	}
+}
+
+// verifySigED25519 verifies an ED25519 signature
+func (n *Node) verifySigED25519(peer string, data interface{}, sig []byte) bool {
+	pubKey, ok := n.publicKeyMap[peer]
+	if !ok {
+		n.logger.Error("node is unknown", "node", peer)
+		return false
+	}
+	dataAsBytes, err := encode(data)
+	if err != nil {
+		n.logger.Error("fail to encode the data", "error", err)
+		return false
+	}
+	ok, err = sign.VerifySignEd25519(pubKey, dataAsBytes, sig)
+	if err != nil {
+		n.logger.Error("fail to verify the ED25519 signature", "error", err)
+		return false
+	}
+	return ok
+}
+
+// IsFaultyNode returns whether this node is faulty
+func (n *Node) IsFaultyNode() bool {
+	return n.isFaulty
+}
+
+// startPBListeners starts listeners for PB outputs for a given epoch
+func (n *Node) startPBListeners(epoch uint64) {
+	pbInst := n.getOrCreatePBInstance(epoch)
+	valueCh := pbInst.ReturnValueChan()
+	lockCh := pbInst.ReturnLockChan()
+
+	// Use separate goroutines to read value and lock channels continuously
+	go func() {
+		for {
+			select {
+			case value, ok := <-valueCh:
+				if !ok {
+					return
+				}
+				n.logger.Debug("PB value output", "epoch", epoch, "proposer", value.Proposer)
+				n.onPBValueReceived(epoch, value.Proposer, value.Data)
+			}
+		}
+	}()
+
+	go func() {
+		for {
+			select {
+			case lock, ok := <-lockCh:
+				if !ok {
+					return
+				}
+				n.logger.Debug("PB lock output", "epoch", epoch, "proposer", lock.Proposer)
+				n.onPBLockReceived(epoch, lock.Proposer, lock.ValueHash, lock.LockSig)
+			}
+		}
+	}()
+}
+
+// onPBValueReceived is called when a PB value output is received (moved from msg_handle.go)
+func (n *Node) onPBValueReceived(epoch uint64, proposer string, data []byte) {
+	// Decode and store the received block
+	var block Block
+	if err := decode(data, &block); err != nil {
+		n.logger.Error("failed to decode block from PB value", "epoch", epoch, "proposer", proposer, "error", err)
+		return
+	}
+
+	// Store the block as received
+	n.receiveBlock(epoch, &block)
+
+	// Get or create MVBA instance (this function has its own lock)
+	mvbaInst := n.getOrCreateMVBAInstance(epoch)
+
+	// Now acquire lock to update the instance
+	n.mvbaLock.Lock()
+	mvbaInst.pb1ValueReceived[proposer] = true
+	receivedCount := len(mvbaInst.pb1ValueReceived)
+	n.mvbaLock.Unlock()
+
+	// Check if we have n-f values
+	if receivedCount >= n.quorumNum {
+		n.logger.Debug("received n-f PB values, ready for SMVBA", "epoch", epoch)
+	}
+}
+
+// onPBLockReceived is called when a PB lock output is received (moved from msg_handle.go)
+func (n *Node) onPBLockReceived(epoch uint64, proposer string, hash []byte, sig []byte) {
+	// Send FINAL message
+	finalMsg := FINALMsg{
+		Proposer: proposer,
+		ID:       epoch,
+		H_i:      hash,
+		Sigma_i:  sig,
+	}
+
+	if err := n.broadcastFinalMsg(&finalMsg); err != nil {
+		n.logger.Error("failed to broadcast FINAL", "epoch", epoch, "error", err)
+	}
+}
