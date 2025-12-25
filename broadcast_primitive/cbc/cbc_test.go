@@ -14,10 +14,28 @@ import (
 	"github.com/scottocs/octopus/sign"
 )
 
+const (
+	CBCVALTag uint8 = iota
+	CBCECHOTag
+	CBCFINALTag
+)
+
+var cbcMsgTypes = CbcMsgType{
+	"VAL":   CBCVALTag,
+	"ECHO":  CBCECHOTag,
+	"FINAL": CBCFINALTag,
+}
+
+var cbcTypes = map[uint8]reflect.Type{
+	CBCVALTag:   reflect.TypeOf(VALMsg{}),
+	CBCECHOTag:  reflect.TypeOf(ECHOMsg{}),
+	CBCFINALTag: reflect.TypeOf(FINALMsg{}),
+}
+
 // helper to create a transport bound to a temp port
-func newTestTransport(t *testing.T, types map[uint8]reflect.Type) *conn.NetworkTransport {
+func newTestTransport(t *testing.T) *conn.NetworkTransport {
 	t.Helper()
-	trans, err := conn.NewTCPTransport("127.0.0.1:0", 2*time.Second, nil, 8, types)
+	trans, err := conn.NewTCPTransport("127.0.0.1:0", 2*time.Second, nil, 8, cbcTypes)
 	if err != nil {
 		t.Fatalf("failed to create transport: %v", err)
 	}
@@ -39,13 +57,19 @@ func startCBCDispatcher(t *testing.T, ctx context.Context, cbcer *ConsistentBroa
 			case <-ctx.Done():
 				return
 			case msgWithSig := <-trans.MsgChan():
-				switch m := msgWithSig.Msg.(type) {
-				case VALMsg:
-					_ = cbcer.HandleCBCValMsg(pri, &m)
-				case ECHOMsg:
-					_ = cbcer.HandleCBCEchoMsg(pri, &m)
-				case FINALMsg:
-					_ = cbcer.HandleCBCFinalMsg(&m)
+				switch msgWithSig.RpcType {
+				case CBCVALTag:
+					if m, ok := msgWithSig.Msg.(VALMsg); ok {
+						_ = cbcer.HandleCBCValMsg(pri, &m)
+					}
+				case CBCECHOTag:
+					if m, ok := msgWithSig.Msg.(ECHOMsg); ok {
+						_ = cbcer.HandleCBCEchoMsg(pri, &m)
+					}
+				case CBCFINALTag:
+					if m, ok := msgWithSig.Msg.(FINALMsg); ok {
+						_ = cbcer.HandleCBCFinalMsg(&m)
+					}
 				}
 			}
 		}
@@ -56,14 +80,6 @@ func TestCBC4Nodes(t *testing.T) {
 	// Focus: CBC with 3 correct nodes and 1 crashed node.
 	// Expectation: all 3 correct nodes eventually deliver (commit) the proposer message.
 
-	// message type id mapping and reflection types for conn decoder
-	types := map[uint8]reflect.Type{
-		1: reflect.TypeOf(VALMsg{}),
-		2: reflect.TypeOf(ECHOMsg{}),
-		3: reflect.TypeOf(FINALMsg{}),
-	}
-	msgTypes := CbcMsgType{"VAL": 1, "ECHO": 2, "FINAL": 3}
-
 	n := 4
 	f := 1
 	tParam := n - f // threshold for TS
@@ -72,7 +88,7 @@ func TestCBC4Nodes(t *testing.T) {
 	transports := make([]*conn.NetworkTransport, n)
 	addrs := make([]string, n)
 	for i := 0; i < n; i++ {
-		transports[i] = newTestTransport(t, types)
+		transports[i] = newTestTransport(t)
 		addrs[i] = transports[i].LocalAddr()
 		testLogf(t, "node %d transport bound to %s", i, addrs[i])
 	}
@@ -110,7 +126,7 @@ func TestCBC4Nodes(t *testing.T) {
 		pris[i] = pri
 		name := "node" + strconv.Itoa(i)
 		cbcers[i] = NewCBCer(name, "test-cbc-"+name, addrs[i], clusterAddr, clusterPort, clusterAddrWithPorts,
-			msgTypes, transports[i], f, n, tParam, 1, tsPub, shares[i])
+			cbcMsgTypes, transports[i], f, n, tParam, 1, tsPub, shares[i])
 	}
 
 	// Simulate one crashed (silent) node: do NOT start its dispatcher.
@@ -180,14 +196,6 @@ func TestCBC4NodesParallel(t *testing.T) {
 	// Focus: CBC with 3 correct nodes and 1 crashed node.
 	// Expectation: all 3 correct nodes eventually deliver (commit) the proposer message.
 
-	// message type id mapping and reflection types for conn decoder
-	types := map[uint8]reflect.Type{
-		1: reflect.TypeOf(VALMsg{}),
-		2: reflect.TypeOf(ECHOMsg{}),
-		3: reflect.TypeOf(FINALMsg{}),
-	}
-	msgTypes := CbcMsgType{"VAL": 1, "ECHO": 2, "FINAL": 3}
-
 	n := 4
 	f := 1
 	tParam := n - f // threshold for TS
@@ -196,7 +204,7 @@ func TestCBC4NodesParallel(t *testing.T) {
 	transports := make([]*conn.NetworkTransport, n)
 	addrs := make([]string, n)
 	for i := 0; i < n; i++ {
-		transports[i] = newTestTransport(t, types)
+		transports[i] = newTestTransport(t)
 		addrs[i] = transports[i].LocalAddr()
 		testLogf(t, "node %d transport bound to %s", i, addrs[i])
 	}
@@ -234,7 +242,7 @@ func TestCBC4NodesParallel(t *testing.T) {
 		pris[i] = pri
 		name := "node" + strconv.Itoa(i)
 		cbcers[i] = NewCBCer(name, "test-cbc-"+name, addrs[i], clusterAddr, clusterPort, clusterAddrWithPorts,
-			msgTypes, transports[i], f, n, tParam, 1, tsPub, shares[i])
+			cbcMsgTypes, transports[i], f, n, tParam, 1, tsPub, shares[i])
 	}
 
 	// Simulate one crashed (silent) node: do NOT start its dispatcher.

@@ -15,10 +15,25 @@ import (
 	"github.com/scottocs/octopus/sign"
 )
 
+const (
+	pbVALTag uint8 = iota
+	pbECHOTag
+)
+
+var pbMsgTypes = PbMsgType{
+	"VAL":  pbVALTag,
+	"ECHO": pbECHOTag,
+}
+
+var pbTypes = map[uint8]reflect.Type{
+	pbVALTag:  reflect.TypeOf(VALMsg{}),
+	pbECHOTag: reflect.TypeOf(ECHOMsg{}),
+}
+
 // helper to create a transport bound to a temp port
-func newTestTransport(t *testing.T, types map[uint8]reflect.Type) *conn.NetworkTransport {
+func newTestTransport(t *testing.T) *conn.NetworkTransport {
 	t.Helper()
-	trans, err := conn.NewTCPTransport("127.0.0.1:0", 2*time.Second, nil, 8, types)
+	trans, err := conn.NewTCPTransport("127.0.0.1:0", 2*time.Second, nil, 8, pbTypes)
 	if err != nil {
 		t.Fatalf("failed to create transport: %v", err)
 	}
@@ -41,11 +56,15 @@ func startPBDispatcher(t *testing.T, ctx context.Context, pber *ProvableBroadcas
 			case <-ctx.Done():
 				return
 			case msgWithSig := <-trans.MsgChan():
-				switch m := msgWithSig.Msg.(type) {
-				case VALMsg:
-					_ = pber.HandlePBValMsg(pri, &m)
-				case ECHOMsg:
-					_ = pber.HandlePBEchoMsg(&m)
+				switch msgWithSig.RpcType {
+				case pbVALTag:
+					if m, ok := msgWithSig.Msg.(VALMsg); ok {
+						_ = pber.HandlePBValMsg(pri, &m)
+					}
+				case pbECHOTag:
+					if m, ok := msgWithSig.Msg.(ECHOMsg); ok {
+						_ = pber.HandlePBEchoMsg(&m)
+					}
 				}
 			}
 		}
@@ -56,12 +75,6 @@ func TestPB4Nodes(t *testing.T) {
 	// Focus: PB with 4 nodes where 1 may be faulty (f=1).
 	// Expectation: all nodes output the proposer's value and the proposer emits a lock once 2f+1 echoes arrive.
 
-	types := map[uint8]reflect.Type{
-		1: reflect.TypeOf(VALMsg{}),
-		2: reflect.TypeOf(ECHOMsg{}),
-	}
-	msgTypes := PbMsgType{"VAL": 1, "ECHO": 2}
-
 	n := 4
 	f := 1
 	tParam := 2*f + 1
@@ -69,7 +82,7 @@ func TestPB4Nodes(t *testing.T) {
 	transports := make([]*conn.NetworkTransport, n)
 	addrs := make([]string, n)
 	for i := 0; i < n; i++ {
-		transports[i] = newTestTransport(t, types)
+		transports[i] = newTestTransport(t)
 		addrs[i] = transports[i].LocalAddr()
 		testLogf(t, "node %d transport bound to %s", i, addrs[i])
 	}
@@ -105,7 +118,7 @@ func TestPB4Nodes(t *testing.T) {
 		pri, _ := sign.GenED25519Keys()
 		pris[i] = pri
 		pbers[i] = NewPBer(nodeNames[i], "test-pb-"+nodeNames[i], addrs[i], clusterAddr, clusterPort, clusterAddrWithPorts,
-			msgTypes, transports[i], f, n, 1, tsPub, shares[i])
+			pbMsgTypes, transports[i], f, n, 1, tsPub, shares[i])
 		startPBDispatcher(t, ctx, pbers[i], transports[i], pri)
 	}
 
@@ -171,12 +184,6 @@ func TestPB4Nodes(t *testing.T) {
 }
 
 func TestPB4NodesParallel(t *testing.T) {
-	types := map[uint8]reflect.Type{
-		1: reflect.TypeOf(VALMsg{}),
-		2: reflect.TypeOf(ECHOMsg{}),
-	}
-	msgTypes := PbMsgType{"VAL": 1, "ECHO": 2}
-
 	n := 4
 	f := 1
 	tParam := 2*f + 1
@@ -184,7 +191,7 @@ func TestPB4NodesParallel(t *testing.T) {
 	transports := make([]*conn.NetworkTransport, n)
 	addrs := make([]string, n)
 	for i := 0; i < n; i++ {
-		transports[i] = newTestTransport(t, types)
+		transports[i] = newTestTransport(t)
 		addrs[i] = transports[i].LocalAddr()
 		testLogf(t, "node %d transport bound to %s", i, addrs[i])
 	}
@@ -220,7 +227,7 @@ func TestPB4NodesParallel(t *testing.T) {
 		pri, _ := sign.GenED25519Keys()
 		pris[i] = pri
 		pbers[i] = NewPBer(nodeNames[i], "test-pb-"+nodeNames[i], addrs[i], clusterAddr, clusterPort, clusterAddrWithPorts,
-			msgTypes, transports[i], f, n, 1, tsPub, shares[i])
+			pbMsgTypes, transports[i], f, n, 1, tsPub, shares[i])
 		startPBDispatcher(t, ctx, pbers[i], transports[i], pri)
 	}
 

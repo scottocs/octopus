@@ -24,8 +24,9 @@ var (
 
 // MsgWithSig encapsulates the original msg with the ED25519 signature.
 type MsgWithSig struct {
-	Msg interface{}
-	Sig []byte
+	Msg     interface{}
+	Sig     []byte
+	RpcType uint8
 }
 
 /*
@@ -195,8 +196,9 @@ func (n *NetworkTransport) handleMsg(r *bufio.Reader, dec *codec.Decoder) error 
 	}
 
 	msgWithSig := MsgWithSig{
-		Msg: msgBody,
-		Sig: sig,
+		Msg:     msgBody,
+		Sig:     sig,
+		RpcType: rpcType,
 	}
 
 	select {

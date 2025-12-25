@@ -13,9 +13,21 @@ import (
 	"github.com/scottocs/octopus/sign"
 )
 
-func newTestTransport(t *testing.T, types map[uint8]reflect.Type) *conn.NetworkTransport {
+const (
+	leShareTag uint8 = iota
+)
+
+var leMsgTypes = LeMsgType{
+	"SHARE": leShareTag,
+}
+
+var leTypes = map[uint8]reflect.Type{
+	leShareTag: reflect.TypeOf(SHAREMsg{}),
+}
+
+func newTestTransport(t *testing.T) *conn.NetworkTransport {
 	t.Helper()
-	trans, err := conn.NewTCPTransport("127.0.0.1:0", 2*time.Second, nil, 8, types)
+	trans, err := conn.NewTCPTransport("127.0.0.1:0", 2*time.Second, nil, 8, leTypes)
 	if err != nil {
 		t.Fatalf("failed to create transport: %v", err)
 	}
@@ -31,9 +43,11 @@ func startLEDispatcher(t *testing.T, ctx context.Context, le *LeaderElection, tr
 			case <-ctx.Done():
 				return
 			case msgWithSig := <-trans.MsgChan():
-				switch m := msgWithSig.Msg.(type) {
-				case SHAREMsg:
-					_ = le.HandleShareMsg(&m)
+				switch msgWithSig.RpcType {
+				case leShareTag:
+					if m, ok := msgWithSig.Msg.(SHAREMsg); ok {
+						_ = le.HandleShareMsg(&m)
+					}
 				}
 			}
 		}
@@ -41,9 +55,6 @@ func startLEDispatcher(t *testing.T, ctx context.Context, le *LeaderElection, tr
 }
 
 func TestLeaderElection4Nodes(t *testing.T) {
-	types := map[uint8]reflect.Type{1: reflect.TypeOf(SHAREMsg{})}
-	msgTypes := LeMsgType{"SHARE": 1}
-
 	const n = 4
 	const f = 1
 	threshold := 2*f + 1
@@ -51,7 +62,7 @@ func TestLeaderElection4Nodes(t *testing.T) {
 	transports := make([]*conn.NetworkTransport, n)
 	addrs := make([]string, n)
 	for i := 0; i < n; i++ {
-		transports[i] = newTestTransport(t, types)
+		transports[i] = newTestTransport(t)
 		addrs[i] = transports[i].LocalAddr()
 	}
 
@@ -87,7 +98,7 @@ func TestLeaderElection4Nodes(t *testing.T) {
 		_ = pub
 		pris[i] = pri
 		les[i] = NewLeaderElection(nodeNames[i], "test-le-"+nodeNames[i], addrs[i], clusterAddr, clusterPort, clusterAddrWithPorts,
-			msgTypes, transports[i], f, n, 1, tsPub, shares[i])
+			leMsgTypes, transports[i], f, n, 1, tsPub, shares[i])
 		startLEDispatcher(t, ctx, les[i], transports[i])
 	}
 

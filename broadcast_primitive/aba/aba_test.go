@@ -13,10 +13,34 @@ import (
 	"github.com/scottocs/octopus/sign"
 )
 
+const (
+	abaBVALTag uint8 = iota
+	abaAUXTag
+	abaCONFTag
+	abaDECIDETag
+	abaCOINSHARETag
+)
+
+var abaMsgTypes = AbaMsgType{
+	"BVAL":      abaBVALTag,
+	"AUX":       abaAUXTag,
+	"CONF":      abaCONFTag,
+	"DECIDE":    abaDECIDETag,
+	"COINSHARE": abaCOINSHARETag,
+}
+
+var abaTypes = map[uint8]reflect.Type{
+	abaBVALTag:      reflect.TypeOf(BVALMsg{}),
+	abaAUXTag:       reflect.TypeOf(AUXMsg{}),
+	abaCONFTag:      reflect.TypeOf(CONFMsg{}),
+	abaDECIDETag:    reflect.TypeOf(DECIDEMsg{}),
+	abaCOINSHARETag: reflect.TypeOf(COINSHAREMsg{}),
+}
+
 // helper to create a transport bound to a temp port
-func newABATransport(t *testing.T, types map[uint8]reflect.Type) *conn.NetworkTransport {
+func newABATransport(t *testing.T) *conn.NetworkTransport {
 	t.Helper()
-	trans, err := conn.NewTCPTransport("127.0.0.1:0", 2*time.Second, nil, 8, types)
+	trans, err := conn.NewTCPTransport("127.0.0.1:0", 2*time.Second, nil, 8, abaTypes)
 	if err != nil {
 		t.Fatalf("failed to create transport: %v", err)
 	}
@@ -33,17 +57,27 @@ func startABADispatcher(ctx context.Context, ab *AsynchronousBinaryAgreement, tr
 			case <-ctx.Done():
 				return
 			case msgWithSig := <-trans.MsgChan():
-				switch m := msgWithSig.Msg.(type) {
-				case BVALMsg:
-					ab.HandleBVALMsg(&m)
-				case AUXMsg:
-					ab.HandleAUXMsg(&m)
-				case CONFMsg:
-					ab.HandleCONFMsg(&m)
-				case COINSHAREMsg:
-					ab.HandleCOINShare(&m)
-				case DECIDEMsg:
-					ab.HandleDECIDE(&m)
+				switch msgWithSig.RpcType {
+				case abaBVALTag:
+					if m, ok := msgWithSig.Msg.(BVALMsg); ok {
+						ab.HandleBVALMsg(&m)
+					}
+				case abaAUXTag:
+					if m, ok := msgWithSig.Msg.(AUXMsg); ok {
+						ab.HandleAUXMsg(&m)
+					}
+				case abaCONFTag:
+					if m, ok := msgWithSig.Msg.(CONFMsg); ok {
+						ab.HandleCONFMsg(&m)
+					}
+				case abaCOINSHARETag:
+					if m, ok := msgWithSig.Msg.(COINSHAREMsg); ok {
+						ab.HandleCOINShare(&m)
+					}
+				case abaDECIDETag:
+					if m, ok := msgWithSig.Msg.(DECIDEMsg); ok {
+						ab.HandleDECIDE(&m)
+					}
 				}
 			}
 		}
@@ -54,16 +88,6 @@ func TestABA4Nodes(t *testing.T) {
 	// Focus: ABA with 3 correct nodes and 1 crashed node.
 	// Expectation: all 3 correct nodes eventually decide the same bit.
 
-	// message type id mapping and reflection types for conn decoder
-	types := map[uint8]reflect.Type{
-		1: reflect.TypeOf(BVALMsg{}),
-		2: reflect.TypeOf(AUXMsg{}),
-		3: reflect.TypeOf(CONFMsg{}),
-		4: reflect.TypeOf(DECIDEMsg{}),
-		5: reflect.TypeOf(COINSHAREMsg{}),
-	}
-	msgTypes := AbaMsgType{"BVAL": 1, "AUX": 2, "CONF": 3, "DECIDE": 4, "COINSHARE": 5}
-
 	n := 4
 	f := 1
 	tParam := n - f // threshold for TS
@@ -72,7 +96,7 @@ func TestABA4Nodes(t *testing.T) {
 	transports := make([]*conn.NetworkTransport, n)
 	addrs := make([]string, n)
 	for i := 0; i < n; i++ {
-		transports[i] = newABATransport(t, types)
+		transports[i] = newABATransport(t)
 		addrs[i] = transports[i].LocalAddr()
 	}
 
@@ -116,7 +140,7 @@ func TestABA4Nodes(t *testing.T) {
 			clusterAddr,
 			clusterPort,
 			transports[i],
-			msgTypes,
+			abaMsgTypes,
 			f, n, tParam, logLevel,
 			pri,
 			tsPub,
@@ -191,16 +215,6 @@ func TestABA4NodesParallel(t *testing.T) {
 	// Focus: ABA with 3 correct nodes and 1 crashed node.
 	// Expectation: all 3 correct nodes eventually decide the same bit.
 
-	// message type id mapping and reflection types for conn decoder
-	types := map[uint8]reflect.Type{
-		1: reflect.TypeOf(BVALMsg{}),
-		2: reflect.TypeOf(AUXMsg{}),
-		3: reflect.TypeOf(CONFMsg{}),
-		4: reflect.TypeOf(DECIDEMsg{}),
-		5: reflect.TypeOf(COINSHAREMsg{}),
-	}
-	msgTypes := AbaMsgType{"BVAL": 1, "AUX": 2, "CONF": 3, "DECIDE": 4, "COINSHARE": 5}
-
 	n := 4
 	f := 1
 	tParam := n - f // threshold for TS
@@ -209,7 +223,7 @@ func TestABA4NodesParallel(t *testing.T) {
 	transports := make([]*conn.NetworkTransport, n)
 	addrs := make([]string, n)
 	for i := 0; i < n; i++ {
-		transports[i] = newABATransport(t, types)
+		transports[i] = newABATransport(t)
 		addrs[i] = transports[i].LocalAddr()
 	}
 
@@ -253,7 +267,7 @@ func TestABA4NodesParallel(t *testing.T) {
 			clusterAddr,
 			clusterPort,
 			transports[i],
-			msgTypes,
+			abaMsgTypes,
 			f, n, tParam, logLevel,
 			pri,
 			tsPub,

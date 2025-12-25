@@ -11,10 +11,28 @@ import (
 	"github.com/scottocs/octopus/sign"
 )
 
+const (
+	rbcVALTag uint8 = iota
+	rbcECHOTag
+	rbcREADYTag
+)
+
+var rbcMsgTypes = RbcMsgType{
+	"VAL":  rbcVALTag,
+	"ECHO": rbcECHOTag,
+	"READY": rbcREADYTag,
+}
+
+var rbcTypes = map[uint8]reflect.Type{
+	rbcVALTag:   reflect.TypeOf(VALMsg{}),
+	rbcECHOTag:  reflect.TypeOf(ECHOMsg{}),
+	rbcREADYTag: reflect.TypeOf(READYMsg{}),
+}
+
 // helper to create a transport bound to a temp port
-func newTestTransport(t *testing.T, types map[uint8]reflect.Type) *conn.NetworkTransport {
+func newTestTransport(t *testing.T) *conn.NetworkTransport {
 	t.Helper()
-	trans, err := conn.NewTCPTransport("127.0.0.1:0", 2*time.Second, nil, 8, types)
+	trans, err := conn.NewTCPTransport("127.0.0.1:0", 2*time.Second, nil, 8, rbcTypes)
 	if err != nil {
 		t.Fatalf("failed to create transport: %v", err)
 	}
@@ -31,15 +49,20 @@ func startDispatcher(ctx context.Context, rbcer *ReliableBroadcaster, trans *con
 			case <-ctx.Done():
 				return
 			case msgWithSig := <-trans.MsgChan():
-				switch m := msgWithSig.Msg.(type) {
-				case VALMsg:
-					_ = rbcer.HandleRBCValMsg(pri, &m)
-				case ECHOMsg:
-					// index is determined by the original sender's assigned shard index
-					idx := int(cluster[m.Sender])
-					_ = rbcer.HandleRBCEchoMsg(pri, idx, &m)
-				case READYMsg:
-					_ = rbcer.HandleRBCReadyMsg(pri, &m)
+				switch msgWithSig.RpcType {
+				case rbcVALTag:
+					if m, ok := msgWithSig.Msg.(VALMsg); ok {
+						_ = rbcer.HandleRBCValMsg(pri, &m)
+					}
+				case rbcECHOTag:
+					if m, ok := msgWithSig.Msg.(ECHOMsg); ok {
+						idx := int(cluster[m.Sender])
+						_ = rbcer.HandleRBCEchoMsg(pri, idx, &m)
+					}
+				case rbcREADYTag:
+					if m, ok := msgWithSig.Msg.(READYMsg); ok {
+						_ = rbcer.HandleRBCReadyMsg(pri, &m)
+					}
 				}
 			}
 		}
@@ -50,14 +73,6 @@ func TestRBC4Nodes(t *testing.T) {
 	// Focus: ReliableBroadcast with 3 correct nodes and 1 crashed node.
 	// Expectation: all 3 correct nodes eventually commit the proposer message.
 
-	// message type id mapping and reflection types for conn decoder
-	types := map[uint8]reflect.Type{
-		1: reflect.TypeOf(VALMsg{}),
-		2: reflect.TypeOf(ECHOMsg{}),
-		3: reflect.TypeOf(READYMsg{}),
-	}
-	msgTypes := RbcMsgType{"VAL": 1, "ECHO": 2, "READY": 3}
-
 	n := 4
 	f := 1
 
@@ -65,7 +80,7 @@ func TestRBC4Nodes(t *testing.T) {
 	transports := make([]*conn.NetworkTransport, n)
 	addrs := make([]string, n)
 	for i := 0; i < n; i++ {
-		transports[i] = newTestTransport(t, types)
+		transports[i] = newTestTransport(t)
 		addrs[i] = transports[i].LocalAddr()
 	}
 
@@ -85,7 +100,7 @@ func TestRBC4Nodes(t *testing.T) {
 		pri, _ := sign.GenED25519Keys()
 		pris[i] = pri
 		name := addrs[i] // use address as node identity for mapping Sender -> index
-		rbcers[i] = NewRBCer(name, "test-rbc", addrs[i], cluster, msgTypes, transports[i], f, n, 4)
+		rbcers[i] = NewRBCer(name, "test-rbc", addrs[i], cluster, rbcMsgTypes, transports[i], f, n, 4)
 	}
 
 	// Simulate one crashed (silent) node: do NOT start its dispatcher.
