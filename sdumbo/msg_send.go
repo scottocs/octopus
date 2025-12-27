@@ -8,6 +8,30 @@ import (
 	"github.com/scottocs/octopus/sign"
 )
 
+// broadcastBlock initiates the broadcast phase for an epoch
+func (n *Node) broadcastBlock(epoch uint64) {
+	// Create new block
+	block := n.NewBlock(epoch)
+
+	// Encode block
+	data, err := encode(block)
+	if err != nil {
+		n.logger.Error("failed to encode block", "epoch", epoch, "error", err)
+		return
+	}
+
+	// Get or create PB instance for this epoch
+	pbInst := n.getOrCreatePBInstance(epoch)
+
+	// Broadcast using provable broadcast
+	if err := pbInst.BroadcastVALMsg(n.privateKey, epoch, data, nil); err != nil {
+		n.logger.Error("failed to broadcast block", "epoch", epoch, "error", err)
+		return
+	}
+
+	n.logger.Debug("broadcast block", "epoch", epoch, "node", n.name)
+}
+
 // broadcastFinalMsg broadcasts a FINAL message to all nodes
 func (n *Node) broadcastFinalMsg(msg *FINALMsg) error {
 	payload, err := utils.EncodeBytes(msg)

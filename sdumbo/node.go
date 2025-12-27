@@ -204,30 +204,6 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 	}
 }
 
-// broadcastBlock initiates the broadcast phase for an epoch
-func (n *Node) broadcastBlock(epoch uint64) {
-	// Create new block
-	block := n.NewBlock(epoch)
-
-	// Encode block
-	data, err := encode(block)
-	if err != nil {
-		n.logger.Error("failed to encode block", "epoch", epoch, "error", err)
-		return
-	}
-
-	// Get or create PB instance for this epoch
-	pbInst := n.getOrCreatePBInstance(epoch)
-
-	// Broadcast using provable broadcast
-	if err := pbInst.BroadcastVALMsg(n.privateKey, epoch, data, nil); err != nil {
-		n.logger.Error("failed to broadcast block", "epoch", epoch, "error", err)
-		return
-	}
-
-	n.logger.Debug("broadcast block", "epoch", epoch, "node", n.name)
-}
-
 // getOrCreatePBInstance returns or creates a PB instance for the given epoch
 func (n *Node) getOrCreatePBInstance(epoch uint64) *pb.ProvableBroadcaster {
 	n.pbLock.Lock()
