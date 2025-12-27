@@ -170,13 +170,17 @@ func (n *Node) HandleMsgLoop() {
 
 // handlePBVal handles incoming PB VAL messages during broadcast phase
 func (n *Node) handlePBVal(m *pb.VALMsg) {
-	pbInst := n.getOrCreatePBInstance(m.DataSN)
+	// Calculate epoch from DataSN: DataSN = epoch*nodeNum + nodeIndex
+	epoch := m.DataSN / uint64(n.nodeNum)
+	pbInst := n.getOrCreatePBInstance(epoch)
 	pbInst.HandlePBValMsg(n.privateKey, m)
 }
 
 // handlePBEcho handles incoming PB ECHO messages during broadcast phase
 func (n *Node) handlePBEcho(m *pb.ECHOMsg) {
-	pbInst := n.getOrCreatePBInstance(m.DataSN)
+	// Calculate epoch from DataSN: DataSN = epoch*nodeNum + nodeIndex
+	epoch := m.DataSN / uint64(n.nodeNum)
+	pbInst := n.getOrCreatePBInstance(epoch)
 	pbInst.HandlePBEchoMsg(m)
 }
 
@@ -224,23 +228,30 @@ func (n *Node) startSMVBA(epoch uint64) {
 		return
 	}
 
-	if err := pb1Inst.BroadcastVALMsg(n.privateKey, epoch, data, nil); err != nil {
+	// Calculate unique data sequence number
+	dataSN := epoch*uint64(n.nodeNum) + n.index
+
+	if err := pb1Inst.BroadcastVALMsg(n.privateKey, dataSN, data, nil); err != nil {
 		n.logger.Error("failed to broadcast in SMVBA PB1", "epoch", epoch, "error", err)
 		return
 	}
 
-	n.logger.Debug("started SMVBA PB1", "epoch", epoch)
+	n.logger.Debug("started SMVBA PB1", "epoch", epoch, "dataSN", dataSN)
 }
 
 // handleSMVBAPB1Val handles SMVBA PB1 VAL messages
 func (n *Node) handleSMVBAPB1Val(m *pb.VALMsg) {
-	pb1Inst := n.getOrCreateSMVBAPB1(m.DataSN)
+	// Calculate epoch from DataSN: DataSN = epoch*nodeNum + nodeIndex
+	epoch := m.DataSN / uint64(n.nodeNum)
+	pb1Inst := n.getOrCreateSMVBAPB1(epoch)
 	pb1Inst.HandlePBValMsg(n.privateKey, m)
 }
 
 // handleSMVBAPB1Echo handles SMVBA PB1 ECHO messages
 func (n *Node) handleSMVBAPB1Echo(m *pb.ECHOMsg) {
-	pb1Inst := n.getOrCreateSMVBAPB1(m.DataSN)
+	// Calculate epoch from DataSN: DataSN = epoch*nodeNum + nodeIndex
+	epoch := m.DataSN / uint64(n.nodeNum)
+	pb1Inst := n.getOrCreateSMVBAPB1(epoch)
 	pb1Inst.HandlePBEchoMsg(m)
 }
 
@@ -410,12 +421,19 @@ func (n *Node) handleDoneMsg(m *DONEMsg) {
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
 
 	n.mvbaLock.Lock()
+	// If already decided, ignore further DONE messages
+	if mvbaInst.status == MVBAStatusDecided {
+		n.mvbaLock.Unlock()
+		return
+	}
+
 	mvbaInst.doneReceived[m.Proposer] = true
 	receivedCount := len(mvbaInst.doneReceived)
+	alreadyEnteringVoting := mvbaInst.status >= MVBAStatusPreVote
 	n.mvbaLock.Unlock()
 
-	// When we receive n-f DONE messages, proceed to voting
-	if receivedCount >= n.quorumNum {
+	// When we receive n-f DONE messages, proceed to voting (only once)
+	if receivedCount >= n.quorumNum && !alreadyEnteringVoting {
 		n.logger.Debug("received n-f DONE messages, entering voting phase", "epoch", m.ID)
 		go n.enterVotingPhase(m.ID)
 	}
@@ -707,13 +725,17 @@ func (n *Node) handleHelpMsg(m *HELPMsg) {
 
 // handleSMVBAPB2Val handles SMVBA PB2 VAL messages (placeholder)
 func (n *Node) handleSMVBAPB2Val(m *pb.VALMsg) {
-	pb2Inst := n.getOrCreateSMVBAPB2(m.DataSN)
+	// Calculate epoch from DataSN: DataSN = epoch*nodeNum + nodeIndex
+	epoch := m.DataSN / uint64(n.nodeNum)
+	pb2Inst := n.getOrCreateSMVBAPB2(epoch)
 	pb2Inst.HandlePBValMsg(n.privateKey, m)
 }
 
 // handleSMVBAPB2Echo handles SMVBA PB2 ECHO messages (placeholder)
 func (n *Node) handleSMVBAPB2Echo(m *pb.ECHOMsg) {
-	pb2Inst := n.getOrCreateSMVBAPB2(m.DataSN)
+	// Calculate epoch from DataSN: DataSN = epoch*nodeNum + nodeIndex
+	epoch := m.DataSN / uint64(n.nodeNum)
+	pb2Inst := n.getOrCreateSMVBAPB2(epoch)
 	pb2Inst.HandlePBEchoMsg(m)
 }
 

@@ -144,7 +144,7 @@ func (n *Node) RunLoop() {
 		n.logger.Debug("starting epoch", "epoch", epoch, "node", n.name)
 
 		// Broadcast this node's block
-		go n.broadcastBlock(epoch)
+		go n.broadcastBlock(epoch, n.index)
 
 		// Start listeners for this epoch's PB instance
 		go n.startPBListeners(epoch)

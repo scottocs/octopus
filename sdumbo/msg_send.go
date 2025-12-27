@@ -9,7 +9,7 @@ import (
 )
 
 // broadcastBlock initiates the broadcast phase for an epoch
-func (n *Node) broadcastBlock(epoch uint64) {
+func (n *Node) broadcastBlock(epoch uint64, nodeIndex uint64) {
 	// Create new block
 	block := n.NewBlock(epoch)
 
@@ -20,16 +20,19 @@ func (n *Node) broadcastBlock(epoch uint64) {
 		return
 	}
 
+	// Calculate unique data sequence number for this block
+	dataSN := epoch*uint64(n.nodeNum) + nodeIndex
+
 	// Get or create PB instance for this epoch
 	pbInst := n.getOrCreatePBInstance(epoch)
 
 	// Broadcast using provable broadcast
-	if err := pbInst.BroadcastVALMsg(n.privateKey, epoch, data, nil); err != nil {
+	if err := pbInst.BroadcastVALMsg(n.privateKey, dataSN, data, nil); err != nil {
 		n.logger.Error("failed to broadcast block", "epoch", epoch, "error", err)
 		return
 	}
 
-	n.logger.Debug("broadcast block", "epoch", epoch, "node", n.name)
+	n.logger.Debug("broadcast block", "epoch", epoch, "dataSN", dataSN, "node", n.name)
 }
 
 // broadcastFinalMsg broadcasts a FINAL message to all nodes

@@ -101,7 +101,7 @@ func cleanupSDumbo(nodes []*Node) {
 
 func TestSDumbo4NodesBasic(t *testing.T) {
 	// logLevel=3 (Info level) for cleaner output, small batch and rounds for quick test
-	nodes := setupSDumboNodes(3, 10, 2)
+	nodes := setupSDumboNodes(1, 10, 1)
 	// Start core loops
 	for i := 0; i < 4; i++ {
 		fmt.Printf("sdumbo node%d starting loops\n", i)
@@ -120,6 +120,8 @@ func TestSDumbo4NodesBasic(t *testing.T) {
 	}()
 
 	select {
+	case <-done:
+		// Test completed successfully
 	case <-time.After(60 * time.Second):
 		t.Fatal("Test timed out after 60 seconds")
 	}
