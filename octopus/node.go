@@ -252,7 +252,9 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 
 	lastLog := time.Now()
 	for {
+		n.lock.RLock()
 		committed := uint64(len(n.evaluation))
+		n.lock.RUnlock()
 		if n.haveCommittedAllBlocks(expectedBlocks) {
 			return
 		}

@@ -34,10 +34,13 @@ func (n *Node) HandleMsgLoop() {
 						n.logger.Error("failed to decode block from VALMsg data", "error", err)
 						return false
 					}
+					// Must acquire lock when modifying pendingBlocks to prevent data race
+					n.lock.Lock()
 					if _, ok := n.pendingBlocks[block.BlockHeight_k]; !ok {
 						n.pendingBlocks[block.BlockHeight_k] = make(map[uint64]*Block)
 					}
 					n.pendingBlocks[block.BlockHeight_k][block.BlockHeight_i] = block
+					n.lock.Unlock()
 					return true
 				}
 				// Calculate block height from DataSN
@@ -239,6 +242,11 @@ func (n *Node) onABADecided(decision aba.Decision) {
 		return
 	}
 
+	// Process blocks and collect metrics within the lock
+	var shouldUpdateWindow bool
+	var windowLimit uint64
+	var oldMax uint64
+
 	for idx := blockHeight_i_start; ; idx++ {
 		block, ok := blockMap[idx]
 		if !ok || block == nil {
@@ -268,16 +276,14 @@ func (n *Node) onABADecided(decision aba.Decision) {
 		if idx == uint64(n.nodeNum)-1 {
 			n.ledger.h = blockHeight_k + 1
 			// Sliding window: allow broadcasting up to ledger.h + producerSpace - 1
-			windowLimit := n.ledger.h + n.producerSpace - 1
+			windowLimit = n.ledger.h + n.producerSpace - 1
 			if windowLimit > n.roundNumber {
 				windowLimit = n.roundNumber
 			}
 			if windowLimit > n.producerBroadcastMaxHeight {
-				oldMax := n.producerBroadcastMaxHeight
+				oldMax = n.producerBroadcastMaxHeight
 				n.producerBroadcastMaxHeight = windowLimit
-				if blockHeight_k >= 98 || windowLimit >= 98 {
-					n.logger.Debug("update producerBroadcastMaxHeight", "from", oldMax, "to", windowLimit, "height", blockHeight_k, "ledger.h", n.ledger.h, "node", n.name)
-				}
+				shouldUpdateWindow = true
 			}
 			// Try to notify the old-style RunLoopBlockEveryHeight if it's listening (non-blocking)
 			select {
@@ -298,9 +304,16 @@ func (n *Node) onABADecided(decision aba.Decision) {
 			break
 		}
 	}
-	n.lock.Unlock()
 
+	// Clean up empty map before releasing lock
 	if len(blockMap) == 0 {
 		delete(n.pendingBlocks, blockHeight_k)
+	}
+
+	n.lock.Unlock()
+
+	// Log after releasing the lock to minimize critical section
+	if shouldUpdateWindow && (blockHeight_k >= 98 || windowLimit >= 98) {
+		n.logger.Debug("update producerBroadcastMaxHeight", "from", oldMax, "to", windowLimit, "height", blockHeight_k, "ledger.h", blockHeight_k+1, "node", n.name)
 	}
 }

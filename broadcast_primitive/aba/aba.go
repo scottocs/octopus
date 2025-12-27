@@ -543,13 +543,15 @@ func (a *AsynchronousBinaryAgreement) HandleCOINShare(msg *COINSHAREMsg) {
 	a.coinContainer[id][r].AddSignature(msg.Sender, msg.PartialSig)
 	cont := a.coinContainer[id][r]
 	has := cont.HasQuorum()
+	// Save reference to container while holding lock to prevent race
+	containerRef := a.coinContainer[id][r]
 	a.lock.Unlock()
 
 	if has {
 		// reconstruct intact and derive bit if not already ready
 		instanceID := fmt.Sprintf("%d|%d", id.Start, id.End)
 		coinMsg := utils.ComputeCommonCoinMessage(instanceID, r)
-		intact, err := a.coinContainer[id][r].ReconstructSignatureAndVerify(coinMsg)
+		intact, err := containerRef.ReconstructSignatureAndVerify(coinMsg)
 		if err != nil {
 			// verification failed
 			a.logger.Error("failed to reconstruct/verify common coin signature for ABA instance", fmt.Sprintf("[%d|%d %d]", r, id.Start, id.End), "round", r, "error", err)
