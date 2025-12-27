@@ -59,8 +59,16 @@ type Node struct {
 	commitTime       []int64 // the time that the leader is committed
 	statisticsFinish chan bool
 
-	cbc *cbc.ConsistentBroadcaster
-	aba *aba.AsynchronousBinaryAgreement
+	// CBC instances (one per block height)
+	cbcInstances map[uint64]*cbc.ConsistentBroadcaster
+	cbcLock      sync.RWMutex
+	cbcListeners map[uint64]bool // track if listener is started
+
+	// ABA instances (one per block height)
+	abaInstances map[uint64]*aba.AsynchronousBinaryAgreement
+	abaLock      sync.RWMutex
+	abaListeners map[uint64]bool // track if listener is started
+	abaStarted   map[uint64]bool // track if ABA has been started for this height
 }
 
 func NewNode(conf *config.Config) *Node {
@@ -78,7 +86,7 @@ func NewNode(conf *config.Config) *Node {
 	// FIXME - avoid magic number and make it configurable
 	n.producerSpace = 20
 	n.producerBroadcastCurHeight = 0
-	n.producerBroadcastMaxHeight = 20
+	n.producerBroadcastMaxHeight = 19 // producerSpace - 1
 
 	n.logger = hclog.New(&hclog.LoggerOptions{
 		Name:   "Octopus-" + n.name,
@@ -113,6 +121,12 @@ func NewNode(conf *config.Config) *Node {
 	n.evaluation = make([]int64, 0)
 	n.commitTime = make([]int64, 0)
 	n.statisticsFinish = make(chan bool, 1)
+
+	n.cbcInstances = make(map[uint64]*cbc.ConsistentBroadcaster)
+	n.cbcListeners = make(map[uint64]bool)
+	n.abaInstances = make(map[uint64]*aba.AsynchronousBinaryAgreement)
+	n.abaListeners = make(map[uint64]bool)
+	n.abaStarted = make(map[uint64]bool)
 
 	return &n
 }
@@ -236,9 +250,47 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 
+	lastLog := time.Now()
 	for {
+		committed := uint64(len(n.evaluation))
 		if n.haveCommittedAllBlocks(expectedBlocks) {
 			return
+		}
+		// Log progress every 5 seconds
+		if time.Since(lastLog) > 5*time.Second {
+			n.lock.Lock()
+			// Check which proposer has incomplete blocks
+			proposerBlockCounts := make(map[uint64]int)
+			for i := uint64(0); i < uint64(n.nodeNum); i++ {
+				if h, ok := n.ledger.hList[i]; ok {
+					// Count how many blocks this proposer has committed
+					count := 0
+					for k := uint64(0); k <= n.roundNumber; k++ {
+						if blocks, ok := n.ledger.blocks[k]; ok {
+							if _, ok := blocks[i]; ok {
+								count++
+							}
+						}
+					}
+					proposerBlockCounts[i] = count
+					if count < int(n.roundNumber+1) {
+						n.logger.Info("incomplete proposer blocks",
+							"proposer", i,
+							"lastHeight", h,
+							"count", count,
+							"expected", n.roundNumber+1)
+					}
+				} else {
+					proposerBlockCounts[i] = 0
+				}
+			}
+			n.lock.Unlock()
+			n.logger.Info("waiting for blocks to commit",
+				"committed", committed,
+				"expected", expectedBlocks,
+				"node", n.name,
+				"perProposer", proposerBlockCounts)
+			lastLog = time.Now()
 		}
 		<-ticker.C
 	}
@@ -257,7 +309,15 @@ func (n *Node) FreeSpaceUpToHeight(h uint64) {
 	n.logger.Info(n.name+"update producerBroadcastMaxHeight to", "height", h)
 }
 
-func (n *Node) InitCBC(conf *config.Config) {
+// getOrCreateCBCInstance returns or creates a CBC instance for the given block height
+func (n *Node) getOrCreateCBCInstance(height uint64) *cbc.ConsistentBroadcaster {
+	n.cbcLock.Lock()
+	defer n.cbcLock.Unlock()
+
+	if inst, exists := n.cbcInstances[height]; exists {
+		return inst
+	}
+
 	// Compute f, t parameters
 	nVal := n.nodeNum
 	f := nVal - n.quorumNum
@@ -267,22 +327,40 @@ func (n *Node) InitCBC(conf *config.Config) {
 	local := n.clusterAddr[n.name] + ":" + strconv.Itoa(n.clusterPort[n.name])
 
 	// Create CBC instance
-	n.cbc = cbc.NewCBCer(
+	inst := cbc.NewCBCer(
 		n.name,
-		"CBC-"+n.name,
+		"CBC-"+strconv.FormatUint(height, 10),
 		local,
 		n.clusterAddr,
 		n.clusterPort,
 		n.clusterAddrWithPorts,
 		cbcMsgType,
 		n.trans,
-		f, nVal, t, conf.LogLevel,
+		f, nVal, t, int(n.logger.GetLevel()),
 		n.tsPublicKey,
 		n.tsPrivateKey,
 	)
+
+	n.cbcInstances[height] = inst
+
+	// Start listener for this instance
+	if !n.cbcListeners[height] {
+		n.cbcListeners[height] = true
+		go n.startCBCListener(height, inst)
+	}
+
+	return inst
 }
 
-func (n *Node) InitABA(conf *config.Config) {
+// getOrCreateABAInstance returns or creates an ABA instance for the given block height
+func (n *Node) getOrCreateABAInstance(height uint64) *aba.AsynchronousBinaryAgreement {
+	n.abaLock.Lock()
+	defer n.abaLock.Unlock()
+
+	if inst, exists := n.abaInstances[height]; exists {
+		return inst
+	}
+
 	// Compute f, t parameters
 	nVal := n.nodeNum
 	f := nVal - n.quorumNum
@@ -292,19 +370,29 @@ func (n *Node) InitABA(conf *config.Config) {
 	local := n.clusterAddr[n.name] + ":" + strconv.Itoa(n.clusterPort[n.name])
 
 	// Create ABA instance
-	n.aba = aba.NewABA(
+	inst := aba.NewABA(
 		n.name,
-		"ABA-"+n.name,
+		"ABA-"+strconv.FormatUint(height, 10),
 		local,
 		n.clusterAddr,
 		n.clusterPort,
 		n.trans,
 		abaMsgType,
-		f, nVal, t, conf.LogLevel,
+		f, nVal, t, int(n.logger.GetLevel()),
 		n.privateKey,
 		n.tsPublicKey,
 		n.tsPrivateKey,
 	)
+
+	n.abaInstances[height] = inst
+
+	// Start listener for this instance
+	if !n.abaListeners[height] {
+		n.abaListeners[height] = true
+		go n.startABAListener(height, inst)
+	}
+
+	return inst
 }
 
 func (n *Node) NewBlock(k uint64, i uint64) *Block {

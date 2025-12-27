@@ -84,9 +84,6 @@ func setupOctopusNodes(logLevel int, batchSize int, rounds int) []*Node {
 		if err := nodes[i].StartP2PListen(); err != nil {
 			panic(err)
 		}
-		// Initialize protocol components
-		nodes[i].InitCBC(confs[i])
-		nodes[i].InitABA(confs[i])
 		// Pre-create pendingBlocks sub-maps to avoid nil access in broadcastBlock
 		for k := uint64(1); k <= uint64(rounds); k++ {
 			if nodes[i].pendingBlocks[k] == nil {

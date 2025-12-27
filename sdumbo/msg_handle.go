@@ -12,159 +12,153 @@ import (
 func (n *Node) HandleMsgLoop() {
 	msgCh := n.trans.MsgChan()
 
-	for {
-		select {
-		case msgWithSig, ok := <-msgCh:
-			if !ok {
-				return
-			}
-			if n.isFaulty {
-				continue
-			}
-
-			// Dispatch based on message type
-			var signer string
-			var handle func()
-			var onVerifyFail func()
-
-			switch msgWithSig.RpcType {
-			case PBVALTag:
-				if m, ok := msgWithSig.Msg.(pb.VALMsg); ok {
-					signer = m.Proposer
-					onVerifyFail = func() {
-						n.logger.Error("fail to verify PB VAL signature", "epoch", m.DataSN, "sender", m.Proposer)
-					}
-					handle = func() { go n.handlePBVal(&m) }
-				}
-			case PBECHOTag:
-				if m, ok := msgWithSig.Msg.(pb.ECHOMsg); ok {
-					signer = m.Sender
-					onVerifyFail = func() {
-						n.logger.Error("fail to verify PB ECHO signature", "epoch", m.DataSN, "sender", m.Sender)
-					}
-					handle = func() { go n.handlePBEcho(&m) }
-				}
-			case FINALTAG:
-				if m, ok := msgWithSig.Msg.(FINALMsg); ok {
-					signer = m.Proposer
-					onVerifyFail = func() {
-						n.logger.Error("fail to verify FINAL signature", "epoch", m.ID, "sender", m.Proposer)
-					}
-					handle = func() { go n.handleFinalMsg(&m) }
-				}
-			case SMVBA_PB1_VALTag:
-				if m, ok := msgWithSig.Msg.(pb.VALMsg); ok {
-					signer = m.Proposer
-					onVerifyFail = func() {
-						n.logger.Error("fail to verify SMVBA PB1 VAL signature", "epoch", m.DataSN, "sender", m.Proposer)
-					}
-					handle = func() { go n.handleSMVBAPB1Val(&m) }
-				}
-			case SMVBA_PB1_ECHOTag:
-				if m, ok := msgWithSig.Msg.(pb.ECHOMsg); ok {
-					signer = m.Sender
-					onVerifyFail = func() {
-						n.logger.Error("fail to verify SMVBA PB1 ECHO signature", "epoch", m.DataSN, "sender", m.Sender)
-					}
-					handle = func() { go n.handleSMVBAPB1Echo(&m) }
-				}
-			case SMVBA_PB2_VALTag:
-				if m, ok := msgWithSig.Msg.(pb.VALMsg); ok {
-					signer = m.Proposer
-					onVerifyFail = func() {
-						n.logger.Error("fail to verify SMVBA PB2 VAL signature", "epoch", m.DataSN, "sender", m.Proposer)
-					}
-					handle = func() { go n.handleSMVBAPB2Val(&m) }
-				}
-			case SMVBA_PB2_ECHOTag:
-				if m, ok := msgWithSig.Msg.(pb.ECHOMsg); ok {
-					signer = m.Sender
-					onVerifyFail = func() {
-						n.logger.Error("fail to verify SMVBA PB2 ECHO signature", "epoch", m.DataSN, "sender", m.Sender)
-					}
-					handle = func() { go n.handleSMVBAPB2Echo(&m) }
-				}
-			case SMVBA_FINISHTag:
-				if m, ok := msgWithSig.Msg.(FINISHMsg); ok {
-					signer = m.Proposer
-					onVerifyFail = func() {
-						n.logger.Error("fail to verify FINISH signature", "epoch", m.ID, "sender", m.Proposer)
-					}
-					handle = func() { go n.handleFinishMsg(&m) }
-				}
-			case SMVBA_LE_SHARETag:
-				if m, ok := msgWithSig.Msg.(le.SHAREMsg); ok {
-					signer = m.Sender
-					onVerifyFail = func() {
-						n.logger.Error("fail to verify LE SHARE signature", "lename", m.Lename, "sender", m.Sender)
-					}
-					handle = func() { go n.handleLEShareMsg(&m) }
-				}
-			case SMVBA_DONETag:
-				if m, ok := msgWithSig.Msg.(DONEMsg); ok {
-					signer = m.Proposer
-					onVerifyFail = func() {
-						n.logger.Error("fail to verify DONE signature", "epoch", m.ID, "sender", m.Proposer)
-					}
-					handle = func() { go n.handleDoneMsg(&m) }
-				}
-			case SMVBA_PREVOTETag:
-				if m, ok := msgWithSig.Msg.(PREVOTEMsg); ok {
-					signer = m.Proposer
-					onVerifyFail = func() {
-						n.logger.Error("fail to verify PREVOTE signature", "epoch", m.ID, "sender", m.Proposer)
-					}
-					handle = func() { go n.handlePreVoteMsg(&m) }
-				}
-			case SMVBA_VOTETag:
-				if m, ok := msgWithSig.Msg.(VOTEMsg); ok {
-					signer = m.Proposer
-					onVerifyFail = func() {
-						n.logger.Error("fail to verify VOTE signature", "epoch", m.ID, "sender", m.Proposer)
-					}
-					handle = func() { go n.handleVoteMsg(&m) }
-				}
-			case SMVBA_HALTTag:
-				if m, ok := msgWithSig.Msg.(HALTMsg); ok {
-					signer = m.Proposer
-					onVerifyFail = func() {
-						n.logger.Error("fail to verify HALT signature", "epoch", m.ID, "sender", m.Proposer)
-					}
-					handle = func() { go n.handleHaltMsg(&m) }
-				}
-			case CALLHELPTag:
-				if m, ok := msgWithSig.Msg.(CALLHELPMsg); ok {
-					signer = m.Proposer
-					onVerifyFail = func() {
-						n.logger.Error("fail to verify CALLHELP signature", "epoch", m.ID, "sender", m.Proposer)
-					}
-					handle = func() { go n.handleCallHelpMsg(&m) }
-				}
-			case HELPTag:
-				if m, ok := msgWithSig.Msg.(HELPMsg); ok {
-					signer = m.Proposer
-					onVerifyFail = func() {
-						n.logger.Error("fail to verify HELP signature", "epoch", m.ID, "sender", m.Proposer)
-					}
-					handle = func() { go n.handleHelpMsg(&m) }
-				}
-			}
-
-			if handle == nil {
-				continue
-			}
-
-			// Verify signature
-			if !n.verifySigED25519(signer, msgWithSig.Msg, msgWithSig.Sig) {
-				if onVerifyFail != nil {
-					onVerifyFail()
-				}
-				continue
-			}
-
-			// Execute handler
-			handle()
+	for msgWithSig := range msgCh {
+		if n.isFaulty {
+			continue
 		}
+
+		// Dispatch based on message type
+		var signer string
+		var handle func()
+		var onVerifyFail func()
+
+		switch msgWithSig.RpcType {
+		case PBVALTag:
+			if m, ok := msgWithSig.Msg.(pb.VALMsg); ok {
+				signer = m.Proposer
+				onVerifyFail = func() {
+					n.logger.Error("fail to verify PB VAL signature", "epoch", m.DataSN, "sender", m.Proposer)
+				}
+				handle = func() { go n.handlePBVal(&m) }
+			}
+		case PBECHOTag:
+			if m, ok := msgWithSig.Msg.(pb.ECHOMsg); ok {
+				signer = m.Sender
+				onVerifyFail = func() {
+					n.logger.Error("fail to verify PB ECHO signature", "epoch", m.DataSN, "sender", m.Sender)
+				}
+				handle = func() { go n.handlePBEcho(&m) }
+			}
+		case FINALTAG:
+			if m, ok := msgWithSig.Msg.(FINALMsg); ok {
+				signer = m.Proposer
+				onVerifyFail = func() {
+					n.logger.Error("fail to verify FINAL signature", "epoch", m.ID, "sender", m.Proposer)
+				}
+				handle = func() { go n.handleFinalMsg(&m) }
+			}
+		case SMVBA_PB1_VALTag:
+			if m, ok := msgWithSig.Msg.(pb.VALMsg); ok {
+				signer = m.Proposer
+				onVerifyFail = func() {
+					n.logger.Error("fail to verify SMVBA PB1 VAL signature", "epoch", m.DataSN, "sender", m.Proposer)
+				}
+				handle = func() { go n.handleSMVBAPB1Val(&m) }
+			}
+		case SMVBA_PB1_ECHOTag:
+			if m, ok := msgWithSig.Msg.(pb.ECHOMsg); ok {
+				signer = m.Sender
+				onVerifyFail = func() {
+					n.logger.Error("fail to verify SMVBA PB1 ECHO signature", "epoch", m.DataSN, "sender", m.Sender)
+				}
+				handle = func() { go n.handleSMVBAPB1Echo(&m) }
+			}
+		case SMVBA_PB2_VALTag:
+			if m, ok := msgWithSig.Msg.(pb.VALMsg); ok {
+				signer = m.Proposer
+				onVerifyFail = func() {
+					n.logger.Error("fail to verify SMVBA PB2 VAL signature", "epoch", m.DataSN, "sender", m.Proposer)
+				}
+				handle = func() { go n.handleSMVBAPB2Val(&m) }
+			}
+		case SMVBA_PB2_ECHOTag:
+			if m, ok := msgWithSig.Msg.(pb.ECHOMsg); ok {
+				signer = m.Sender
+				onVerifyFail = func() {
+					n.logger.Error("fail to verify SMVBA PB2 ECHO signature", "epoch", m.DataSN, "sender", m.Sender)
+				}
+				handle = func() { go n.handleSMVBAPB2Echo(&m) }
+			}
+		case SMVBA_FINISHTag:
+			if m, ok := msgWithSig.Msg.(FINISHMsg); ok {
+				signer = m.Proposer
+				onVerifyFail = func() {
+					n.logger.Error("fail to verify FINISH signature", "epoch", m.ID, "sender", m.Proposer)
+				}
+				handle = func() { go n.handleFinishMsg(&m) }
+			}
+		case SMVBA_LE_SHARETag:
+			if m, ok := msgWithSig.Msg.(le.SHAREMsg); ok {
+				signer = m.Sender
+				onVerifyFail = func() {
+					n.logger.Error("fail to verify LE SHARE signature", "lename", m.Lename, "sender", m.Sender)
+				}
+				handle = func() { go n.handleLEShareMsg(&m) }
+			}
+		case SMVBA_DONETag:
+			if m, ok := msgWithSig.Msg.(DONEMsg); ok {
+				signer = m.Proposer
+				onVerifyFail = func() {
+					n.logger.Error("fail to verify DONE signature", "epoch", m.ID, "sender", m.Proposer)
+				}
+				handle = func() { go n.handleDoneMsg(&m) }
+			}
+		case SMVBA_PREVOTETag:
+			if m, ok := msgWithSig.Msg.(PREVOTEMsg); ok {
+				signer = m.Proposer
+				onVerifyFail = func() {
+					n.logger.Error("fail to verify PREVOTE signature", "epoch", m.ID, "sender", m.Proposer)
+				}
+				handle = func() { go n.handlePreVoteMsg(&m) }
+			}
+		case SMVBA_VOTETag:
+			if m, ok := msgWithSig.Msg.(VOTEMsg); ok {
+				signer = m.Proposer
+				onVerifyFail = func() {
+					n.logger.Error("fail to verify VOTE signature", "epoch", m.ID, "sender", m.Proposer)
+				}
+				handle = func() { go n.handleVoteMsg(&m) }
+			}
+		case SMVBA_HALTTag:
+			if m, ok := msgWithSig.Msg.(HALTMsg); ok {
+				signer = m.Proposer
+				onVerifyFail = func() {
+					n.logger.Error("fail to verify HALT signature", "epoch", m.ID, "sender", m.Proposer)
+				}
+				handle = func() { go n.handleHaltMsg(&m) }
+			}
+		case CALLHELPTag:
+			if m, ok := msgWithSig.Msg.(CALLHELPMsg); ok {
+				signer = m.Proposer
+				onVerifyFail = func() {
+					n.logger.Error("fail to verify CALLHELP signature", "epoch", m.ID, "sender", m.Proposer)
+				}
+				handle = func() { go n.handleCallHelpMsg(&m) }
+			}
+		case HELPTag:
+			if m, ok := msgWithSig.Msg.(HELPMsg); ok {
+				signer = m.Proposer
+				onVerifyFail = func() {
+					n.logger.Error("fail to verify HELP signature", "epoch", m.ID, "sender", m.Proposer)
+				}
+				handle = func() { go n.handleHelpMsg(&m) }
+			}
+		}
+
+		if handle == nil {
+			continue
+		}
+
+		// Verify signature
+		if !n.verifySigED25519(signer, msgWithSig.Msg, msgWithSig.Sig) {
+			if onVerifyFail != nil {
+				onVerifyFail()
+			}
+			continue
+		}
+
+		// Execute handler
+		handle()
 	}
 }
 
@@ -262,28 +256,16 @@ func (n *Node) listenSMVBAPB1Outputs(epoch uint64, pb1Inst *pb.ProvableBroadcast
 
 	// Use separate goroutines to read value and lock channels continuously
 	go func() {
-		for {
-			select {
-			case value, ok := <-valueCh:
-				if !ok {
-					return
-				}
-				n.logger.Debug("SMVBA PB1 value received", "epoch", epoch, "proposer", value.Proposer)
-				// PB1 value outputs don't need special handling, just drain the channel
-			}
+		for value := range valueCh {
+			n.logger.Debug("SMVBA PB1 value received", "epoch", epoch, "proposer", value.Proposer)
+			// PB1 value outputs don't need special handling, just drain the channel
 		}
 	}()
 
 	go func() {
-		for {
-			select {
-			case lock, ok := <-lockCh:
-				if !ok {
-					return
-				}
-				n.logger.Debug("SMVBA PB1 lock received", "epoch", epoch, "proposer", lock.Proposer)
-				n.onSMVBAPB1LockReceived(epoch, lock)
-			}
+		for lock := range lockCh {
+			n.logger.Debug("SMVBA PB1 lock received", "epoch", epoch, "proposer", lock.Proposer)
+			n.onSMVBAPB1LockReceived(epoch, lock)
 		}
 	}()
 }

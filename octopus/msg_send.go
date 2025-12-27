@@ -14,15 +14,21 @@ func (n *Node) broadcastBlock(k uint64, i uint64) {
 		n.logger.Error("fail to encode the block", "error", err)
 		return
 	}
-	if err = n.cbc.BroadcastVALMsg(n.privateKey, uint64(n.nodeNum)*k+i, data); err != nil {
+
+	// Get or create CBC instance for this block height (listener auto-started)
+	cbcInst := n.getOrCreateCBCInstance(k)
+
+	if err = cbcInst.BroadcastVALMsg(n.privateKey, uint64(n.nodeNum)*k+i, data); err != nil {
 		n.logger.Error("fail to broadcast VALMsg for block", "k", k, "i", i, "error", err)
 		return
 	}
 
+	n.lock.Lock()
 	if _, ok := n.pendingBlocks[k]; !ok {
 		n.pendingBlocks[k] = make(map[uint64]*Block)
 	}
 	n.pendingBlocks[k][i] = block
+	n.lock.Unlock()
 }
 
 // send message to all nodes

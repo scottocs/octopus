@@ -180,28 +180,68 @@ func (n *Node) RunLoop() {
 	throughput := float64(blockNum*n.batchSize) / pastTime
 	latency := float64(totalTime) / 1e9 / float64(blockNum)
 
-	n.logger.Info("performance metrics", "latency", latency, "throughput", throughput)
-	n.logger.Info("total commit", "blocks", blockNum, "time", pastTime)
+	n.logger.Info("the average", "latency", latency, "throughput", throughput)
+	n.logger.Info("the total commit", "block number", blockNum, "time", pastTime)
 }
 
 func (n *Node) waitUntilAllBlocksCommitted() {
 	if n.nodeNum == 0 {
 		return
 	}
-	expectedBlocks := n.roundNumber + 1
+	expectedBlocks := (n.roundNumber + 1) * uint64(n.nodeNum)
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 
+	lastLog := time.Now()
 	for {
-		n.lock.RLock()
-		committed := n.ledger.h
-		n.lock.RUnlock()
-
-		if committed >= expectedBlocks {
+		committed := uint64(len(n.stats.blockLatencies))
+		if n.haveCommittedAllBlocks(expectedBlocks) {
 			return
+		}
+		// Log progress every 5 seconds
+		if time.Since(lastLog) > 5*time.Second {
+			n.lock.Lock()
+			// Check which proposer has incomplete blocks
+			proposerBlockCounts := make(map[uint64]int)
+			for i := uint64(0); i < uint64(n.nodeNum); i++ {
+				if h, ok := n.ledger.hList[i]; ok {
+					// Count how many blocks this proposer has committed
+					count := 0
+					for epoch := uint64(0); epoch <= n.roundNumber; epoch++ {
+						if blocks, ok := n.ledger.blocks[epoch]; ok {
+							if _, ok := blocks[i]; ok {
+								count++
+							}
+						}
+					}
+					proposerBlockCounts[i] = count
+					if count < int(n.roundNumber+1) {
+						n.logger.Info("incomplete proposer blocks",
+							"proposer", i,
+							"lastEpoch", h,
+							"count", count,
+							"expected", n.roundNumber+1)
+					}
+				} else {
+					proposerBlockCounts[i] = 0
+				}
+			}
+			n.lock.Unlock()
+			n.logger.Info("waiting for blocks to commit",
+				"committed", committed,
+				"expected", expectedBlocks,
+				"node", n.name,
+				"perProposer", proposerBlockCounts)
+			lastLog = time.Now()
 		}
 		<-ticker.C
 	}
+}
+
+func (n *Node) haveCommittedAllBlocks(expectedBlocks uint64) bool {
+	n.lock.RLock()
+	defer n.lock.RUnlock()
+	return uint64(len(n.stats.blockLatencies)) >= expectedBlocks
 }
 
 // getOrCreatePBInstance returns or creates a PB instance for the given epoch
@@ -405,28 +445,16 @@ func (n *Node) startPBListeners(epoch uint64) {
 
 	// Use separate goroutines to read value and lock channels continuously
 	go func() {
-		for {
-			select {
-			case value, ok := <-valueCh:
-				if !ok {
-					return
-				}
-				n.logger.Debug("PB value output", "epoch", epoch, "proposer", value.Proposer)
-				n.onPBValueReceived(epoch, value.Proposer, value.Data)
-			}
+		for value := range valueCh {
+			n.logger.Debug("PB value output", "epoch", epoch, "proposer", value.Proposer)
+			n.onPBValueReceived(epoch, value.Proposer, value.Data)
 		}
 	}()
 
 	go func() {
-		for {
-			select {
-			case lock, ok := <-lockCh:
-				if !ok {
-					return
-				}
-				n.logger.Debug("PB lock output", "epoch", epoch, "proposer", lock.Proposer)
-				n.onPBLockReceived(epoch, lock.Proposer, lock.ValueHash, lock.LockSig)
-			}
+		for lock := range lockCh {
+			n.logger.Debug("PB lock output", "epoch", epoch, "proposer", lock.Proposer)
+			n.onPBLockReceived(epoch, lock.Proposer, lock.ValueHash, lock.LockSig)
 		}
 	}()
 }
