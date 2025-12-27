@@ -194,10 +194,14 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 
 	lastLog := time.Now()
 	for {
-		committed := uint64(len(n.stats.blockLatencies))
 		if n.haveCommittedAllBlocks(expectedBlocks) {
 			return
 		}
+		// Get committed count with lock protection
+		n.lock.RLock()
+		committed := uint64(len(n.stats.blockLatencies))
+		n.lock.RUnlock()
+
 		// Log progress every 5 seconds
 		if time.Since(lastLog) > 5*time.Second {
 			n.lock.Lock()
