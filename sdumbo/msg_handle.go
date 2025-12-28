@@ -188,10 +188,11 @@ func (n *Node) handleFinalMsg(m *FINALMsg) {
 	// Store the complete FINAL message with lock proof
 	mvbaInst.pb1LockReceived[m.Proposer] = m
 	receivedCount := len(mvbaInst.pb1LockReceived)
+	alreadyStarted := mvbaInst.status != MVBAStatusInit
 	n.mvbaLock.Unlock()
 
-	// When we have n-f FINAL messages, start SMVBA
-	if receivedCount >= n.quorumNum {
+	// When we have n-f FINAL messages, start SMVBA (only once)
+	if receivedCount >= n.quorumNum && !alreadyStarted {
 		n.logger.Debug("received n-f FINAL messages, starting SMVBA", "epoch", m.ID)
 		go n.startSMVBA(m.ID)
 	}
@@ -260,45 +261,134 @@ func (n *Node) listenSMVBAPB1Outputs(epoch uint64, pb1Inst *pb.ProvableBroadcast
 	valueCh := pb1Inst.ReturnValueChan()
 	lockCh := pb1Inst.ReturnLockChan()
 
-	// Use separate goroutines to read value and lock channels continuously
-	go func() {
-		for value := range valueCh {
-			_ = value
-			// n.logger.Debug("SMVBA PB1 value received", "epoch", epoch, "proposer", value.Proposer)
-			// PB1 value outputs don't need special handling, just drain the channel
-		}
-	}()
-
+	// Listen for PB1 lock outputs (proposer path: line 5 of Algorithm 2)
 	go func() {
 		for lock := range lockCh {
 			//n.logger.Debug("SMVBA PB1 lock received", "epoch", epoch, "proposer", lock.Proposer)
 			n.onSMVBAPB1LockReceived(epoch, lock)
 		}
 	}()
+
+	// Listen for PB1 value outputs (non-proposer path: line 8 of Algorithm 2)
+	go func() {
+		for value := range valueCh {
+			//n.logger.Debug("SMVBA PB1 value received", "epoch", epoch, "proposer", value.Proposer)
+			n.onSMVBAPB1ValueReceived(epoch, value)
+		}
+	}()
 }
 
-// onSMVBAPB1LockReceived is called when SMVBA PB1 lock is received
+// onSMVBAPB1LockReceived is called when SMVBA PB1 lock is received (Algorithm 2, line 5)
+// This is the proposer path: after PB1 outputs lock, input to PB2
 func (n *Node) onSMVBAPB1LockReceived(epoch uint64, lock pb.LockOutput) {
 	//n.logger.Debug("sDumbo-"+n.name+": SMVBA PB1 lock received", "epoch", epoch, "proposer", lock.Proposer)
 
 	mvbaInst := n.getOrCreateMVBAInstance(epoch)
 
-	// Save the locked value from PB1
+	// Save the locked value from PB1 (h1, σ1)
 	n.mvbaLock.Lock()
 	if len(mvbaInst.lockedValue) == 0 {
 		mvbaInst.lockedValue = lock.ValueHash
 		mvbaInst.lockedSigma1 = lock.LockSig
 		//n.logger.Debug("saved SMVBA PB1 lock", "epoch", epoch, "proposer", lock.Proposer)
 	}
+	alreadyStartedPB2 := mvbaInst.status >= MVBAStatusPB2
 	n.mvbaLock.Unlock()
 
-	// Send FINISH message (which is PB2 VAL)
+	// Start PB2 with (vs, σ1) as input (Algorithm 2, line 6)
+	if !alreadyStartedPB2 {
+		go n.startSMVBAPB2(epoch, lock.Proposer, lock.ValueHash, lock.LockSig)
+	}
+}
+
+// onSMVBAPB1ValueReceived is called when SMVBA PB1 value is received (Algorithm 2, line 8)
+// This is the non-proposer path: when PB1 outputs value, output Lock
+func (n *Node) onSMVBAPB1ValueReceived(epoch uint64, value pb.ValueOutput) {
+	//n.logger.Debug("sDumbo-"+n.name+": SMVBA PB1 value received", "epoch", epoch, "proposer", value.Proposer)
+
+	mvbaInst := n.getOrCreateMVBAInstance(epoch)
+
+	// Compute hash of the value
+	valueHash := hashBytes(value.Data)
+
+	// Save the value from PB1
+	n.mvbaLock.Lock()
+	if len(mvbaInst.lockedValue) == 0 {
+		mvbaInst.lockedValue = valueHash
+		// Note: In the algorithm, line 8-9, we output Lock := (vs, σ1)
+		// But we don't have σ1 from value output, only from lock output
+		// This might need to be handled differently in the actual implementation
+	}
+	n.mvbaLock.Unlock()
+
+	// According to Algorithm 2 line 9, output Lock := (vs, σ1)
+	// In this implementation, we implicitly have the lock since PB2 will provide it
+}
+
+// startSMVBAPB2 starts the second phase of SPB (Algorithm 2, line 6)
+func (n *Node) startSMVBAPB2(epoch uint64, proposer string, valueHash []byte, sigma1 []byte) {
+	mvbaInst := n.getOrCreateMVBAInstance(epoch)
+
+	n.mvbaLock.Lock()
+	if mvbaInst.status >= MVBAStatusPB2 {
+		n.mvbaLock.Unlock()
+		return
+	}
+	mvbaInst.status = MVBAStatusPB2
+	n.mvbaLock.Unlock()
+
+	pb2Inst := n.getOrCreateSMVBAPB2(epoch)
+
+	// Start listener for PB2 outputs (before broadcasting)
+	go n.listenSMVBAPB2Outputs(epoch, pb2Inst, proposer)
+
+	// Input (vs, σ1) to PB2 (Algorithm 2, line 6)
+	// We use sigma1 as auxiliary data for validation
+	dataSN := epoch*uint64(n.nodeNum) + n.index
+
+	if err := pb2Inst.BroadcastVALMsg(n.privateKey, dataSN, valueHash, sigma1); err != nil {
+		n.logger.Error("failed to broadcast in SMVBA PB2", "epoch", epoch, "error", err)
+		return
+	}
+
+	n.logger.Debug("started SMVBA PB2", "epoch", epoch, "proposer", proposer, "dataSN", dataSN)
+}
+
+// listenSMVBAPB2Outputs listens for SMVBA PB2 outputs
+func (n *Node) listenSMVBAPB2Outputs(epoch uint64, pb2Inst *pb.ProvableBroadcaster, proposer string) {
+	valueCh := pb2Inst.ReturnValueChan()
+	lockCh := pb2Inst.ReturnLockChan()
+
+	// Listen for PB2 lock outputs (Algorithm 2, line 6-7: output Finish)
+	go func() {
+		for lock := range lockCh {
+			//n.logger.Debug("SMVBA PB2 lock received", "epoch", epoch, "proposer", lock.Proposer)
+			n.onSMVBAPB2LockReceived(epoch, lock)
+		}
+	}()
+
+	// Listen for PB2 value outputs
+	go func() {
+		for value := range valueCh {
+			//n.logger.Debug("SMVBA PB2 value received", "epoch", epoch, "proposer", value.Proposer)
+			// PB2 value outputs - just track for completeness
+			_ = value
+		}
+	}()
+}
+
+// onSMVBAPB2LockReceived is called when SMVBA PB2 lock is received (Algorithm 2, line 7)
+// Output Finish := (vs, σ2)
+func (n *Node) onSMVBAPB2LockReceived(epoch uint64, lock pb.LockOutput) {
+	//n.logger.Debug("sDumbo-"+n.name+": SMVBA PB2 lock received", "epoch", epoch, "proposer", lock.Proposer)
+
+	// Send FINISH message with σ2 from PB2 (Algorithm 2, line 7)
 	finishMsg := FINISHMsg{
 		Proposer: lock.Proposer,
 		ID:       epoch,
 		View:     0,
 		V:        lock.ValueHash,
-		Sigma:    lock.LockSig,
+		Sigma:    lock.LockSig, // This is σ2 from PB2
 	}
 
 	if err := n.broadcastFinishMsg(&finishMsg); err != nil {
@@ -318,10 +408,11 @@ func (n *Node) handleFinishMsg(m *FINISHMsg) {
 	}
 	mvbaInst.pb2ValueReceived[m.Proposer] = true
 	receivedCount := len(mvbaInst.pb2ValueReceived)
+	alreadyStartedLE := mvbaInst.status == MVBAStatusDone || mvbaInst.leaderDecided
 	n.mvbaLock.Unlock()
 
-	// When we receive n-f FINISH messages, start leader election
-	if receivedCount >= n.quorumNum {
+	// When we receive n-f FINISH messages, start leader election (only once)
+	if receivedCount >= n.quorumNum && !alreadyStartedLE {
 		n.logger.Debug("received n-f FINISH messages, starting leader election", "epoch", m.ID)
 		go n.startLeaderElection(m.ID)
 	}
@@ -611,14 +702,15 @@ func (n *Node) handlePreVoteMsg(m *PREVOTEMsg) {
 	yesCount := mvbaInst.prevoteYesCount
 	noCount := mvbaInst.prevoteNoCount
 	threshold := n.quorumNum
+	alreadyVoted := mvbaInst.status >= MVBAStatusVote
 	n.mvbaLock.Unlock()
 
-	// If we have 2f+1 PreVote-Yes, send Vote-Yes
-	if yesCount >= threshold {
+	// If we have 2f+1 PreVote-Yes, send Vote-Yes (only once)
+	if yesCount >= threshold && !alreadyVoted {
 		n.logger.Debug("received 2f+1 PreVote-Yes, sending Vote-Yes", "epoch", m.ID)
 		go n.sendVoteYes(m.ID, m.Leader, m.V, m.Sigma)
-	} else if noCount >= threshold {
-		// If we have 2f+1 PreVote-No, send Vote-No
+	} else if noCount >= threshold && !alreadyVoted {
+		// If we have 2f+1 PreVote-No, send Vote-No (only once)
 		n.logger.Debug("received 2f+1 PreVote-No, sending Vote-No", "epoch", m.ID)
 		go n.sendVoteNo(m.ID, m.Leader, m.NoShare)
 	}
@@ -653,14 +745,15 @@ func (n *Node) handleVoteMsg(m *VOTEMsg) {
 	yesCount := mvbaInst.voteYesCount
 	noCount := mvbaInst.voteNoCount
 	threshold := n.quorumNum
+	alreadyHalted := mvbaInst.status >= MVBAStatusHalt
 	n.mvbaLock.Unlock()
 
-	// If we have 2f+1 Vote-Yes, aggregate sigma2 and send HALT
-	if yesCount >= threshold {
+	// If we have 2f+1 Vote-Yes, aggregate sigma2 and send HALT (only once)
+	if yesCount >= threshold && !alreadyHalted {
 		n.logger.Debug("received 2f+1 Vote-Yes, sending HALT", "epoch", m.ID)
 		go n.sendHalt(m.ID, m.Leader, m.V, m.Sigma1)
-	} else if noCount >= threshold {
-		// If we have 2f+1 Vote-No, move to next view
+	} else if noCount >= threshold && !alreadyHalted {
+		// If we have 2f+1 Vote-No, move to next view (only once)
 		n.logger.Debug("received 2f+1 Vote-No, view change needed", "epoch", m.ID)
 		// In simplified version, we just commit a fallback block
 		go n.enterVotingPhase(m.ID)
