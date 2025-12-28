@@ -365,27 +365,27 @@ func (n *Node) listenLeaderDecision(epoch uint64, leInst *le.LeaderElection) {
 
 // handleLEShareMsg handles incoming LE SHARE messages
 func (n *Node) handleLEShareMsg(m *le.SHAREMsg) {
-	// Parse epoch from the LE instance name "{nodeName}-smvba-le-{epoch}"
-	// Extract the epoch by finding the last "-" and parsing the number after it
+	// Parse epoch from the LE instance name "sDumbo-r{epoch}-smvba-le-{nodeName}"
+	// Extract the epoch by finding "sDumbo-r" prefix and parsing the number after it
 	lename := m.Lename
 
-	// Find the suffix pattern "-smvba-le-" and extract epoch after it
-	const suffix = "-smvba-le-"
-	idx := len(lename) - len(suffix)
-	for idx >= 0 {
-		if lename[idx:idx+len(suffix)] == suffix {
+	// Find the prefix pattern "sDumbo-r" and extract epoch after it
+	const prefix = "sDumbo-r"
+	idx := 0
+	for idx <= len(lename)-len(prefix) {
+		if lename[idx:idx+len(prefix)] == prefix {
 			break
 		}
-		idx--
+		idx++
 	}
 
-	if idx < 0 {
+	if idx > len(lename)-len(prefix) {
 		n.logger.Error("failed to parse epoch from LE name: invalid format", "lename", lename)
 		return
 	}
 
 	var epoch uint64
-	if _, err := fmt.Sscanf(lename[idx+len(suffix):], "%d", &epoch); err != nil {
+	if _, err := fmt.Sscanf(lename[idx+len(prefix):], "%d", &epoch); err != nil {
 		n.logger.Error("failed to parse epoch from LE name", "lename", lename, "error", err)
 		return
 	}
