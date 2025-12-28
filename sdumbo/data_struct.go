@@ -41,7 +41,7 @@ type MVBAInstance struct {
 	pb1LockReceived  map[string]*FINALMsg // Store FINAL messages with lock proofs
 
 	// PB2 state (after FINISH)
-	pb2ValueReceived map[string]bool
+	pb2ValueReceived map[string]*FINISHMsg // Store FINISH messages with full information
 	pb2LockReceived  map[string]bool
 
 	// Leader election

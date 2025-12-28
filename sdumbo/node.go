@@ -28,6 +28,7 @@ type Node struct {
 
 	index                uint64            // node index
 	clusterIndex         map[string]uint64 // map from name to node index
+	clusterName          map[uint64]string // map from index to node name
 	clusterAddr          map[string]string // map from name to address
 	clusterPort          map[string]int    // map from name to p2pPort
 	clusterAddrWithPorts map[string]uint8  // map from addr:port to index
@@ -91,11 +92,15 @@ func NewNode(conf *config.Config) *Node {
 	})
 
 	newClusterIndex := make(map[string]uint64)
+	newClusterName := make(map[uint64]string)
 	for k, v := range conf.ClusterIndex {
-		newClusterIndex[k] = uint64(v)
+		idx := uint64(v)
+		newClusterIndex[k] = idx
+		newClusterName[idx] = k
 	}
 	n.index = newClusterIndex[n.name]
 	n.clusterIndex = newClusterIndex
+	n.clusterName = newClusterName
 	n.clusterAddr = conf.ClusterAddr
 	n.clusterPort = conf.ClusterPort
 	n.clusterAddrWithPorts = conf.ClusterAddrWithPorts
@@ -297,7 +302,7 @@ func (n *Node) getOrCreateMVBAInstance(epoch uint64) *MVBAInstance {
 		status:           MVBAStatusInit,
 		pb1ValueReceived: make(map[string]bool),
 		pb1LockReceived:  make(map[string]*FINALMsg),
-		pb2ValueReceived: make(map[string]bool),
+		pb2ValueReceived: make(map[string]*FINISHMsg), // Store complete FINISH messages
 		pb2LockReceived:  make(map[string]bool),
 		doneReceived:     make(map[string]bool),
 		prevoteReceived:  make(map[string]*PREVOTEMsg),

@@ -412,7 +412,8 @@ func (n *Node) handleFinishMsg(m *FINISHMsg) {
 	if mvbaInst.status == MVBAStatusPB1 {
 		mvbaInst.status = MVBAStatusFinish
 	}
-	mvbaInst.pb2ValueReceived[m.Proposer] = true
+	// Store the complete FINISH message
+	mvbaInst.pb2ValueReceived[m.Proposer] = m
 	receivedCount := len(mvbaInst.pb2ValueReceived)
 	alreadyStartedLE := mvbaInst.status == MVBAStatusDone || mvbaInst.leaderDecided
 	n.mvbaLock.Unlock()
@@ -562,6 +563,61 @@ func (n *Node) enterVotingPhase(epoch uint64) {
 	}
 	mvbaInst.status = MVBAStatusPreVote
 	leader := mvbaInst.electedLeader
+
+	// Short-cut mechanism (Algorithm line 10-11): Check if we received a valid Finish from leader ℓ
+	// If yes, immediately multicast Halt and exit the protocol
+	leaderName := n.clusterName[leader]
+	finishMsg, hasFinishFromLeader := mvbaInst.pb2ValueReceived[leaderName]
+
+	if hasFinishFromLeader {
+		// Short-cut: We already have Finish from the elected leader
+		// Immediately send HALT and decide
+		n.logger.Debug("short-cut: received Finish, sending HALT immediately",
+			"epoch", epoch, "leaderName", leaderName)
+
+		// Use the value and sigma2 from the leader's FINISH message
+		decidedValue := finishMsg.V
+		decidedSigma2 := finishMsg.Sigma
+
+		mvbaInst.status = MVBAStatusHalt
+		mvbaInst.halted = true
+		mvbaInst.status = MVBAStatusDecided
+		mvbaInst.decidedValue = decidedValue
+		mvbaInst.decidedSigma2 = decidedSigma2
+		n.mvbaLock.Unlock()
+
+		// Send HALT message with the Finish proof
+		haltMsg := HALTMsg{
+			Proposer: n.name,
+			ID:       epoch,
+			View:     0,
+			Leader:   leader,
+			V:        decidedValue,
+			Sigma2:   decidedSigma2, // sigma2 from Finish
+		}
+
+		if err := n.broadcastHaltMsg(&haltMsg); err != nil {
+			n.logger.Error("failed to broadcast HALT in short-cut", "epoch", epoch, "error", err)
+		}
+
+		// Commit all received blocks
+		n.lock.RLock()
+		blocks := make([]*Block, 0)
+		if epochBlocks, exists := n.ledger.blocks[epoch]; exists {
+			for _, block := range epochBlocks {
+				blocks = append(blocks, block)
+			}
+		}
+		n.lock.RUnlock()
+
+		for _, block := range blocks {
+			n.commitBlock(epoch, block)
+		}
+
+		return
+	}
+
+	// No short-cut: Enter normal PreVote phase (Algorithm line 12-16)
 	hasLock := len(mvbaInst.lockedValue) > 0
 	lockedValue := mvbaInst.lockedValue
 	lockedSigma := mvbaInst.lockedSigma1
@@ -569,7 +625,7 @@ func (n *Node) enterVotingPhase(epoch uint64) {
 
 	// Send PreVote message
 	if hasLock {
-		// If we have a lock, vote Yes
+		// If SPB[(id, R, ℓ)] already returns Lock, vote Yes
 		n.logger.Debug("sending PreVote-Yes with lock", "epoch", epoch, "leader", leader)
 		prevoteMsg := PREVOTEMsg{
 			Proposer: n.name,
