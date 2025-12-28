@@ -185,17 +185,26 @@ func (n *Node) handleFinalMsg(m *FINALMsg) {
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
 
 	n.mvbaLock.Lock()
+	// Check if already started to avoid duplicate processing
+	if mvbaInst.status != MVBAStatusInit {
+		n.mvbaLock.Unlock()
+		return
+	}
+
 	// Store the complete FINAL message with lock proof
 	mvbaInst.pb1LockReceived[m.Proposer] = m
 	receivedCount := len(mvbaInst.pb1LockReceived)
-	alreadyStarted := mvbaInst.status != MVBAStatusInit
-	n.mvbaLock.Unlock()
 
 	// When we have n-f FINAL messages, start SMVBA (only once)
-	if receivedCount >= n.quorumNum && !alreadyStarted {
+	if receivedCount >= n.quorumNum {
+		// Mark status as PB1 immediately to prevent duplicate starts
+		mvbaInst.status = MVBAStatusPB1
 		n.logger.Debug("received n-f FINAL messages, starting SMVBA", "epoch", m.ID)
+		n.mvbaLock.Unlock()
 		go n.startSMVBA(m.ID)
+		return
 	}
+	n.mvbaLock.Unlock()
 }
 
 // startSMVBA initiates the SMVBA protocol for an epoch
@@ -203,11 +212,12 @@ func (n *Node) startSMVBA(epoch uint64) {
 	mvbaInst := n.getOrCreateMVBAInstance(epoch)
 
 	n.mvbaLock.Lock()
-	if mvbaInst.status != MVBAStatusInit {
+	// Status should already be PB1 if set by handleFinalMsg
+	// If not PB1, another goroutine got here first, so return
+	if mvbaInst.status != MVBAStatusPB1 {
 		n.mvbaLock.Unlock()
 		return
 	}
-	mvbaInst.status = MVBAStatusPB1
 
 	// Collect n-f locks from FINAL messages to build Wi
 	lockVector := make([]*FINALMsg, 0, len(mvbaInst.pb1LockReceived))
@@ -412,20 +422,29 @@ func (n *Node) handleFinishMsg(m *FINISHMsg) {
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
 
 	n.mvbaLock.Lock()
+	// Check if already started LE to avoid duplicate processing
+	if mvbaInst.status == MVBAStatusDone || mvbaInst.leaderDecided {
+		n.mvbaLock.Unlock()
+		return
+	}
+
 	if mvbaInst.status == MVBAStatusPB1 {
 		mvbaInst.status = MVBAStatusFinish
 	}
 	// Store the complete FINISH message
 	mvbaInst.pb2ValueReceived[m.Proposer] = m
 	receivedCount := len(mvbaInst.pb2ValueReceived)
-	alreadyStartedLE := mvbaInst.status == MVBAStatusDone || mvbaInst.leaderDecided
-	n.mvbaLock.Unlock()
 
 	// When we receive n-f FINISH messages, start leader election (only once)
-	if receivedCount >= n.quorumNum && !alreadyStartedLE {
+	if receivedCount >= n.quorumNum {
+		// Mark status as Done immediately to prevent duplicate starts
+		mvbaInst.status = MVBAStatusDone
 		n.logger.Debug("received n-f FINISH messages, starting leader election", "epoch", m.ID)
+		n.mvbaLock.Unlock()
 		go n.startLeaderElection(m.ID)
+		return
 	}
+	n.mvbaLock.Unlock()
 }
 
 // startLeaderElection starts the leader election for SMVBA
@@ -433,11 +452,12 @@ func (n *Node) startLeaderElection(epoch uint64) {
 	mvbaInst := n.getOrCreateMVBAInstance(epoch)
 
 	n.mvbaLock.Lock()
-	if mvbaInst.status == MVBAStatusDone || mvbaInst.leaderDecided {
+	// Status should already be Done if set by handleFinishMsg or handleDoneMsg
+	// If not Done or already decided, return
+	if mvbaInst.status != MVBAStatusDone || mvbaInst.leaderDecided {
 		n.mvbaLock.Unlock()
 		return
 	}
-	mvbaInst.status = MVBAStatusDone
 	n.mvbaLock.Unlock()
 
 	leInst := n.getOrCreateSMVBALE(epoch)
@@ -534,25 +554,27 @@ func (n *Node) handleDoneMsg(m *DONEMsg) {
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
 
 	n.mvbaLock.Lock()
-	// If already decided, ignore further DONE messages
-	if mvbaInst.status == MVBAStatusDecided {
+	// If already decided or election started, ignore further DONE messages
+	if mvbaInst.status >= MVBAStatusDone {
 		n.mvbaLock.Unlock()
 		return
 	}
 
 	mvbaInst.doneReceived[m.Proposer] = true
 	receivedCount := len(mvbaInst.doneReceived)
-	// Check if we already started election
-	alreadyStartedElection := mvbaInst.status >= MVBAStatusDone
-	n.mvbaLock.Unlock()
 
 	// When we receive f+1 DONE messages, start Election if not started yet (Algorithm line 5-9)
 	// "all other honest nodes will also invoke the Election protocol once receiving f+1 Done"
 	f := n.nodeNum - n.quorumNum
-	if receivedCount >= f+1 && !alreadyStartedElection {
+	if receivedCount >= f+1 {
+		// Mark status as Done immediately to prevent duplicate starts
+		mvbaInst.status = MVBAStatusDone
 		n.logger.Debug("received f+1 DONE messages, starting leader election", "epoch", m.ID, "received", receivedCount, "f", f)
+		n.mvbaLock.Unlock()
 		go n.startLeaderElection(m.ID)
+		return
 	}
+	n.mvbaLock.Unlock()
 }
 
 // enterVotingPhase enters the voting phase of SMVBA
