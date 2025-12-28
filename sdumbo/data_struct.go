@@ -60,10 +60,12 @@ type MVBAInstance struct {
 	voteReceived map[string]*VOTEMsg
 	voteYesCount int
 	voteNoCount  int
+	stage2Shares map[string][]byte // Store Stage2Share from Vote-Yes messages for aggregating σ_2
 
 	// Halt state
 	haltReceived map[string]*HALTMsg
 	halted       bool
+	haltSent     bool // Track if we already sent HALT to avoid duplication
 }
 
 // MVBAStatus indicates the current stage of an SMVBA instance

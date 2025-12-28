@@ -307,6 +307,7 @@ func (n *Node) getOrCreateMVBAInstance(epoch uint64) *MVBAInstance {
 		doneReceived:     make(map[string]bool),
 		prevoteReceived:  make(map[string]*PREVOTEMsg),
 		voteReceived:     make(map[string]*VOTEMsg),
+		stage2Shares:     make(map[string][]byte), // Store Stage2Share for aggregating σ_2
 		haltReceived:     make(map[string]*HALTMsg),
 	}
 

@@ -573,7 +573,7 @@ func (n *Node) enterVotingPhase(epoch uint64) {
 		// Short-cut: We already have Finish from the elected leader
 		// Immediately send HALT and decide
 		n.logger.Debug("short-cut: received Finish, sending HALT immediately",
-			"epoch", epoch, "leaderName", leaderName)
+			"epoch", epoch, "leader", leaderName)
 
 		// Use the value and sigma2 from the leader's FINISH message
 		decidedValue := finishMsg.V
@@ -802,12 +802,14 @@ func (n *Node) handleVoteMsg(m *VOTEMsg) {
 	mvbaInst.voteReceived[m.Proposer] = m
 	if m.Yes {
 		mvbaInst.voteYesCount++
-		// Save sigma2 shares for aggregation
+		// Store Stage2Share for aggregating σ_2
 		if len(m.Stage2Share) > 0 {
-			// Store for aggregating sigma2
-			if len(m.V) > 0 && len(mvbaInst.decidedValue) == 0 {
-				mvbaInst.decidedValue = m.V
-			}
+			mvbaInst.stage2Shares[m.Proposer] = m.Stage2Share
+		}
+		// Save the value from Vote-Yes
+		if len(m.V) > 0 && len(mvbaInst.decidedValue) == 0 {
+			mvbaInst.decidedValue = m.V
+			mvbaInst.decidedSigma2 = m.Sigma1 // This is actually σ_1 from PreVote, save for reference
 		}
 	} else {
 		mvbaInst.voteNoCount++
@@ -817,21 +819,32 @@ func (n *Node) handleVoteMsg(m *VOTEMsg) {
 	noCount := mvbaInst.voteNoCount
 	threshold := n.quorumNum
 	alreadyHalted := mvbaInst.status >= MVBAStatusHalt
+	
+	// Collect stage2 shares and value for aggregation
+	var stage2ShareList [][]byte
+	var decidedValue []byte
+	if yesCount >= threshold {
+		for _, share := range mvbaInst.stage2Shares {
+			stage2ShareList = append(stage2ShareList, share)
+		}
+		decidedValue = mvbaInst.decidedValue
+	}
 	n.mvbaLock.Unlock()
 
-	// If we have 2f+1 Vote-Yes, aggregate sigma2 and send HALT (only once)
+	// If we have 2f+1 Vote-Yes, aggregate σ_2 from Stage2Shares and send HALT (only once)
 	if yesCount >= threshold && !alreadyHalted {
-		n.logger.Debug("received 2f+1 Vote-Yes", "epoch", m.ID)
-		go n.sendHalt(m.ID, m.Leader, m.V, m.Sigma1)
+		n.logger.Debug("received 2f+1 Vote-Yes, aggregating σ_2", "epoch", m.ID, "shareCount", len(stage2ShareList))
+		go n.sendHaltWithAggregation(m.ID, m.Leader, decidedValue, stage2ShareList)
 	} else if noCount >= threshold && !alreadyHalted {
-		// If we have 2f+1 Vote-No, move to next view (only once)
-		n.logger.Debug("received 2f+1 Vote-No", "epoch", m.ID)
-		// In simplified version, we just commit a fallback block
-		go n.enterVotingPhase(m.ID)
+		// If we have 2f+1 Vote-No, move to next view (Algorithm line 38-41)
+		n.logger.Debug("received 2f+1 Vote-No, should move to next view", "epoch", m.ID)
+		// TODO: Implement view change with σ_VN and unlocked value
+		// For now, log warning that view change is not implemented
+		n.logger.Warn("view change not implemented, protocol may stall", "epoch", m.ID)
 	}
 }
 
-// handleHaltMsg handles HALT messages
+// handleHaltMsg handles HALT messages (Algorithm 5, line 18-22)
 func (n *Node) handleHaltMsg(m *HALTMsg) {
 	//n.logger.Debug("received HALT", "epoch", m.ID, "proposer", m.Proposer, "leader", m.Leader)
 
@@ -848,12 +861,50 @@ func (n *Node) handleHaltMsg(m *HALTMsg) {
 		return
 	}
 
+	// Verify: k = Election[(id, R)] (Algorithm line 20)
+	// If leader election completed, check if HALT is for the elected leader
+	if mvbaInst.leaderDecided && m.Leader != mvbaInst.electedLeader {
+		n.logger.Warn("received HALT for wrong leader", "epoch", m.ID, "haltLeader", m.Leader, "electedLeader", mvbaInst.electedLeader)
+		n.mvbaLock.Unlock()
+		return
+	}
+
+	// TODO: Verify threshold signature σ_2 (Algorithm line 21)
+	// VerifyThld_{(2f+1)}((⟨(id, R, k), 2⟩, H(v_k)), σ_2) = 1
+	// For now, skip signature verification
+
 	mvbaInst.haltReceived[m.Proposer] = m
 	haltCount := len(mvbaInst.haltReceived)
-	threshold := n.quorumNum
+	threshold := 1 // Algorithm line 18: upon receiving just one HALT, verify and amplify
+	haltSent := mvbaInst.haltSent
 
-	// If we receive 2f+1 HALT messages with valid sigma2, decide
-	if haltCount >= threshold {
+	// Amplify speeding (Algorithm line 22): multicast (Halt, id, R, Finish)
+	// Upon receiving one valid HALT, also broadcast it to ensure liveness
+	if haltCount >= threshold && !haltSent {
+		mvbaInst.haltSent = true
+		n.mvbaLock.Unlock()
+
+		n.logger.Debug("amplifying HALT message for liveness", "epoch", m.ID, "leader", m.Leader)
+
+		// Rebroadcast the HALT message (amplification)
+		amplifyMsg := HALTMsg{
+			Proposer: n.name,
+			ID:       m.ID,
+			View:     m.View,
+			Leader:   m.Leader,
+			V:        m.V,
+			Sigma2:   m.Sigma2,
+		}
+		if err := n.broadcastHaltMsg(&amplifyMsg); err != nil {
+			n.logger.Error("failed to amplify HALT", "epoch", m.ID, "error", err)
+		}
+
+		// After amplifying, proceed to decide
+		n.mvbaLock.Lock()
+	}
+
+	// Decision: wait for 2f+1 HALT messages before committing
+	if haltCount >= n.quorumNum && !mvbaInst.halted {
 		mvbaInst.halted = true
 		mvbaInst.status = MVBAStatusDecided
 		mvbaInst.decidedValue = m.V
@@ -973,8 +1024,8 @@ func (n *Node) sendVoteNo(epoch uint64, leader uint64, noShare []byte) {
 	}
 }
 
-// sendHalt sends a HALT message with the decided value
-func (n *Node) sendHalt(epoch uint64, leader uint64, v []byte, sigma1 []byte) {
+// sendHaltWithAggregation sends a HALT message after aggregating σ_2 from Stage2Shares
+func (n *Node) sendHaltWithAggregation(epoch uint64, leader uint64, v []byte, stage2Shares [][]byte) {
 	mvbaInst := n.getOrCreateMVBAInstance(epoch)
 
 	n.mvbaLock.Lock()
@@ -983,19 +1034,34 @@ func (n *Node) sendHalt(epoch uint64, leader uint64, v []byte, sigma1 []byte) {
 		return
 	}
 	mvbaInst.status = MVBAStatusHalt
+	mvbaInst.haltSent = true
 	n.mvbaLock.Unlock()
 
-	n.logger.Debug("sending HALT", "epoch", epoch, "leader", leader)
+	n.logger.Debug("aggregating σ_2 and sending HALT", "epoch", epoch, "leader", leader, "shareCount", len(stage2Shares))
 
-	// In full implementation, sigma2 should be aggregated from Stage2Share
-	// For now, we use sigma1 as a placeholder
+	// Aggregate σ_2 from 2f+1 Stage2Shares
+	// TODO: Implement proper threshold signature aggregation
+	// For now, use a placeholder
+	var sigma2 []byte
+	if len(stage2Shares) > 0 {
+		// Simplified: concatenate shares as placeholder
+		// In real implementation, should use threshold signature recovery
+		sigma2 = []byte("aggregated-sigma2")
+		for _, share := range stage2Shares {
+			sigma2 = append(sigma2, share...)
+		}
+	} else {
+		n.logger.Error("no Stage2Shares to aggregate", "epoch", epoch)
+		return
+	}
+
 	haltMsg := HALTMsg{
 		Proposer: n.name,
 		ID:       epoch,
 		View:     0,
 		Leader:   leader,
 		V:        v,
-		Sigma2:   sigma1, // Simplified: should be aggregated sigma2
+		Sigma2:   sigma2, // Aggregated σ_2 from 2f+1 Vote-Yes Stage2Shares
 	}
 
 	if err := n.broadcastHaltMsg(&haltMsg); err != nil {
