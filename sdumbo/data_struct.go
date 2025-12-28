@@ -39,6 +39,7 @@ type MVBAInstance struct {
 	// PB1 state
 	pb1ValueReceived map[string]bool
 	pb1LockReceived  map[string]*FINALMsg // Store FINAL messages with lock proofs
+	pb1Values        map[string][]byte    // Store Wi data from PB1 value outputs
 
 	// PB2 state (after FINISH)
 	pb2ValueReceived map[string]*FINISHMsg // Store FINISH messages with full information

@@ -193,15 +193,30 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 	if n.nodeNum == 0 {
 		return
 	}
-	expectedBlocks := (n.roundNumber + 1) * uint64(n.nodeNum)
+	// Note: We no longer wait for all blocks since only leader's Wi blocks are committed
+	// Wait for all epochs to decide instead
+	expectedEpochs := n.roundNumber + 1
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 
 	lastLog := time.Now()
 	for {
-		if n.haveCommittedAllBlocks(expectedBlocks) {
+		// Check if all epochs have been decided
+		n.mvbaLock.RLock()
+		decidedCount := uint64(0)
+		for epoch := uint64(0); epoch < expectedEpochs; epoch++ {
+			if mvba, exists := n.mvbaInstances[epoch]; exists {
+				if mvba.status == MVBAStatusDecided {
+					decidedCount++
+				}
+			}
+		}
+		n.mvbaLock.RUnlock()
+
+		if decidedCount >= expectedEpochs {
 			return
 		}
+
 		// Get committed count with lock protection
 		n.lock.RLock()
 		committed := uint64(len(n.stats.blockLatencies))
@@ -236,9 +251,10 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 				}
 			}
 			n.lock.Unlock()
-			n.logger.Info("waiting for blocks to commit",
+			n.logger.Info("waiting for epochs to decide",
+				"decidedEpochs", decidedCount,
+				"expectedEpochs", expectedEpochs,
 				"committed", committed,
-				"expected", expectedBlocks,
 				"node", n.name,
 				"perProposer", proposerBlockCounts)
 			lastLog = time.Now()
@@ -302,6 +318,7 @@ func (n *Node) getOrCreateMVBAInstance(epoch uint64) *MVBAInstance {
 		status:           MVBAStatusInit,
 		pb1ValueReceived: make(map[string]bool),
 		pb1LockReceived:  make(map[string]*FINALMsg),
+		pb1Values:        make(map[string][]byte),
 		pb2ValueReceived: make(map[string]*FINISHMsg), // Store complete FINISH messages
 		pb2LockReceived:  make(map[string]bool),
 		doneReceived:     make(map[string]bool),

@@ -319,6 +319,9 @@ func (n *Node) onSMVBAPB1ValueReceived(epoch uint64, value pb.ValueOutput) {
 
 	// Save the value from PB1
 	n.mvbaLock.Lock()
+	// Save the Wi data (value.Data contains the encoded lock vector)
+	mvbaInst.pb1Values[value.Proposer] = value.Data
+
 	if len(mvbaInst.lockedValue) == 0 {
 		mvbaInst.lockedValue = valueHash
 		// Note: In the algorithm, line 8-9, we output Lock := (vs, σ1)
@@ -547,7 +550,7 @@ func (n *Node) handleDoneMsg(m *DONEMsg) {
 	// "all other honest nodes will also invoke the Election protocol once receiving f+1 Done"
 	f := n.nodeNum - n.quorumNum
 	if receivedCount >= f+1 && !alreadyStartedElection {
-		n.logger.Debug("received f+1 DONE messages, starting leader election", "epoch", m.ID, "count", receivedCount, "f", f)
+		n.logger.Debug("received f+1 DONE messages, starting leader election", "epoch", m.ID, "received", receivedCount, "f", f)
 		go n.startLeaderElection(m.ID)
 	}
 }
@@ -579,6 +582,9 @@ func (n *Node) enterVotingPhase(epoch uint64) {
 		decidedValue := finishMsg.V
 		decidedSigma2 := finishMsg.Sigma
 
+		// Get the leader's Wi data from PB1 values
+		leaderWiData := mvbaInst.pb1Values[leaderName]
+
 		mvbaInst.status = MVBAStatusHalt
 		mvbaInst.halted = true
 		mvbaInst.status = MVBAStatusDecided
@@ -600,18 +606,13 @@ func (n *Node) enterVotingPhase(epoch uint64) {
 			n.logger.Error("failed to broadcast HALT in short-cut", "epoch", epoch, "error", err)
 		}
 
-		// Commit all received blocks
-		n.lock.RLock()
-		blocks := make([]*Block, 0)
-		if epochBlocks, exists := n.ledger.blocks[epoch]; exists {
-			for _, block := range epochBlocks {
-				blocks = append(blocks, block)
-			}
-		}
-		n.lock.RUnlock()
+		// Decode Wi and commit only blocks in leader's lock vector
+		n.commitBlocksFromWi(epoch, leaderWiData)
 
-		for _, block := range blocks {
-			n.commitBlock(epoch, block)
+		// Trigger next epoch since this epoch is decided
+		select {
+		case n.nextEpoch <- epoch + 1:
+		default:
 		}
 
 		return
@@ -688,16 +689,9 @@ func (n *Node) commitBlock(epoch uint64, block *Block) {
 		n.ledger.hList[proposerID] = epoch + 1
 	}
 
-	// Update global height (minimum of all proposers)
-	if n.allProposersHaveCommitted(epoch) {
+	// Update global height to current epoch
+	if n.ledger.h < epoch+1 {
 		n.ledger.h = epoch + 1
-		n.logger.Debug("all proposers committed for epoch", "epoch", epoch)
-
-		// Signal next epoch
-		select {
-		case n.nextEpoch <- epoch + 1:
-		default:
-		}
 	}
 
 	latency := time.Now().UnixNano() - block.Timestamp
@@ -819,7 +813,7 @@ func (n *Node) handleVoteMsg(m *VOTEMsg) {
 	noCount := mvbaInst.voteNoCount
 	threshold := n.quorumNum
 	alreadyHalted := mvbaInst.status >= MVBAStatusHalt
-	
+
 	// Collect stage2 shares and value for aggregation
 	var stage2ShareList [][]byte
 	var decidedValue []byte
@@ -884,7 +878,7 @@ func (n *Node) handleHaltMsg(m *HALTMsg) {
 		mvbaInst.haltSent = true
 		n.mvbaLock.Unlock()
 
-		n.logger.Debug("amplifying HALT message for liveness", "epoch", m.ID, "leader", m.Leader)
+		n.logger.Debug("amplify HALT message", "epoch", m.ID, "leader", m.Leader)
 
 		// Rebroadcast the HALT message (amplification)
 		amplifyMsg := HALTMsg{
@@ -909,23 +903,21 @@ func (n *Node) handleHaltMsg(m *HALTMsg) {
 		mvbaInst.status = MVBAStatusDecided
 		mvbaInst.decidedValue = m.V
 		mvbaInst.decidedSigma2 = m.Sigma2
+
+		// Get the leader's Wi data from PB1 values
+		leaderName := n.clusterName[m.Leader]
+		leaderWiData := mvbaInst.pb1Values[leaderName]
 		n.mvbaLock.Unlock()
 
 		n.logger.Debug("received 2f+1 HALT messages, deciding", "epoch", m.ID)
 
-		// Commit all received blocks (SMVBA decides which blocks to commit, and we commit all of them)
-		n.lock.RLock()
-		blocks := make([]*Block, 0)
-		if epochBlocks, exists := n.ledger.blocks[m.ID]; exists {
-			for _, block := range epochBlocks {
-				blocks = append(blocks, block)
-			}
-		}
-		n.lock.RUnlock()
+		// Decode Wi and commit only blocks in leader's lock vector
+		n.commitBlocksFromWi(m.ID, leaderWiData)
 
-		// Commit all blocks using commitBlock to ensure statistics are recorded
-		for _, block := range blocks {
-			n.commitBlock(m.ID, block)
+		// Trigger next epoch since this epoch is decided
+		select {
+		case n.nextEpoch <- m.ID + 1:
+		default:
 		}
 	} else {
 		n.mvbaLock.Unlock()
@@ -1067,4 +1059,50 @@ func (n *Node) sendHaltWithAggregation(epoch uint64, leader uint64, v []byte, st
 	if err := n.broadcastHaltMsg(&haltMsg); err != nil {
 		n.logger.Error("failed to broadcast HALT", "epoch", epoch, "error", err)
 	}
+}
+
+// commitBlocksFromWi decodes Wi data and commits only blocks in the lock vector
+func (n *Node) commitBlocksFromWi(epoch uint64, wiData []byte) {
+	if len(wiData) == 0 {
+		n.logger.Warn("no Wi data to decode, cannot commit blocks", "epoch", epoch)
+		return
+	}
+
+	// Decode Wi (lock vector)
+	var lockVector []*FINALMsg
+	if err := decode(wiData, &lockVector); err != nil {
+		n.logger.Error("failed to decode Wi data", "epoch", epoch, "error", err)
+		return
+	}
+
+	lockVectorIndexs := make([]uint64, len(lockVector))
+	for i, fm := range lockVector {
+		lockVectorIndexs[i] = n.clusterIndex[fm.Proposer]
+	}
+
+	// Extract proposer names from lock vector
+	proposersInWi := make(map[string]bool)
+	for _, finalMsg := range lockVector {
+		proposersInWi[finalMsg.Proposer] = true
+	}
+
+	// Commit blocks from proposers in Wi
+	n.lock.RLock()
+	blocks := make([]*Block, 0)
+	if epochBlocks, exists := n.ledger.blocks[epoch]; exists {
+		for _, block := range epochBlocks {
+			// Only commit blocks whose proposers are in Wi
+			if proposersInWi[block.Proposer] {
+				blocks = append(blocks, block)
+			}
+		}
+	}
+	n.lock.RUnlock()
+
+	// Commit the filtered blocks
+	for _, block := range blocks {
+		n.commitBlock(epoch, block)
+	}
+
+	n.logger.Debug("committed blocks from Wi", "epoch", epoch, "lockVector", lockVectorIndexs)
 }
