@@ -237,7 +237,7 @@ func (p *ProvableBroadcaster) HandlePBValMsg(priKey ed25519.PrivateKey, msg *VAL
 	p.lock.Unlock()
 
 	if shouldOutput {
-		p.logger.Debug("output value", "proposer", msg.Proposer, "DataSN", msg.DataSN)
+		//p.logger.Debug("output value", "proposer", msg.Proposer, "DataSN", msg.DataSN)
 		out := ValueOutput{
 			Proposer: msg.Proposer,
 			DataSN:   msg.DataSN,
