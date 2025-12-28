@@ -180,12 +180,13 @@ func (n *Node) handlePBEcho(m *pb.ECHOMsg) {
 
 // handleFinalMsg handles incoming FINAL messages
 func (n *Node) handleFinalMsg(m *FINALMsg) {
-	n.logger.Debug("received FINAL", "epoch", m.ID, "proposer", m.Proposer)
+	//n.logger.Debug("received FINAL", "epoch", m.ID, "proposer", m.Proposer)
 
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
 
 	n.mvbaLock.Lock()
-	mvbaInst.pb1LockReceived[m.Proposer] = true
+	// Store the complete FINAL message with lock proof
+	mvbaInst.pb1LockReceived[m.Proposer] = m
 	receivedCount := len(mvbaInst.pb1LockReceived)
 	n.mvbaLock.Unlock()
 
@@ -206,6 +207,12 @@ func (n *Node) startSMVBA(epoch uint64) {
 		return
 	}
 	mvbaInst.status = MVBAStatusPB1
+
+	// Collect n-f locks from FINAL messages to build Wi
+	lockVector := make([]*FINALMsg, 0, len(mvbaInst.pb1LockReceived))
+	for _, finalMsg := range mvbaInst.pb1LockReceived {
+		lockVector = append(lockVector, finalMsg)
+	}
 	n.mvbaLock.Unlock()
 
 	// Start SMVBA PB1: broadcast our value
@@ -214,11 +221,10 @@ func (n *Node) startSMVBA(epoch uint64) {
 	// Start listener for PB1 outputs (before broadcasting)
 	go n.listenSMVBAPB1Outputs(epoch, pb1Inst)
 
-	// Use own block as value
-	block := n.NewBlock(epoch)
-	data, err := encode(block)
+	// Use Wi (vector of n-f locks) as input to SMVBA instead of own block
+	data, err := encode(lockVector)
 	if err != nil {
-		n.logger.Error("failed to encode block for SMVBA", "epoch", epoch, "error", err)
+		n.logger.Error("failed to encode lock vector Wi for SMVBA", "epoch", epoch, "error", err)
 		return
 	}
 
@@ -230,7 +236,7 @@ func (n *Node) startSMVBA(epoch uint64) {
 		return
 	}
 
-	n.logger.Debug("started SMVBA PB1", "epoch", epoch, "dataSN", dataSN)
+	n.logger.Debug("started SMVBA PB1 with lock vector Wi", "epoch", epoch, "dataSN", dataSN, "lockCount", len(lockVector))
 }
 
 // handleSMVBAPB1Val handles SMVBA PB1 VAL messages
@@ -257,14 +263,15 @@ func (n *Node) listenSMVBAPB1Outputs(epoch uint64, pb1Inst *pb.ProvableBroadcast
 	// Use separate goroutines to read value and lock channels continuously
 	go func() {
 		for value := range valueCh {
-			n.logger.Debug("SMVBA PB1 value received", "epoch", epoch, "proposer", value.Proposer)
+			_ = value
+			// n.logger.Debug("SMVBA PB1 value received", "epoch", epoch, "proposer", value.Proposer)
 			// PB1 value outputs don't need special handling, just drain the channel
 		}
 	}()
 
 	go func() {
 		for lock := range lockCh {
-			n.logger.Debug("SMVBA PB1 lock received", "epoch", epoch, "proposer", lock.Proposer)
+			//n.logger.Debug("SMVBA PB1 lock received", "epoch", epoch, "proposer", lock.Proposer)
 			n.onSMVBAPB1LockReceived(epoch, lock)
 		}
 	}()
@@ -272,7 +279,7 @@ func (n *Node) listenSMVBAPB1Outputs(epoch uint64, pb1Inst *pb.ProvableBroadcast
 
 // onSMVBAPB1LockReceived is called when SMVBA PB1 lock is received
 func (n *Node) onSMVBAPB1LockReceived(epoch uint64, lock pb.LockOutput) {
-	n.logger.Debug("sDumbo-"+n.name+": SMVBA PB1 lock received", "epoch", epoch, "proposer", lock.Proposer)
+	//n.logger.Debug("sDumbo-"+n.name+": SMVBA PB1 lock received", "epoch", epoch, "proposer", lock.Proposer)
 
 	mvbaInst := n.getOrCreateMVBAInstance(epoch)
 
@@ -281,7 +288,7 @@ func (n *Node) onSMVBAPB1LockReceived(epoch uint64, lock pb.LockOutput) {
 	if len(mvbaInst.lockedValue) == 0 {
 		mvbaInst.lockedValue = lock.ValueHash
 		mvbaInst.lockedSigma1 = lock.LockSig
-		n.logger.Debug("saved SMVBA PB1 lock", "epoch", epoch, "proposer", lock.Proposer)
+		//n.logger.Debug("saved SMVBA PB1 lock", "epoch", epoch, "proposer", lock.Proposer)
 	}
 	n.mvbaLock.Unlock()
 
@@ -301,7 +308,7 @@ func (n *Node) onSMVBAPB1LockReceived(epoch uint64, lock pb.LockOutput) {
 
 // handleFinishMsg handles incoming FINISH messages (PB2 VAL equivalent)
 func (n *Node) handleFinishMsg(m *FINISHMsg) {
-	n.logger.Debug("received FINISH", "epoch", m.ID, "proposer", m.Proposer, "view", m.View)
+	//n.logger.Debug("received FINISH", "epoch", m.ID, "proposer", m.Proposer, "view", m.View)
 
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
 
@@ -342,7 +349,7 @@ func (n *Node) startLeaderElection(epoch uint64) {
 		return
 	}
 
-	n.logger.Debug("started leader election", "epoch", epoch)
+	//n.logger.Debug("started leader election", "epoch", epoch)
 }
 
 // listenLeaderDecision listens for leader election results
@@ -358,10 +365,27 @@ func (n *Node) listenLeaderDecision(epoch uint64, leInst *le.LeaderElection) {
 
 // handleLEShareMsg handles incoming LE SHARE messages
 func (n *Node) handleLEShareMsg(m *le.SHAREMsg) {
-	// Parse epoch from the LE instance name "SMVBA-LE-{epoch}"
+	// Parse epoch from the LE instance name "{nodeName}-smvba-le-{epoch}"
+	// Extract the epoch by finding the last "-" and parsing the number after it
 	lename := m.Lename
+
+	// Find the suffix pattern "-smvba-le-" and extract epoch after it
+	const suffix = "-smvba-le-"
+	idx := len(lename) - len(suffix)
+	for idx >= 0 {
+		if lename[idx:idx+len(suffix)] == suffix {
+			break
+		}
+		idx--
+	}
+
+	if idx < 0 {
+		n.logger.Error("failed to parse epoch from LE name: invalid format", "lename", lename)
+		return
+	}
+
 	var epoch uint64
-	if _, err := fmt.Sscanf(lename, "SMVBA-LE-%d", &epoch); err != nil {
+	if _, err := fmt.Sscanf(lename[idx+len(suffix):], "%d", &epoch); err != nil {
 		n.logger.Error("failed to parse epoch from LE name", "lename", lename, "error", err)
 		return
 	}
@@ -398,7 +422,7 @@ func (n *Node) onLeaderElected(epoch uint64, decision le.LeaderDecision) {
 
 // handleDoneMsg handles incoming DONE messages
 func (n *Node) handleDoneMsg(m *DONEMsg) {
-	n.logger.Debug("received DONE", "epoch", m.ID, "proposer", m.Proposer)
+	//n.logger.Debug("received DONE", "epoch", m.ID, "proposer", m.Proposer)
 
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
 
@@ -540,7 +564,7 @@ func (n *Node) receiveBlock(epoch uint64, block *Block) {
 	if _, exists := n.ledger.blocks[epoch][proposerID]; !exists {
 		n.ledger.blocks[epoch][proposerID] = block
 		n.ledger.blockStatus[epoch][proposerID] = BlockStatusReceived
-		n.logger.Debug("received block", "epoch", epoch, "proposer", block.Proposer, "proposerID", proposerID)
+		//n.logger.Debug("received block", "epoch", epoch, "proposer", block.Proposer, "proposerID", proposerID)
 	}
 }
 
@@ -562,7 +586,7 @@ func (n *Node) allProposersHaveCommitted(epoch uint64) bool {
 
 // handlePreVoteMsg handles PREVOTE messages
 func (n *Node) handlePreVoteMsg(m *PREVOTEMsg) {
-	n.logger.Debug("received PREVOTE", "epoch", m.ID, "proposer", m.Proposer, "leader", m.Leader, "yes", m.Yes)
+	//n.logger.Debug("received PREVOTE", "epoch", m.ID, "proposer", m.Proposer, "leader", m.Leader, "yes", m.Yes)
 
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
 
@@ -602,7 +626,7 @@ func (n *Node) handlePreVoteMsg(m *PREVOTEMsg) {
 
 // handleVoteMsg handles VOTE messages
 func (n *Node) handleVoteMsg(m *VOTEMsg) {
-	n.logger.Debug("received VOTE", "epoch", m.ID, "proposer", m.Proposer, "leader", m.Leader, "yes", m.Yes)
+	//n.logger.Debug("received VOTE", "epoch", m.ID, "proposer", m.Proposer, "leader", m.Leader, "yes", m.Yes)
 
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
 
@@ -645,7 +669,7 @@ func (n *Node) handleVoteMsg(m *VOTEMsg) {
 
 // handleHaltMsg handles HALT messages
 func (n *Node) handleHaltMsg(m *HALTMsg) {
-	n.logger.Debug("received HALT", "epoch", m.ID, "proposer", m.Proposer, "leader", m.Leader)
+	//n.logger.Debug("received HALT", "epoch", m.ID, "proposer", m.Proposer, "leader", m.Leader)
 
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
 

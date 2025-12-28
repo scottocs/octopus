@@ -141,7 +141,7 @@ func (n *Node) RunLoop() {
 	start := n.stats.startTime.UnixNano()
 
 	for epoch := uint64(0); epoch <= n.roundNumber; epoch++ {
-		n.logger.Debug("starting epoch", "epoch", epoch, "node", n.name)
+		n.logger.Debug("starting epoch", "epoch", epoch)
 
 		// Broadcast this node's block
 		go n.broadcastBlock(epoch, n.index)
@@ -266,7 +266,7 @@ func (n *Node) getOrCreatePBInstance(epoch uint64) *pb.ProvableBroadcaster {
 	// Create new PB instance
 	inst := pb.NewPBer(
 		n.name,
-		"PB-"+strconv.FormatUint(epoch, 10),
+		"sDumbo-r"+strconv.FormatUint(epoch, 10)+"-pb-"+n.name,
 		local,
 		n.clusterAddr,
 		n.clusterPort,
@@ -296,7 +296,7 @@ func (n *Node) getOrCreateMVBAInstance(epoch uint64) *MVBAInstance {
 		view:             0,
 		status:           MVBAStatusInit,
 		pb1ValueReceived: make(map[string]bool),
-		pb1LockReceived:  make(map[string]bool),
+		pb1LockReceived:  make(map[string]*FINALMsg),
 		pb2ValueReceived: make(map[string]bool),
 		pb2LockReceived:  make(map[string]bool),
 		doneReceived:     make(map[string]bool),
@@ -323,7 +323,7 @@ func (n *Node) getOrCreateSMVBAPB1(epoch uint64) *pb.ProvableBroadcaster {
 
 	inst := pb.NewPBer(
 		n.name,
-		"SMVBA-PB1-"+strconv.FormatUint(epoch, 10),
+		"sDumbo-r"+strconv.FormatUint(epoch, 10)+"-smvba-pb1-"+n.name,
 		local,
 		n.clusterAddr,
 		n.clusterPort,
@@ -353,7 +353,7 @@ func (n *Node) getOrCreateSMVBAPB2(epoch uint64) *pb.ProvableBroadcaster {
 
 	inst := pb.NewPBer(
 		n.name,
-		"SMVBA-PB2-"+strconv.FormatUint(epoch, 10),
+		"sDumbo-r"+strconv.FormatUint(epoch, 10)+"-smvba-pb2-"+n.name,
 		local,
 		n.clusterAddr,
 		n.clusterPort,
@@ -383,7 +383,7 @@ func (n *Node) getOrCreateSMVBALE(epoch uint64) *le.LeaderElection {
 
 	inst := le.NewLeaderElection(
 		n.name,
-		"SMVBA-LE-"+strconv.FormatUint(epoch, 10),
+		"sDumbo-r"+strconv.FormatUint(epoch, 10)+"-smvba-le-"+n.name,
 		local,
 		n.clusterAddr,
 		n.clusterPort,
@@ -450,14 +450,12 @@ func (n *Node) startPBListeners(epoch uint64) {
 	// Use separate goroutines to read value and lock channels continuously
 	go func() {
 		for value := range valueCh {
-			n.logger.Debug("PB value output", "epoch", epoch, "proposer", value.Proposer)
 			n.onPBValueReceived(epoch, value.Proposer, value.Data)
 		}
 	}()
 
 	go func() {
 		for lock := range lockCh {
-			n.logger.Debug("PB lock output", "epoch", epoch, "proposer", lock.Proposer)
 			n.onPBLockReceived(epoch, lock.Proposer, lock.ValueHash, lock.LockSig)
 		}
 	}()
@@ -481,13 +479,13 @@ func (n *Node) onPBValueReceived(epoch uint64, proposer string, data []byte) {
 	// Now acquire lock to update the instance
 	n.mvbaLock.Lock()
 	mvbaInst.pb1ValueReceived[proposer] = true
-	receivedCount := len(mvbaInst.pb1ValueReceived)
+	//receivedCount := len(mvbaInst.pb1ValueReceived)
 	n.mvbaLock.Unlock()
 
-	// Check if we have n-f values
-	if receivedCount >= n.quorumNum {
-		n.logger.Debug("received n-f PB values, ready for SMVBA", "epoch", epoch)
-	}
+	// // Check if we have n-f values
+	// if receivedCount >= n.quorumNum {
+	// 	n.logger.Debug("received n-f PB values, ready for SMVBA", "epoch", epoch)
+	// }
 }
 
 // onPBLockReceived is called when a PB lock output is received (moved from msg_handle.go)
@@ -503,4 +501,6 @@ func (n *Node) onPBLockReceived(epoch uint64, proposer string, hash []byte, sig 
 	if err := n.broadcastFinalMsg(&finalMsg); err != nil {
 		n.logger.Error("failed to broadcast FINAL", "epoch", epoch, "error", err)
 	}
+
+	//n.logger.Debug("broadcasted FINAL message", "epoch", epoch, "proposer", proposer)
 }

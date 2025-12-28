@@ -125,7 +125,7 @@ func TestOctopus4NodesBasic(t *testing.T) {
 
 func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 	// logLevel=1 (Debug) so we can see VAL receive logs (Info also shows)
-	nodes := setupOctopusNodes(3, 20, 100)
+	nodes := setupOctopusNodes(1, 20, 0)
 	// Start core loops
 	for i := 0; i < 4; i++ {
 		fmt.Printf("octopus node%d starting loops\n", i)

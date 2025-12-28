@@ -331,7 +331,7 @@ func (n *Node) getOrCreateCBCInstance(height uint64) *cbc.ConsistentBroadcaster 
 	// Create CBC instance
 	inst := cbc.NewCBCer(
 		n.name,
-		"CBC-"+strconv.FormatUint(height, 10),
+		"Octopus-r"+strconv.FormatUint(height, 10)+"-cbc-"+n.name,
 		local,
 		n.clusterAddr,
 		n.clusterPort,
@@ -374,7 +374,7 @@ func (n *Node) getOrCreateABAInstance(height uint64) *aba.AsynchronousBinaryAgre
 	// Create ABA instance
 	inst := aba.NewABA(
 		n.name,
-		"ABA-"+strconv.FormatUint(height, 10),
+		"Octopus-r"+strconv.FormatUint(height, 10)+"-aba-"+n.name,
 		local,
 		n.clusterAddr,
 		n.clusterPort,

@@ -31,8 +31,6 @@ func (n *Node) broadcastBlock(epoch uint64, nodeIndex uint64) {
 		n.logger.Error("failed to broadcast block", "epoch", epoch, "error", err)
 		return
 	}
-
-	n.logger.Debug("broadcast block", "epoch", epoch, "dataSN", dataSN, "node", n.name)
 }
 
 // broadcastFinalMsg broadcasts a FINAL message to all nodes
