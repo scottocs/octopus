@@ -439,7 +439,13 @@ func (n *Node) handleFinishMsg(m *FINISHMsg) {
 	if receivedCount >= n.quorumNum {
 		// Mark status as Done immediately to prevent duplicate starts
 		mvbaInst.status = MVBAStatusDone
-		n.logger.Debug("received n-f FINISH messages, starting leader election", "epoch", m.ID)
+		finishMsgIndexs := make([]uint64, len(mvbaInst.pb2ValueReceived))
+		i := 0
+		for proposer := range mvbaInst.pb2ValueReceived {
+			finishMsgIndexs[i] = n.clusterIndex[proposer]
+			i++
+		}
+		n.logger.Debug("received n-f FINISH messages from"+fmt.Sprint(finishMsgIndexs)+", starting leader election", "epoch", m.ID)
 		n.mvbaLock.Unlock()
 		go n.startLeaderElection(m.ID)
 		return
