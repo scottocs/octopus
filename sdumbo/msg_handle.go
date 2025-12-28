@@ -6,6 +6,7 @@ import (
 
 	"github.com/scottocs/octopus/broadcast_primitive/le"
 	"github.com/scottocs/octopus/broadcast_primitive/pb"
+	"github.com/scottocs/octopus/sign"
 )
 
 // HandleMsgLoop is the main message handling loop
@@ -672,6 +673,28 @@ func (n *Node) enterVotingPhase(epoch uint64) {
 	} else {
 		// If no lock, vote No
 		n.logger.Debug("sending PreVote-No (no lock)", "epoch", epoch, "leader", leader)
+
+		// Generate NoShare: a threshold signature share on "PreVote-No" for this epoch/view/leader
+		noDigestData := struct {
+			MsgType string
+			Epoch   uint64
+			View    uint64
+			Leader  uint64
+		}{
+			MsgType: "PreVote-No",
+			Epoch:   epoch,
+			View:    0,
+			Leader:  leader,
+		}
+		noDigestBytes, err := encode(noDigestData)
+		if err != nil {
+			n.logger.Error("failed to encode digest for PreVote-No share", "epoch", epoch, "error", err)
+			return
+		}
+
+		// Sign with our threshold signature private key share
+		noShare := sign.SignTSPartial(n.tsPrivateKey, noDigestBytes)
+
 		prevoteMsg := PREVOTEMsg{
 			Proposer: n.name,
 			ID:       epoch,
@@ -680,7 +703,7 @@ func (n *Node) enterVotingPhase(epoch uint64) {
 			Yes:      false,
 			V:        nil,
 			Sigma:    nil,
-			NoShare:  []byte("no-share"), // Simplified: should be a TS share
+			NoShare:  noShare, // Threshold signature share for PreVote-No
 		}
 		if err := n.broadcastPreVoteMsg(&prevoteMsg); err != nil {
 			n.logger.Error("failed to broadcast PreVote-No", "epoch", epoch, "error", err)
@@ -891,9 +914,41 @@ func (n *Node) handleHaltMsg(m *HALTMsg) {
 		return
 	}
 
-	// TODO: Verify threshold signature σ_2 (Algorithm line 21)
+	// Verify threshold signature σ_2 (Algorithm line 21)
 	// VerifyThld_{(2f+1)}((⟨(id, R, k), 2⟩, H(v_k)), σ_2) = 1
-	// For now, skip signature verification
+	// Construct the digest that should have been signed
+	digestData := struct {
+		Epoch  uint64
+		View   uint64
+		Leader uint64
+		Stage  uint64
+		VHash  []byte
+	}{
+		Epoch:  m.ID,
+		View:   m.View,
+		Leader: m.Leader,
+		Stage:  2,
+		VHash:  m.V,
+	}
+	digestBytes, err := encode(digestData)
+	if err != nil {
+		n.logger.Error("failed to encode digest for σ_2 verification", "epoch", m.ID, "error", err)
+		n.mvbaLock.Unlock()
+		return
+	}
+
+	// Verify the threshold signature
+	ok, verifyErr := sign.VerifyTS(n.tsPublicKey, digestBytes, m.Sigma2)
+	if verifyErr != nil || !ok {
+		n.logger.Warn("invalid threshold signature σ_2 in HALT message",
+			"epoch", m.ID,
+			"proposer", m.Proposer,
+			"leader", m.Leader,
+			"ok", ok,
+			"error", verifyErr)
+		n.mvbaLock.Unlock()
+		return
+	}
 
 	mvbaInst.haltReceived[m.Proposer] = m
 	haltCount := len(mvbaInst.haltReceived)
@@ -994,6 +1049,29 @@ func (n *Node) sendVoteYes(epoch uint64, leader uint64, v []byte, sigma1 []byte)
 
 	n.logger.Debug("sending Vote-Yes", "epoch", epoch, "leader", leader)
 
+	// Generate Stage2Share: a threshold signature share on (epoch, view, leader, stage=2, H(v))
+	digestData := struct {
+		Epoch  uint64
+		View   uint64
+		Leader uint64
+		Stage  uint64
+		VHash  []byte
+	}{
+		Epoch:  epoch,
+		View:   0,
+		Leader: leader,
+		Stage:  2,
+		VHash:  v,
+	}
+	digestBytes, err := encode(digestData)
+	if err != nil {
+		n.logger.Error("failed to encode digest for Stage2Share", "epoch", epoch, "error", err)
+		return
+	}
+
+	// Sign with our threshold signature private key share
+	stage2Share := sign.SignTSPartial(n.tsPrivateKey, digestBytes)
+
 	voteMsg := VOTEMsg{
 		Proposer:      n.name,
 		ID:            epoch,
@@ -1002,7 +1080,7 @@ func (n *Node) sendVoteYes(epoch uint64, leader uint64, v []byte, sigma1 []byte)
 		Yes:           true,
 		V:             v,
 		Sigma1:        sigma1,
-		Stage2Share:   []byte("stage2-share"), // Simplified: should be a TS share
+		Stage2Share:   stage2Share, // Threshold signature share for stage 2
 		SigmaPN:       nil,
 		UnlockedShare: nil,
 	}
@@ -1022,9 +1100,67 @@ func (n *Node) sendVoteNo(epoch uint64, leader uint64, noShare []byte) {
 		return
 	}
 	mvbaInst.status = MVBAStatusVote
+
+	// Collect PreVote-No shares to aggregate σ_PN
+	var preVoteNoShares [][]byte
+	for _, prevote := range mvbaInst.prevoteReceived {
+		if !prevote.Yes && len(prevote.NoShare) > 0 {
+			preVoteNoShares = append(preVoteNoShares, prevote.NoShare)
+		}
+	}
 	n.mvbaLock.Unlock()
 
-	n.logger.Debug("sending Vote-No", "epoch", epoch, "leader", leader)
+	n.logger.Debug("sending Vote-No", "epoch", epoch, "leader", leader, "noShareCount", len(preVoteNoShares))
+
+	// Aggregate σ_PN from 2f+1 PreVote-No shares
+	var sigmaPN []byte
+	if len(preVoteNoShares) >= n.quorumNum {
+		noDigestData := struct {
+			MsgType string
+			Epoch   uint64
+			View    uint64
+			Leader  uint64
+		}{
+			MsgType: "PreVote-No",
+			Epoch:   epoch,
+			View:    0,
+			Leader:  leader,
+		}
+		noDigestBytes, err := encode(noDigestData)
+		if err != nil {
+			n.logger.Error("failed to encode digest for σ_PN aggregation", "epoch", epoch, "error", err)
+			return
+		}
+
+		// Recover the complete threshold signature from 2f+1 PreVote-No shares
+		sigmaPN = sign.AssembleIntactTSPartial(preVoteNoShares, n.tsPublicKey, noDigestBytes, n.quorumNum, n.nodeNum)
+		n.logger.Debug("successfully aggregated σ_PN from PreVote-No shares", "epoch", epoch)
+	} else {
+		n.logger.Warn("insufficient PreVote-No shares for σ_PN aggregation", "epoch", epoch, "have", len(preVoteNoShares), "need", n.quorumNum)
+		// Use empty signature as fallback
+		sigmaPN = []byte{}
+	}
+
+	// Generate UnlockedShare: a threshold signature share on "Unlocked" message
+	unlockedDigestData := struct {
+		MsgType string
+		Epoch   uint64
+		View    uint64
+		Leader  uint64
+	}{
+		MsgType: "Unlocked",
+		Epoch:   epoch,
+		View:    0,
+		Leader:  leader,
+	}
+	unlockedDigestBytes, err := encode(unlockedDigestData)
+	if err != nil {
+		n.logger.Error("failed to encode digest for Unlocked share", "epoch", epoch, "error", err)
+		return
+	}
+
+	// Sign with our threshold signature private key share
+	unlockedShare := sign.SignTSPartial(n.tsPrivateKey, unlockedDigestBytes)
 
 	voteMsg := VOTEMsg{
 		Proposer:      n.name,
@@ -1035,8 +1171,8 @@ func (n *Node) sendVoteNo(epoch uint64, leader uint64, noShare []byte) {
 		V:             nil,
 		Sigma1:        nil,
 		Stage2Share:   nil,
-		SigmaPN:       []byte("sigma-prevote-no"), // Simplified: should be aggregated TS
-		UnlockedShare: []byte("unlocked-share"),   // Simplified: should be a TS share
+		SigmaPN:       sigmaPN,       // Aggregated threshold signature from PreVote-No
+		UnlockedShare: unlockedShare, // Threshold signature share for Unlocked message
 	}
 
 	if err := n.broadcastVoteMsg(&voteMsg); err != nil {
@@ -1060,16 +1196,34 @@ func (n *Node) sendHaltWithAggregation(epoch uint64, leader uint64, v []byte, st
 	n.logger.Debug("aggregating σ_2 and sending HALT", "epoch", epoch, "leader", leader, "shareCount", len(stage2Shares))
 
 	// Aggregate σ_2 from 2f+1 Stage2Shares
-	// TODO: Implement proper threshold signature aggregation
-	// For now, use a placeholder
+	// Create the digest for stage 2: H(V) bound to stage=2
 	var sigma2 []byte
 	if len(stage2Shares) > 0 {
-		// Simplified: concatenate shares as placeholder
-		// In real implementation, should use threshold signature recovery
-		sigma2 = []byte("aggregated-sigma2")
-		for _, share := range stage2Shares {
-			sigma2 = append(sigma2, share...)
+		// Construct the message to be signed: (epoch, view, leader, 2, H(v))
+		// This follows the typical pattern for stage-based threshold signatures
+		digestData := struct {
+			Epoch  uint64
+			View   uint64
+			Leader uint64
+			Stage  uint64
+			VHash  []byte
+		}{
+			Epoch:  epoch,
+			View:   0,
+			Leader: leader,
+			Stage:  2,
+			VHash:  v,
 		}
+		digestBytes, err := encode(digestData)
+		if err != nil {
+			n.logger.Error("failed to encode digest for σ_2 aggregation", "epoch", epoch, "error", err)
+			return
+		}
+
+		// Recover the complete threshold signature from 2f+1 shares
+		// AssembleIntactTSPartial(partialSigs, pubPoly, data, threshold, n)
+		sigma2 = sign.AssembleIntactTSPartial(stage2Shares, n.tsPublicKey, digestBytes, n.quorumNum, n.nodeNum)
+		n.logger.Debug("successfully aggregated σ_2 from threshold signature shares", "epoch", epoch)
 	} else {
 		n.logger.Error("no Stage2Shares to aggregate", "epoch", epoch)
 		return
