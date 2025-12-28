@@ -232,12 +232,18 @@ func (n *Node) startSMVBA(epoch uint64) {
 	// Calculate unique data sequence number
 	dataSN := epoch*uint64(n.nodeNum) + n.index
 
+	lockVectorIndexs := make([]uint64, len(lockVector))
+	for i, fm := range lockVector {
+		lockVectorIndexs[i] = n.clusterIndex[fm.Proposer]
+	}
+
+	n.logger.Debug("start SMVBA with lock vector ", "Wi", lockVectorIndexs, "epoch", epoch, "dataSN", dataSN, "lockCount", len(lockVector))
+
 	if err := pb1Inst.BroadcastVALMsg(n.privateKey, dataSN, data, nil); err != nil {
 		n.logger.Error("failed to broadcast in SMVBA PB1", "epoch", epoch, "error", err)
 		return
 	}
 
-	n.logger.Debug("started SMVBA PB1 with lock vector Wi", "epoch", epoch, "dataSN", dataSN, "lockCount", len(lockVector))
 }
 
 // handleSMVBAPB1Val handles SMVBA PB1 VAL messages
@@ -351,7 +357,7 @@ func (n *Node) startSMVBAPB2(epoch uint64, proposer string, valueHash []byte, si
 		return
 	}
 
-	n.logger.Debug("started SMVBA PB2", "epoch", epoch, "proposer", proposer, "dataSN", dataSN)
+	//n.logger.Debug("started SMVBA PB2", "epoch", epoch, "proposer", proposer, "dataSN", dataSN)
 }
 
 // listenSMVBAPB2Outputs listens for SMVBA PB2 outputs
@@ -435,12 +441,26 @@ func (n *Node) startLeaderElection(epoch uint64) {
 	// Start listener before starting election
 	go n.listenLeaderDecision(epoch, leInst)
 
+	// Immediately send DONE message together with Election's SHARE message (Algorithm line 5-9)
+	// This ensures other honest nodes will also invoke Election once receiving f+1 Done
+	doneMsg := DONEMsg{
+		Proposer: n.name,
+		ID:       epoch,
+		View:     0,
+		Share:    nil, // Share is not needed here, it's in the LE SHARE message
+	}
+
+	if err := n.broadcastDoneMsg(&doneMsg); err != nil {
+		n.logger.Error("failed to broadcast DONE", "epoch", epoch, "error", err)
+	}
+
+	n.logger.Debug("started leader election and sent DONE", "epoch", epoch)
+
+	// Start election (this will broadcast SHARE message)
 	if err := leInst.StartElection(n.privateKey, epoch); err != nil {
 		n.logger.Error("failed to start leader election", "epoch", epoch, "error", err)
 		return
 	}
-
-	//n.logger.Debug("started leader election", "epoch", epoch)
 }
 
 // listenLeaderDecision listens for leader election results
@@ -498,17 +518,9 @@ func (n *Node) onLeaderElected(epoch uint64, decision le.LeaderDecision) {
 	mvbaInst.electedLeader = leaderIdx
 	n.mvbaLock.Unlock()
 
-	// Send DONE message
-	doneMsg := DONEMsg{
-		Proposer: n.name,
-		ID:       epoch,
-		View:     0,
-		Share:    decision.Proof,
-	}
-
-	if err := n.broadcastDoneMsg(&doneMsg); err != nil {
-		n.logger.Error("failed to broadcast DONE", "epoch", epoch, "error", err)
-	}
+	// Upon Election returns ℓ, immediately enter PreVote phase (Algorithm line 10)
+	// Note: Done message was already sent when starting Election
+	go n.enterVotingPhase(epoch)
 }
 
 // handleDoneMsg handles incoming DONE messages
@@ -526,13 +538,16 @@ func (n *Node) handleDoneMsg(m *DONEMsg) {
 
 	mvbaInst.doneReceived[m.Proposer] = true
 	receivedCount := len(mvbaInst.doneReceived)
-	alreadyEnteringVoting := mvbaInst.status >= MVBAStatusPreVote
+	// Check if we already started election
+	alreadyStartedElection := mvbaInst.status >= MVBAStatusDone
 	n.mvbaLock.Unlock()
 
-	// When we receive n-f DONE messages, proceed to voting (only once)
-	if receivedCount >= n.quorumNum && !alreadyEnteringVoting {
-		n.logger.Debug("received n-f DONE messages, entering voting phase", "epoch", m.ID)
-		go n.enterVotingPhase(m.ID)
+	// When we receive f+1 DONE messages, start Election if not started yet (Algorithm line 5-9)
+	// "all other honest nodes will also invoke the Election protocol once receiving f+1 Done"
+	f := n.nodeNum - n.quorumNum
+	if receivedCount >= f+1 && !alreadyStartedElection {
+		n.logger.Debug("received f+1 DONE messages, starting leader election", "epoch", m.ID, "count", receivedCount, "f", f)
+		go n.startLeaderElection(m.ID)
 	}
 }
 
@@ -707,11 +722,11 @@ func (n *Node) handlePreVoteMsg(m *PREVOTEMsg) {
 
 	// If we have 2f+1 PreVote-Yes, send Vote-Yes (only once)
 	if yesCount >= threshold && !alreadyVoted {
-		n.logger.Debug("received 2f+1 PreVote-Yes, sending Vote-Yes", "epoch", m.ID)
+		n.logger.Debug("received 2f+1 PreVote-Yes", "epoch", m.ID)
 		go n.sendVoteYes(m.ID, m.Leader, m.V, m.Sigma)
 	} else if noCount >= threshold && !alreadyVoted {
 		// If we have 2f+1 PreVote-No, send Vote-No (only once)
-		n.logger.Debug("received 2f+1 PreVote-No, sending Vote-No", "epoch", m.ID)
+		n.logger.Debug("received 2f+1 PreVote-No", "epoch", m.ID)
 		go n.sendVoteNo(m.ID, m.Leader, m.NoShare)
 	}
 }
@@ -750,11 +765,11 @@ func (n *Node) handleVoteMsg(m *VOTEMsg) {
 
 	// If we have 2f+1 Vote-Yes, aggregate sigma2 and send HALT (only once)
 	if yesCount >= threshold && !alreadyHalted {
-		n.logger.Debug("received 2f+1 Vote-Yes, sending HALT", "epoch", m.ID)
+		n.logger.Debug("received 2f+1 Vote-Yes", "epoch", m.ID)
 		go n.sendHalt(m.ID, m.Leader, m.V, m.Sigma1)
 	} else if noCount >= threshold && !alreadyHalted {
 		// If we have 2f+1 Vote-No, move to next view (only once)
-		n.logger.Debug("received 2f+1 Vote-No, view change needed", "epoch", m.ID)
+		n.logger.Debug("received 2f+1 Vote-No", "epoch", m.ID)
 		// In simplified version, we just commit a fallback block
 		go n.enterVotingPhase(m.ID)
 	}
