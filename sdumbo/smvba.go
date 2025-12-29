@@ -53,7 +53,7 @@ func (n *Node) startSMVBA(epoch uint64) {
 		lockVectorIndexs[i] = n.clusterIndex[fm.Proposer]
 	}
 
-	n.logger.Debug("start SMVBA with lock vector ", "Wi", lockVectorIndexs, "epoch", epoch, "dataSN", dataSN, "lockCount", len(lockVector))
+	n.logger.Debug("start SMVBA with lock vector", "Wi", lockVectorIndexs, "epoch", epoch, "dataSN", dataSN, "lockCount", len(lockVector))
 
 	if err := pb1Inst.BroadcastVALMsg(n.privateKey, dataSN, data, nil); err != nil {
 		n.logger.Error("failed to broadcast in SMVBA PB1", "epoch", epoch, "error", err)
@@ -228,12 +228,12 @@ func (n *Node) onSMVBAPB2LockReceived(epoch uint64, lock pb.LockOutput) {
 // handleFinishMsg handles incoming FINISH messages
 func (n *Node) handleFinishMsg(m *FINISHMsg) {
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
+	alreadyStartedSMVBALE := false
 
 	n.mvbaLock.Lock()
 	// Check if already started LE to avoid duplicate processing
 	if mvbaInst.status == MVBAStatusDone || mvbaInst.leaderDecided {
-		n.mvbaLock.Unlock()
-		return
+		alreadyStartedSMVBALE = true
 	}
 
 	if mvbaInst.status == MVBAStatusPB1 {
@@ -244,7 +244,7 @@ func (n *Node) handleFinishMsg(m *FINISHMsg) {
 	receivedCount := len(mvbaInst.pb2ValueReceived)
 
 	// When we receive n-f FINISH messages, start leader election (only once)
-	if receivedCount >= n.quorumNum {
+	if receivedCount >= n.quorumNum && !alreadyStartedSMVBALE {
 		// Mark status as Done immediately to prevent duplicate starts
 		mvbaInst.status = MVBAStatusDone
 		finishMsgIndexs := make([]uint64, len(mvbaInst.pb2ValueReceived))
@@ -412,7 +412,13 @@ func (n *Node) enterVotingPhase(epoch uint64) {
 
 	if hasFinishFromLeader {
 		// Short-cut: We already have Finish from the elected leader
-		n.logger.Debug("short-cut: received Finish, sending HALT immediately",
+		finishMsgIndexs := make([]uint64, len(mvbaInst.pb2ValueReceived))
+		i := 0
+		for proposer := range mvbaInst.pb2ValueReceived {
+			finishMsgIndexs[i] = n.clusterIndex[proposer]
+			i++
+		}
+		n.logger.Debug("short-cut: received Finish from"+fmt.Sprint(finishMsgIndexs)+",sending HALT",
 			"epoch", epoch, "leader", leaderName)
 
 		// Use the value from the leader's FINISH message
@@ -886,10 +892,10 @@ func (n *Node) handleHaltMsg(m *HALTMsg) {
 		}
 	} else {
 		// Sigma2 is nil - this is from short-cut path where leader was validated via PB2
-		n.logger.Debug("HALT message without σ_2 (short-cut path)",
-			"epoch", m.ID,
-			"proposer", m.Proposer,
-			"leader", m.Leader)
+		// n.logger.Debug("HALT message without σ_2 (short-cut path)",
+		// 	"epoch", m.ID,
+		// 	"proposer", m.Proposer,
+		// 	"leader", m.Leader)
 	}
 
 	mvbaInst.haltReceived[m.Proposer] = m
