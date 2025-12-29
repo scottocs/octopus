@@ -26,44 +26,45 @@ const (
 	BlockStatusCommitted              // block committed via SMVBA
 )
 
-// MVBAInstance represents state for one SMVBA instance
+// MVBAInstance represents state for one SMVBA instance (one epoch)
 type MVBAInstance struct {
-	ID            uint64
-	view          uint64
-	status        MVBAStatus
-	lockedValue   []byte
-	lockedSigma1  []byte
-	decidedValue  []byte
-	decidedSigma2 []byte
+	ID               uint64
+	view             uint64 // current view number
+	status           MVBAStatus
+	currentViewInput []byte // v_i: input for current view (from previous view or initial value)
+	lockedValue      []byte // locked value in current view
+	lockedSigma1     []byte // sigma1 for locked value in current view
+	decidedValue     []byte // final decided value
+	decidedSigma2    []byte // final decided sigma2
 
-	// PB1 state
+	// PB1 state (current view)
 	pb1ValueReceived map[string]bool
 	pb1LockReceived  map[string]*FINALMsg // Store FINAL messages with lock proofs
 	pb1Values        map[string][]byte    // Store Wi data from PB1 value outputs
 
-	// PB2 state (after FINISH)
+	// PB2 state (current view)
 	pb2ValueReceived map[string]*FINISHMsg // Store FINISH messages with full information
 	pb2LockReceived  map[string]bool
 
-	// Leader election
+	// Leader election (shared across views)
 	leaderDecided bool
 	electedLeader uint64
 
-	// DONE messages
+	// DONE messages (shared across views)
 	doneReceived map[string]bool
 
-	// PreVote state
+	// PreVote state (current view)
 	prevoteReceived map[string]*PREVOTEMsg
 	prevoteYesCount int
 	prevoteNoCount  int
 
-	// Vote state
+	// Vote state (current view)
 	voteReceived map[string]*VOTEMsg
 	voteYesCount int
 	voteNoCount  int
 	stage2Shares map[string][]byte // Store Stage2Share from Vote-Yes messages for aggregating σ_2
 
-	// Halt state
+	// Halt state (current view)
 	haltReceived map[string]*HALTMsg
 	halted       bool
 	haltSent     bool // Track if we already sent HALT to avoid duplication

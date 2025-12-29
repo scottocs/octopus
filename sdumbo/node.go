@@ -2,6 +2,7 @@ package sdumbo
 
 import (
 	"crypto/ed25519"
+	"fmt"
 	"math"
 	"reflect"
 	"strconv"
@@ -57,10 +58,10 @@ type Node struct {
 	pbInstances map[uint64]*pb.ProvableBroadcaster
 	pbLock      sync.RWMutex
 
-	// SMVBA components
-	smvbaPB1Instances map[uint64]*pb.ProvableBroadcaster
-	smvbaPB2Instances map[uint64]*pb.ProvableBroadcaster
-	smvbaLEInstances  map[uint64]*le.LeaderElection
+	// SMVBA components (epoch -> view -> instance)
+	smvbaPB1Instances map[uint64]map[uint64]*pb.ProvableBroadcaster
+	smvbaPB2Instances map[uint64]map[uint64]*pb.ProvableBroadcaster
+	smvbaLEInstances  map[uint64]map[uint64]*le.LeaderElection
 	smvbaLock         sync.RWMutex
 
 	// Recovery
@@ -120,9 +121,9 @@ func NewNode(conf *config.Config) *Node {
 
 	n.mvbaInstances = make(map[uint64]*MVBAInstance)
 	n.pbInstances = make(map[uint64]*pb.ProvableBroadcaster)
-	n.smvbaPB1Instances = make(map[uint64]*pb.ProvableBroadcaster)
-	n.smvbaPB2Instances = make(map[uint64]*pb.ProvableBroadcaster)
-	n.smvbaLEInstances = make(map[uint64]*le.LeaderElection)
+	n.smvbaPB1Instances = make(map[uint64]map[uint64]*pb.ProvableBroadcaster)
+	n.smvbaPB2Instances = make(map[uint64]map[uint64]*pb.ProvableBroadcaster)
+	n.smvbaLEInstances = make(map[uint64]map[uint64]*le.LeaderElection)
 
 	n.recovery = &RecoveryState{
 		callHelpSent:  make(map[uint64]bool),
@@ -319,12 +320,12 @@ func (n *Node) getOrCreateMVBAInstance(epoch uint64) *MVBAInstance {
 		pb1ValueReceived: make(map[string]bool),
 		pb1LockReceived:  make(map[string]*FINALMsg),
 		pb1Values:        make(map[string][]byte),
-		pb2ValueReceived: make(map[string]*FINISHMsg), // Store complete FINISH messages
+		pb2ValueReceived: make(map[string]*FINISHMsg),
 		pb2LockReceived:  make(map[string]bool),
 		doneReceived:     make(map[string]bool),
 		prevoteReceived:  make(map[string]*PREVOTEMsg),
 		voteReceived:     make(map[string]*VOTEMsg),
-		stage2Shares:     make(map[string][]byte), // Store Stage2Share for aggregating σ_2
+		stage2Shares:     make(map[string][]byte),
 		haltReceived:     make(map[string]*HALTMsg),
 	}
 
@@ -332,12 +333,60 @@ func (n *Node) getOrCreateMVBAInstance(epoch uint64) *MVBAInstance {
 	return inst
 }
 
-// getOrCreateSMVBAPB1 returns or creates a PB1 instance for SMVBA
-func (n *Node) getOrCreateSMVBAPB1(epoch uint64) *pb.ProvableBroadcaster {
+// resetViewState resets the view-specific state when entering a new view
+// This should be called when view change occurs (after receiving 2f+1 Vote-No)
+// NOTE: Leader election is per-view, so we reset leaderDecided as well
+func (n *Node) resetViewState(mvbaInst *MVBAInstance) {
+	// Reset PB state (new PB instances will be created for new view)
+	mvbaInst.pb1ValueReceived = make(map[string]bool)
+	mvbaInst.pb1LockReceived = make(map[string]*FINALMsg)
+	mvbaInst.pb1Values = make(map[string][]byte)
+	mvbaInst.pb2ValueReceived = make(map[string]*FINISHMsg)
+	mvbaInst.pb2LockReceived = make(map[string]bool)
+
+	// Reset locked value for new view (will be set based on new view's input)
+	mvbaInst.lockedValue = nil
+	mvbaInst.lockedSigma1 = nil
+
+	// Reset leader election state (each view needs new election)
+	mvbaInst.doneReceived = make(map[string]bool)
+	mvbaInst.leaderDecided = false
+	mvbaInst.electedLeader = 0
+
+	// Reset PreVote state
+	mvbaInst.prevoteReceived = make(map[string]*PREVOTEMsg)
+	mvbaInst.prevoteYesCount = 0
+	mvbaInst.prevoteNoCount = 0
+
+	// Reset Vote state
+	mvbaInst.voteReceived = make(map[string]*VOTEMsg)
+	mvbaInst.voteYesCount = 0
+	mvbaInst.voteNoCount = 0
+	mvbaInst.stage2Shares = make(map[string][]byte)
+
+	// Reset Halt state
+	mvbaInst.haltReceived = make(map[string]*HALTMsg)
+	mvbaInst.halted = false
+	mvbaInst.haltSent = false
+
+	// Reset status to Finish (waiting for n-f FINISH messages)
+	mvbaInst.status = MVBAStatusFinish
+
+	n.logger.Debug("reset view state for new view",
+		"epoch", mvbaInst.ID,
+		"newView", mvbaInst.view)
+}
+
+// getOrCreateSMVBAPB1 returns or creates a PB1 instance for SMVBA (epoch, view)
+func (n *Node) getOrCreateSMVBAPB1(epoch uint64, view uint64) *pb.ProvableBroadcaster {
 	n.smvbaLock.Lock()
 	defer n.smvbaLock.Unlock()
 
-	if inst, exists := n.smvbaPB1Instances[epoch]; exists {
+	if _, exists := n.smvbaPB1Instances[epoch]; !exists {
+		n.smvbaPB1Instances[epoch] = make(map[uint64]*pb.ProvableBroadcaster)
+	}
+
+	if inst, exists := n.smvbaPB1Instances[epoch][view]; exists {
 		return inst
 	}
 
@@ -346,7 +395,7 @@ func (n *Node) getOrCreateSMVBAPB1(epoch uint64) *pb.ProvableBroadcaster {
 
 	inst := pb.NewPBer(
 		n.name,
-		"sDumbo-r"+strconv.FormatUint(epoch, 10)+"-smvba-pb1-"+n.name,
+		"sDumbo-r"+strconv.FormatUint(epoch, 10)+"-v"+strconv.FormatUint(view, 10)+"-smvba-pb1-"+n.name,
 		local,
 		n.clusterAddr,
 		n.clusterPort,
@@ -358,16 +407,20 @@ func (n *Node) getOrCreateSMVBAPB1(epoch uint64) *pb.ProvableBroadcaster {
 		n.tsPrivateKey,
 	)
 
-	n.smvbaPB1Instances[epoch] = inst
+	n.smvbaPB1Instances[epoch][view] = inst
 	return inst
 }
 
-// getOrCreateSMVBAPB2 returns or creates a PB2 instance for SMVBA
-func (n *Node) getOrCreateSMVBAPB2(epoch uint64) *pb.ProvableBroadcaster {
+// getOrCreateSMVBAPB2 returns or creates a PB2 instance for SMVBA (epoch, view)
+func (n *Node) getOrCreateSMVBAPB2(epoch uint64, view uint64) *pb.ProvableBroadcaster {
 	n.smvbaLock.Lock()
 	defer n.smvbaLock.Unlock()
 
-	if inst, exists := n.smvbaPB2Instances[epoch]; exists {
+	if _, exists := n.smvbaPB2Instances[epoch]; !exists {
+		n.smvbaPB2Instances[epoch] = make(map[uint64]*pb.ProvableBroadcaster)
+	}
+
+	if inst, exists := n.smvbaPB2Instances[epoch][view]; exists {
 		return inst
 	}
 
@@ -376,7 +429,7 @@ func (n *Node) getOrCreateSMVBAPB2(epoch uint64) *pb.ProvableBroadcaster {
 
 	inst := pb.NewPBer(
 		n.name,
-		"sDumbo-r"+strconv.FormatUint(epoch, 10)+"-smvba-pb2-"+n.name,
+		"sDumbo-r"+strconv.FormatUint(epoch, 10)+"-v"+strconv.FormatUint(view, 10)+"-smvba-pb2-"+n.name,
 		local,
 		n.clusterAddr,
 		n.clusterPort,
@@ -388,16 +441,20 @@ func (n *Node) getOrCreateSMVBAPB2(epoch uint64) *pb.ProvableBroadcaster {
 		n.tsPrivateKey,
 	)
 
-	n.smvbaPB2Instances[epoch] = inst
+	n.smvbaPB2Instances[epoch][view] = inst
 	return inst
 }
 
-// getOrCreateSMVBALE returns or creates a leader election instance for SMVBA
-func (n *Node) getOrCreateSMVBALE(epoch uint64) *le.LeaderElection {
+// getOrCreateSMVBALE returns or creates a leader election instance for SMVBA (epoch, view)
+func (n *Node) getOrCreateSMVBALE(epoch uint64, view uint64) *le.LeaderElection {
 	n.smvbaLock.Lock()
 	defer n.smvbaLock.Unlock()
 
-	if inst, exists := n.smvbaLEInstances[epoch]; exists {
+	if _, exists := n.smvbaLEInstances[epoch]; !exists {
+		n.smvbaLEInstances[epoch] = make(map[uint64]*le.LeaderElection)
+	}
+
+	if inst, exists := n.smvbaLEInstances[epoch][view]; exists {
 		return inst
 	}
 
@@ -406,7 +463,7 @@ func (n *Node) getOrCreateSMVBALE(epoch uint64) *le.LeaderElection {
 
 	inst := le.NewLeaderElection(
 		n.name,
-		"sDumbo-r"+strconv.FormatUint(epoch, 10)+"-smvba-le-"+n.name,
+		"sDumbo-r"+strconv.FormatUint(epoch, 10)+"-v"+strconv.FormatUint(view, 10)+"-smvba-le-"+n.name,
 		local,
 		n.clusterAddr,
 		n.clusterPort,
@@ -418,8 +475,57 @@ func (n *Node) getOrCreateSMVBALE(epoch uint64) *le.LeaderElection {
 		n.tsPrivateKey,
 	)
 
-	n.smvbaLEInstances[epoch] = inst
+	n.smvbaLEInstances[epoch][view] = inst
 	return inst
+}
+
+// extractEpochViewFromPBName extracts epoch and view from PB name
+// Expected format: "sDumbo-r{epoch}-v{view}-smvba-pb1-{nodeName}"
+// or "sDumbo-r{epoch}-v{view}-smvba-pb2-{nodeName}"
+func extractEpochViewFromPBName(pbname string) (epoch uint64, view uint64, err error) {
+	const prefix = "sDumbo-r"
+	idx := 0
+	for idx <= len(pbname)-len(prefix) {
+		if pbname[idx:idx+len(prefix)] == prefix {
+			break
+		}
+		idx++
+	}
+
+	if idx > len(pbname)-len(prefix) {
+		return 0, 0, fmt.Errorf("invalid PB name format: %s", pbname)
+	}
+
+	// Parse "r{epoch}-v{view}"
+	if _, err := fmt.Sscanf(pbname[idx+len(prefix):], "%d-v%d", &epoch, &view); err != nil {
+		return 0, 0, fmt.Errorf("failed to parse epoch and view from PB name %s: %v", pbname, err)
+	}
+
+	return epoch, view, nil
+}
+
+// extractEpochViewFromLEName extracts epoch and view from LE name
+// Expected format: "sDumbo-r{epoch}-v{view}-smvba-le-{nodeName}"
+func extractEpochViewFromLEName(lename string) (epoch uint64, view uint64, err error) {
+	const prefix = "sDumbo-r"
+	idx := 0
+	for idx <= len(lename)-len(prefix) {
+		if lename[idx:idx+len(prefix)] == prefix {
+			break
+		}
+		idx++
+	}
+
+	if idx > len(lename)-len(prefix) {
+		return 0, 0, fmt.Errorf("invalid LE name format: %s", lename)
+	}
+
+	// Parse "r{epoch}-v{view}"
+	if _, err := fmt.Sscanf(lename[idx+len(prefix):], "%d-v%d", &epoch, &view); err != nil {
+		return 0, 0, fmt.Errorf("failed to parse epoch and view from LE name %s: %v", lename, err)
+	}
+
+	return epoch, view, nil
 }
 
 // NewBlock creates a new block for the given epoch
