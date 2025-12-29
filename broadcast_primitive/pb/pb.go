@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/hashicorp/go-hclog"
@@ -207,6 +208,13 @@ func (p *ProvableBroadcaster) HandlePBValMsg(priKey ed25519.PrivateKey, msg *VAL
 		return errors.New("nil VAL message")
 	}
 
+	// Verify message belongs to this instance (compare prefix without node identifier)
+	msgNodeIdx := strings.LastIndex(msg.Pbname, "-node")
+	myNodeIdx := strings.LastIndex(p.pbName, "-node")
+	if msgNodeIdx == -1 || myNodeIdx == -1 || msg.Pbname[:msgNodeIdx] != p.pbName[:myNodeIdx] {
+		return nil // Silently ignore messages for other instances
+	}
+
 	if !ValueValidation(p.pbName, msg.DataSN, msg.Data, msg.Proof) {
 		p.logger.Debug("value validation failed", "proposer", msg.Proposer, "DataSN", msg.DataSN)
 		return nil
@@ -262,6 +270,14 @@ func (p *ProvableBroadcaster) HandlePBEchoMsg(msg *ECHOMsg) error {
 	if msg == nil {
 		return errors.New("nil ECHO message")
 	}
+
+	// Verify message belongs to this instance (compare prefix without node identifier)
+	msgNodeIdx := strings.LastIndex(msg.Pbname, "-node")
+	myNodeIdx := strings.LastIndex(p.pbName, "-node")
+	if msgNodeIdx == -1 || myNodeIdx == -1 || msg.Pbname[:msgNodeIdx] != p.pbName[:myNodeIdx] {
+		return nil // Silently ignore messages for other instances
+	}
+
 	if msg.Proposer != p.name {
 		return nil
 	}

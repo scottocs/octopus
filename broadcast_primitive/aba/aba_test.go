@@ -132,10 +132,11 @@ func TestABA4Nodes(t *testing.T) {
 	for i := 0; i < n; i++ {
 		pri, _ := sign.GenED25519Keys()
 		pris[i] = pri
-		name := "node-" + strconv.Itoa(i)
+		name := "node" + strconv.Itoa(i)
+		abaName := "test-aba-node" + strconv.Itoa(i)
 		abas[i] = NewABA(
 			name,
-			name+"-test-aba",
+			abaName,
 			addrs[i],
 			clusterAddr,
 			clusterPort,
@@ -259,10 +260,11 @@ func TestABA4NodesParallel(t *testing.T) {
 	for i := 0; i < n; i++ {
 		pri, _ := sign.GenED25519Keys()
 		pris[i] = pri
-		name := "node-" + strconv.Itoa(i)
+		name := "node" + strconv.Itoa(i)
+		abaName := "test-aba-node" + strconv.Itoa(i)
 		abas[i] = NewABA(
 			name,
-			name+"-test-aba",
+			abaName,
 			addrs[i],
 			clusterAddr,
 			clusterPort,

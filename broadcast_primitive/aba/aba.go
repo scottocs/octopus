@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/hashicorp/go-hclog"
@@ -338,6 +339,12 @@ func (a *AsynchronousBinaryAgreement) broadcastCOINShare(id ABAInstanceID, r uin
 
 // Handlers
 func (a *AsynchronousBinaryAgreement) HandleBVALMsg(msg *BVALMsg) {
+	// Extract prefix without node identifier
+	msgNodeIdx := strings.LastIndex(msg.Abaname, "-node")
+	myNodeIdx := strings.LastIndex(a.abaName, "-node")
+	if msgNodeIdx == -1 || myNodeIdx == -1 || msg.Abaname[:msgNodeIdx] != a.abaName[:myNodeIdx] {
+		return
+	}
 	a.lock.Lock()
 	id := ABAInstanceID{Start: msg.Start, End: msg.End}
 	if a.decided[id] {
@@ -386,6 +393,12 @@ func (a *AsynchronousBinaryAgreement) HandleBVALMsg(msg *BVALMsg) {
 }
 
 func (a *AsynchronousBinaryAgreement) HandleAUXMsg(msg *AUXMsg) {
+	// Extract prefix without node identifier
+	msgNodeIdx := strings.LastIndex(msg.Abaname, "-node")
+	myNodeIdx := strings.LastIndex(a.abaName, "-node")
+	if msgNodeIdx == -1 || myNodeIdx == -1 || msg.Abaname[:msgNodeIdx] != a.abaName[:myNodeIdx] {
+		return
+	}
 	a.lock.Lock()
 	id := ABAInstanceID{Start: msg.Start, End: msg.End}
 	if a.decided[id] {
@@ -430,6 +443,12 @@ func (a *AsynchronousBinaryAgreement) HandleAUXMsg(msg *AUXMsg) {
 }
 
 func (a *AsynchronousBinaryAgreement) HandleCONFMsg(msg *CONFMsg) {
+	// Extract prefix without node identifier
+	msgNodeIdx := strings.LastIndex(msg.Abaname, "-node")
+	myNodeIdx := strings.LastIndex(a.abaName, "-node")
+	if msgNodeIdx == -1 || myNodeIdx == -1 || msg.Abaname[:msgNodeIdx] != a.abaName[:myNodeIdx] {
+		return
+	}
 	a.lock.Lock()
 	id := ABAInstanceID{Start: msg.Start, End: msg.End}
 	if a.decided[id] {
@@ -531,6 +550,12 @@ func (a *AsynchronousBinaryAgreement) tryCompleteRound(id ABAInstanceID, r uint6
 
 // HandleCOINShare processes TBLS partial signatures for the common coin of round r.
 func (a *AsynchronousBinaryAgreement) HandleCOINShare(msg *COINSHAREMsg) {
+	// Extract prefix without node identifier
+	msgNodeIdx := strings.LastIndex(msg.Abaname, "-node")
+	myNodeIdx := strings.LastIndex(a.abaName, "-node")
+	if msgNodeIdx == -1 || myNodeIdx == -1 || msg.Abaname[:msgNodeIdx] != a.abaName[:myNodeIdx] {
+		return
+	}
 	a.lock.Lock()
 	id := ABAInstanceID{Start: msg.Start, End: msg.End}
 	if a.decided[id] {
@@ -580,6 +605,12 @@ func (a *AsynchronousBinaryAgreement) HandleCOINShare(msg *COINSHAREMsg) {
 
 // HandleDECIDE receives a decision announcement.
 func (a *AsynchronousBinaryAgreement) HandleDECIDE(msg *DECIDEMsg) {
+	// Extract prefix without node identifier
+	msgNodeIdx := strings.LastIndex(msg.Abaname, "-node")
+	myNodeIdx := strings.LastIndex(a.abaName, "-node")
+	if msgNodeIdx == -1 || myNodeIdx == -1 || msg.Abaname[:msgNodeIdx] != a.abaName[:myNodeIdx] {
+		return
+	}
 	// Finalize decision upon receiving DECIDE message
 	// a.lock.Lock()
 	// id := ABAInstanceID{Start: msg.Start, End: msg.End}

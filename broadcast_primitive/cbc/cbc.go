@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/hashicorp/go-hclog"
@@ -187,6 +188,13 @@ func (c *ConsistentBroadcaster) BroadcastVALMsg(priKey ed25519.PrivateKey, dataS
 
 // HandleCBCValMsg: upon receiving VAL from proposer, sign and send ECHO back to proposer only.
 func (c *ConsistentBroadcaster) HandleCBCValMsg(priKey ed25519.PrivateKey, msg *VALMsg) error {
+	// Verify message belongs to this instance (compare prefix without node identifier)
+	msgNodeIdx := strings.LastIndex(msg.Cbcname, "-node")
+	myNodeIdx := strings.LastIndex(c.cbcName, "-node")
+	if msgNodeIdx == -1 || myNodeIdx == -1 || msg.Cbcname[:msgNodeIdx] != c.cbcName[:myNodeIdx] {
+		return nil // Silently ignore messages for other instances
+	}
+
 	// compute digest to sign
 	digestBytes, err := c.echoDigestBytes(msg.Proposer, msg.DataSN, msg.Data)
 	if err != nil {
@@ -237,6 +245,13 @@ func (c *ConsistentBroadcaster) HandleCBCValMsg(priKey ed25519.PrivateKey, msg *
 
 // HandleCBCEchoMsg: proposer collects partial signatures; once quorum achieved, assemble and broadcast FINAL to all.
 func (c *ConsistentBroadcaster) HandleCBCEchoMsg(priKey ed25519.PrivateKey, msg *ECHOMsg) error {
+	// Verify message belongs to this instance (compare prefix without node identifier)
+	msgNodeIdx := strings.LastIndex(msg.Cbcname, "-node")
+	myNodeIdx := strings.LastIndex(c.cbcName, "-node")
+	if msgNodeIdx == -1 || myNodeIdx == -1 || msg.Cbcname[:msgNodeIdx] != c.cbcName[:myNodeIdx] {
+		return nil // Silently ignore messages for other instances
+	}
+
 	// only proposer for this instance should aggregate
 	if msg.Proposer != c.name {
 		// ignore echoes not addressed to us
@@ -336,6 +351,13 @@ func (c *ConsistentBroadcaster) broadcastFINAL(priKey ed25519.PrivateKey, dataSN
 
 // HandleCBCFinalMsg: upon receiving FINAL with a valid aggregated TS signature, deliver data.
 func (c *ConsistentBroadcaster) HandleCBCFinalMsg(msg *FINALMsg) error {
+	// Verify message belongs to this instance (compare prefix without node identifier)
+	msgNodeIdx := strings.LastIndex(msg.Cbcname, "-node")
+	myNodeIdx := strings.LastIndex(c.cbcName, "-node")
+	if msgNodeIdx == -1 || myNodeIdx == -1 || msg.Cbcname[:msgNodeIdx] != c.cbcName[:myNodeIdx] {
+		return nil // Silently ignore messages for other instances
+	}
+
 	// verify TS signature over the same digest
 	digestBytes, err := c.echoDigestBytes(msg.Proposer, msg.DataSN, msg.Data)
 	if err != nil {

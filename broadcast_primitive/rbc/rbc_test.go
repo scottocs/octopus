@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -18,8 +19,8 @@ const (
 )
 
 var rbcMsgTypes = RbcMsgType{
-	"VAL":  rbcVALTag,
-	"ECHO": rbcECHOTag,
+	"VAL":   rbcVALTag,
+	"ECHO":  rbcECHOTag,
 	"READY": rbcREADYTag,
 }
 
@@ -90,6 +91,13 @@ func TestRBC4Nodes(t *testing.T) {
 		cluster[a] = uint8(i)
 	}
 
+	// name to index mapping for dispatcher
+	nameToIdx := make(map[string]uint8, n)
+	for i := 0; i < n; i++ {
+		name := "node" + strconv.Itoa(i)
+		nameToIdx[name] = uint8(i)
+	}
+
 	// keys and rbc instances
 	pris := make([]ed25519.PrivateKey, n)
 	rbcers := make([]*ReliableBroadcaster, n)
@@ -99,8 +107,9 @@ func TestRBC4Nodes(t *testing.T) {
 	for i := 0; i < n; i++ {
 		pri, _ := sign.GenED25519Keys()
 		pris[i] = pri
-		name := addrs[i] // use address as node identity for mapping Sender -> index
-		rbcers[i] = NewRBCer(name, "test-rbc", addrs[i], cluster, rbcMsgTypes, transports[i], f, n, 4)
+		name := "node" + strconv.Itoa(i)
+		rbcName := "test-rbc-node" + strconv.Itoa(i)
+		rbcers[i] = NewRBCer(name, rbcName, addrs[i], cluster, rbcMsgTypes, transports[i], f, n, 4)
 	}
 
 	// Simulate one crashed (silent) node: do NOT start its dispatcher.
@@ -109,7 +118,7 @@ func TestRBC4Nodes(t *testing.T) {
 		if i == crashedIdx {
 			continue
 		}
-		startDispatcher(ctx, rbcers[i], transports[i], pris[i], cluster)
+		startDispatcher(ctx, rbcers[i], transports[i], pris[i], nameToIdx)
 	}
 
 	// proposer broadcasts from a correct node

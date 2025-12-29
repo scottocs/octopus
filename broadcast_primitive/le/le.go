@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/hashicorp/go-hclog"
@@ -161,6 +162,13 @@ func (l *LeaderElection) StartElection(priKey ed25519.PrivateKey, instanceID uin
 func (l *LeaderElection) HandleShareMsg(msg *SHAREMsg) error {
 	if msg == nil {
 		return errors.New("nil SHARE message")
+	}
+
+	// Verify message belongs to this instance (compare prefix without node identifier)
+	msgNodeIdx := strings.LastIndex(msg.Lename, "-node")
+	myNodeIdx := strings.LastIndex(l.leName, "-node")
+	if msgNodeIdx == -1 || myNodeIdx == -1 || msg.Lename[:msgNodeIdx] != l.leName[:myNodeIdx] {
+		return nil // Silently ignore messages for other instances
 	}
 
 	l.lock.Lock()

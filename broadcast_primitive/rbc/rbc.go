@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"errors"
+	"strings"
 	"sync"
 
 	"github.com/hashicorp/go-hclog"
@@ -154,6 +155,13 @@ func (rbcer *ReliableBroadcaster) BroadcastVALMsg(priKey ed25519.PrivateKey, dat
 }
 
 func (rbcer *ReliableBroadcaster) HandleRBCValMsg(priKey ed25519.PrivateKey, msg *VALMsg) error {
+	// Verify message belongs to this instance (compare prefix without node identifier)
+	msgNodeIdx := strings.LastIndex(msg.Rbcname, "-node")
+	myNodeIdx := strings.LastIndex(rbcer.rbcName, "-node")
+	if msgNodeIdx == -1 || myNodeIdx == -1 || msg.Rbcname[:msgNodeIdx] != rbcer.rbcName[:myNodeIdx] {
+		return nil // Silently ignore messages for other instances
+	}
+
 	connPool := rbcer.connPool
 
 	// phase 2: broadcast the 'ECHO' msgs
@@ -234,6 +242,13 @@ func (rbcer *ReliableBroadcaster) InitMapStructures(dataSN uint64, proposer stri
 
 // To be repaired: the `index` should be protected by Merkle tree
 func (rbcer *ReliableBroadcaster) HandleRBCEchoMsg(priKey ed25519.PrivateKey, index int, msg *ECHOMsg) error {
+	// Verify message belongs to this instance (compare prefix without node identifier)
+	msgNodeIdx := strings.LastIndex(msg.Rbcname, "-node")
+	myNodeIdx := strings.LastIndex(rbcer.rbcName, "-node")
+	if msgNodeIdx == -1 || myNodeIdx == -1 || msg.Rbcname[:msgNodeIdx] != rbcer.rbcName[:myNodeIdx] {
+		return nil // Silently ignore messages for other instances
+	}
+
 	if len(msg.MerkleBranch) == 0 {
 		rbcer.logger.Error("merkle branch is empty", "node", rbcer.name, "dataSN", msg.DataSN,
 			"proposer", msg.Proposer, "sender", msg.Sender)
@@ -384,6 +399,13 @@ func (rbcer *ReliableBroadcaster) BroadcastReadyMsg(priKey ed25519.PrivateKey, d
 }
 
 func (rbcer *ReliableBroadcaster) HandleRBCReadyMsg(priKey ed25519.PrivateKey, msg *READYMsg) error {
+	// Verify message belongs to this instance (compare prefix without node identifier)
+	msgNodeIdx := strings.LastIndex(msg.Rbcname, "-node")
+	myNodeIdx := strings.LastIndex(rbcer.rbcName, "-node")
+	if msgNodeIdx == -1 || myNodeIdx == -1 || msg.Rbcname[:msgNodeIdx] != rbcer.rbcName[:myNodeIdx] {
+		return nil // Silently ignore messages for other instances
+	}
+
 	rbcer.logger.Debug("Receive a ready message", "node", rbcer.name, "dataID", msg.DataSN,
 		"proposer", msg.Proposer)
 	rbcer.cacheLock.Lock()
