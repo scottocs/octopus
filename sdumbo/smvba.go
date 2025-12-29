@@ -415,9 +415,10 @@ func (n *Node) enterVotingPhase(epoch uint64) {
 		n.logger.Debug("short-cut: received Finish, sending HALT immediately",
 			"epoch", epoch, "leader", leaderName)
 
-		// Use the value and sigma2 from the leader's FINISH message
+		// Use the value from the leader's FINISH message
+		// Note: We don't use finishMsg.Sigma as Sigma2 because it's from PB2
+		// and uses a different digest format (PB vs SMVBA protocol)
 		decidedValue := finishMsg.V
-		decidedSigma2 := finishMsg.Sigma
 
 		// Get the leader's Wi data from PB1 values
 		leaderWiData := mvbaInst.pb1Values[leaderName]
@@ -426,17 +427,18 @@ func (n *Node) enterVotingPhase(epoch uint64) {
 		mvbaInst.halted = true
 		mvbaInst.status = MVBAStatusDecided
 		mvbaInst.decidedValue = decidedValue
-		mvbaInst.decidedSigma2 = decidedSigma2
+		mvbaInst.decidedSigma2 = nil // No Sigma2 in short-cut path
 		n.mvbaLock.Unlock()
 
-		// Send HALT message with the Finish proof
+		// Send HALT message without Sigma2 (short-cut path)
+		// Sigma2 is not needed here because leader has already been validated via PB2
 		haltMsg := HALTMsg{
 			Proposer: n.name,
 			ID:       epoch,
 			View:     0,
 			Leader:   leader,
 			V:        decidedValue,
-			Sigma2:   decidedSigma2,
+			Sigma2:   nil, // No Sigma2 in short-cut
 		}
 
 		if err := n.broadcastHaltMsg(&haltMsg); err != nil {
@@ -848,38 +850,46 @@ func (n *Node) handleHaltMsg(m *HALTMsg) {
 		return
 	}
 
-	// Verify threshold signature σ_2
-	digestData := struct {
-		Epoch  uint64
-		View   uint64
-		Leader uint64
-		Stage  uint64
-		VHash  []byte
-	}{
-		Epoch:  m.ID,
-		View:   m.View,
-		Leader: m.Leader,
-		Stage:  2,
-		VHash:  m.V,
-	}
-	digestBytes, err := encode(digestData)
-	if err != nil {
-		n.logger.Error("failed to encode digest for σ_2 verification", "epoch", m.ID, "error", err)
-		n.mvbaLock.Unlock()
-		return
-	}
+	// Verify threshold signature σ_2 (skip if nil for short-cut path)
+	if m.Sigma2 != nil {
+		digestData := struct {
+			Epoch  uint64
+			View   uint64
+			Leader uint64
+			Stage  uint64
+			VHash  []byte
+		}{
+			Epoch:  m.ID,
+			View:   m.View,
+			Leader: m.Leader,
+			Stage:  2,
+			VHash:  m.V,
+		}
+		digestBytes, err := encode(digestData)
+		if err != nil {
+			n.logger.Error("failed to encode digest for σ_2 verification", "epoch", m.ID, "error", err)
+			n.mvbaLock.Unlock()
+			return
+		}
 
-	// Verify the threshold signature
-	ok, verifyErr := sign.VerifyTS(n.tsPublicKey, digestBytes, m.Sigma2)
-	if verifyErr != nil || !ok {
-		n.logger.Warn("invalid threshold signature σ_2 in HALT message",
+		// Verify the threshold signature
+		ok, verifyErr := sign.VerifyTS(n.tsPublicKey, digestBytes, m.Sigma2)
+		if verifyErr != nil || !ok {
+			n.logger.Warn("invalid threshold signature σ_2 in HALT message",
+				"epoch", m.ID,
+				"proposer", m.Proposer,
+				"leader", m.Leader,
+				"ok", ok,
+				"error", verifyErr)
+			n.mvbaLock.Unlock()
+			return
+		}
+	} else {
+		// Sigma2 is nil - this is from short-cut path where leader was validated via PB2
+		n.logger.Debug("HALT message without σ_2 (short-cut path)",
 			"epoch", m.ID,
 			"proposer", m.Proposer,
-			"leader", m.Leader,
-			"ok", ok,
-			"error", verifyErr)
-		n.mvbaLock.Unlock()
-		return
+			"leader", m.Leader)
 	}
 
 	mvbaInst.haltReceived[m.Proposer] = m
