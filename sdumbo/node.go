@@ -161,7 +161,6 @@ func (n *Node) RunLoop() {
 
 	// Wait for all blocks to commit
 	n.waitUntilAllBlocksCommitted()
-	n.statisticsFinish <- true
 
 	// Calculate statistics
 	n.lock.Lock()
@@ -188,6 +187,8 @@ func (n *Node) RunLoop() {
 
 	n.logger.Info("the average", "latency", latency, "throughput", throughput)
 	n.logger.Info("the total commit", "block number", blockNum, "time", pastTime)
+
+	n.statisticsFinish <- true
 }
 
 func (n *Node) waitUntilAllBlocksCommitted() {

@@ -147,7 +147,6 @@ func (n *Node) RunLoopBlockEveryHeight() {
 	}
 	// wait until every proposer reaches the final height and all heights are filled
 	n.waitUntilAllBlocksCommitted()
-	n.statisticsFinish <- true
 
 	n.lock.Lock()
 	commitCount := len(n.commitTime)
@@ -173,6 +172,7 @@ func (n *Node) RunLoopBlockEveryHeight() {
 
 	n.logger.Info("the average", "latency", latency, "throughput", throughPut)
 	n.logger.Info("the total commit", "block number", blockNum, "time", pastTime)
+	n.statisticsFinish <- true
 }
 
 // NOTE - Producer are blocked only when space is full

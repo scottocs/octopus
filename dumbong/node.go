@@ -207,7 +207,7 @@ func (n *Node) BroadcastProcess() {
 		}
 
 		// Check if we've produced enough blocks (rounds limit)
-		if n.rounds > 0 && slot >= uint64(n.rounds) {
+		if n.rounds >= 0 && slot > uint64(n.rounds) {
 			return
 		}
 
@@ -243,7 +243,8 @@ func (n *Node) BroadcastProcess() {
 func (n *Node) AgreementProcess() {
 	n.logger.Info("starting agreement process")
 
-	maxEpochs := uint64(n.rounds) // Agreement should run for 'rounds' epochs/slots
+	maxEpochs := uint64(n.rounds) + 1 // Agreement should run for 'rounds'+1 epochs/slots (from 0 to rounds)
+	epochsCompleted := uint64(0)
 
 	// Wait for initial setup
 	//time.Sleep(2 * time.Second)
@@ -251,17 +252,12 @@ func (n *Node) AgreementProcess() {
 	for {
 		select {
 		case <-n.stopChan:
-			n.statisticsFinish <- true
+			// Calculate statistics before exiting
+			n.calculateAndLogStatistics()
+			//n.statisticsFinish <- true
 			return
 
 		case readyEpoch := <-n.epochReady:
-			// Check if we've completed all expected epochs
-			if n.rounds > 0 && readyEpoch >= maxEpochs {
-				n.logger.Info("completed all epochs", "totalEpochs", readyEpoch)
-				n.statisticsFinish <- true
-				return
-			}
-
 			// Start SMVBA for the ready epoch
 			n.broadcastLock.RLock()
 			epochBlocks := n.receivedBlocks[readyEpoch]
@@ -273,6 +269,16 @@ func (n *Node) AgreementProcess() {
 
 				// Wait for this epoch to complete before moving to next
 				<-n.nextEpoch
+				epochsCompleted++
+
+				// Check if we've completed all expected epochs
+				if n.rounds >= 0 && epochsCompleted >= maxEpochs {
+					n.logger.Info("completed all epochs", "totalEpochs", epochsCompleted)
+					// Calculate statistics before exiting
+					n.calculateAndLogStatistics()
+					//n.statisticsFinish <- true
+					return
+				}
 			}
 		}
 	}
@@ -320,7 +326,7 @@ func (n *Node) commitBlock(epoch uint64, block *Block) {
 	n.stats.blockLatencies = append(n.stats.blockLatencies, latency)
 	n.stats.commitTimes = append(n.stats.commitTimes, time.Now().UnixNano())
 
-	n.logger.Info("committed block", "epoch", epoch, "proposer", block.Proposer)
+	n.logger.Debug("committed block", "epoch", epoch, "proposer", block.Proposer)
 }
 
 // getOrCreateMVBAInstance returns or creates an MVBA instance for the given epoch
@@ -639,4 +645,37 @@ func (n *Node) resetViewState(mvbaInst *MVBAInstance) {
 	mvbaInst.status = MVBAStatusFinish
 
 	n.logger.Debug("reset view state for new view", "epoch", mvbaInst.ID, "newView", mvbaInst.view)
+}
+
+// calculateAndLogStatistics calculates and logs performance metrics
+func (n *Node) calculateAndLogStatistics() {
+	start := n.stats.startTime.UnixNano()
+
+	// Calculate statistics
+	n.lock.Lock()
+	commitCount := len(n.stats.commitTimes)
+	blockNum := len(n.stats.blockLatencies)
+	if commitCount == 0 || blockNum == 0 {
+		n.lock.Unlock()
+		n.logger.Warn("no committed blocks; skipping metrics", "rounds", n.rounds)
+		return
+	}
+	end := n.stats.commitTimes[commitCount-1]
+	totalTime := int64(0)
+	for _, t := range n.stats.blockLatencies {
+		totalTime += t
+	}
+	n.lock.Unlock()
+
+	pastTime := float64(end-start) / 1e9
+	if pastTime <= 0 {
+		pastTime = 1
+	}
+	throughput := float64(blockNum*n.batchSize) / pastTime
+	latency := float64(totalTime) / 1e9 / float64(blockNum)
+
+	n.logger.Info("the average", "latency", latency, "throughput", throughput)
+	n.logger.Info("the total commit", "block number", blockNum, "time", pastTime)
+
+	n.statisticsFinish <- true
 }

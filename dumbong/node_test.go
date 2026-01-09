@@ -105,8 +105,7 @@ func cleanupDumboNG(nodes []*Node) {
 // TestDumboNG4NodesBasic tests basic functionality with 4 nodes for 1 round
 func TestDumboNG4NodesBasic(t *testing.T) {
 	// logLevel=1 (Debug level) to see protocol execution details
-	rounds := 2
-	nodes := setupDumboNGNodes(1, 10, rounds)
+	nodes := setupDumboNGNodes(3, 100, 100)
 
 	// Start all nodes
 	for i := 0; i < 4; i++ {
@@ -114,71 +113,20 @@ func TestDumboNG4NodesBasic(t *testing.T) {
 		go nodes[i].Start()
 	}
 
-	// Wait for rounds to complete
-	// Monitor each node until they have decided at least 'rounds' epochs
-	// Each epoch needs n-f blocks from different nodes
-	targetEpochs := rounds
+	// Wait for all nodes to finish with timeout
 	done := make(chan bool, 1)
-
 	go func() {
-		ticker := time.NewTicker(500 * time.Millisecond)
-		defer ticker.Stop()
-
-		for {
-			<-ticker.C
-			allNodesReady := true
-
-			for i := 0; i < 4; i++ {
-				nodes[i].mvbaLock.RLock()
-				decidedCount := 0
-				for _, mvba := range nodes[i].mvbaInstances {
-					if mvba.status == MVBAStatusDecided {
-						decidedCount++
-					}
-				}
-				nodes[i].mvbaLock.RUnlock()
-
-				if decidedCount < targetEpochs {
-					allNodesReady = false
-					break
-				}
-			}
-
-			if allNodesReady {
-				done <- true
-				return
-			}
+		for i := 0; i < 4; i++ {
+			<-nodes[i].statisticsFinish
 		}
+		done <- true
 	}()
 
-	// Wait for completion or timeout
 	select {
 	case <-done:
-		fmt.Printf("All nodes completed %d epochs\n", targetEpochs)
+		// Test completed successfully
 	case <-time.After(60 * time.Second):
 		t.Fatal("Test timed out after 60 seconds")
-	}
-
-	// Print statistics for each node
-	for i := 0; i < 4; i++ {
-		nodes[i].mvbaLock.RLock()
-		decidedCount := 0
-		for _, mvba := range nodes[i].mvbaInstances {
-			if mvba.status == MVBAStatusDecided {
-				decidedCount++
-			}
-		}
-		nodes[i].mvbaLock.RUnlock()
-
-		nodes[i].lock.RLock()
-		committedBlocks := len(nodes[i].stats.blockLatencies)
-		nodes[i].lock.RUnlock()
-
-		fmt.Printf("Node %d: %d epochs decided, %d blocks committed\n", i, decidedCount, committedBlocks)
-
-		if decidedCount < targetEpochs {
-			t.Errorf("Node %d: Expected at least %d decided epochs, got %d", i, targetEpochs, decidedCount)
-		}
 	}
 
 	cleanupDumboNG(nodes)
