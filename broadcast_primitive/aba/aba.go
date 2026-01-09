@@ -612,24 +612,21 @@ func (a *AsynchronousBinaryAgreement) HandleDECIDE(msg *DECIDEMsg) {
 		return
 	}
 	// Finalize decision upon receiving DECIDE message
-	// a.lock.Lock()
-	// id := ABAInstanceID{Start: msg.Start, End: msg.End}
-	// if a.decided[id] {
-	// 	a.lock.Unlock()
-	// 	return
-	// }
-	// a.decided[id] = true
-	// val := msg.Value
-	// if _, ok := a.decisionOnce[id]; !ok {
-	// 	a.decisionOnce[id] = &sync.Once{}
-	// }
-	// a.decisionOnce[id].Do(func() {
-	// 	d := Decision{Start: id.Start, End: id.End, Value: val}
-	// 	go func() { a.decideCh <- d }()
-	// 	a.logger.Debug(a.name, "finalized decision", val, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
-
-	// })
-	// a.lock.Unlock()
-
-	// TODO: what if DECIDE has arrived but we haven't reached a consensus?
+	a.lock.Lock()
+	id := ABAInstanceID{Start: msg.Start, End: msg.End}
+	if a.decided[id] {
+		a.lock.Unlock()
+		return
+	}
+	a.decided[id] = true
+	val := msg.Value
+	if _, ok := a.decisionOnce[id]; !ok {
+		a.decisionOnce[id] = &sync.Once{}
+	}
+	a.decisionOnce[id].Do(func() {
+		d := Decision{Start: id.Start, End: id.End, Value: val}
+		go func() { a.decideCh <- d }()
+		a.logger.Debug("finalized from DECIDE", "decision", val, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
+	})
+	a.lock.Unlock()
 }

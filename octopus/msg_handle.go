@@ -195,9 +195,6 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 	if allRQCReceived && !abaAlreadyStarted {
 		// Mark as started before releasing lock
 		n.abaStarted[block.BlockHeight_k] = true
-		if block.BlockHeight_k >= 98 {
-			n.logger.Debug("starting ABA for height", "height", block.BlockHeight_k, "proposer", block.BlockHeight_i, "node", n.name)
-		}
 	}
 	n.lock.Unlock()
 
@@ -231,6 +228,8 @@ func (n *Node) onABADecided(decision aba.Decision) {
 	blockHeight_i_end := decision.End % uint64(n.nodeNum)
 
 	if !decision.Value {
+		n.logger.Info("ABA decided false for blocks", "height", blockHeight_k,
+			"startIndex", blockHeight_i_start, "endIndex", blockHeight_i_end)
 		return
 	}
 

@@ -254,33 +254,38 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 	for {
 		n.lock.RLock()
 		committed := uint64(len(n.evaluation))
-		n.lock.RUnlock()
 		if n.haveCommittedAllBlocks(expectedBlocks) {
+			n.lock.RUnlock()
 			return
 		}
+		n.lock.RUnlock()
+
 		// Log progress every 5 seconds
 		if time.Since(lastLog) > 5*time.Second {
 			n.lock.Lock()
 			// Check which proposer has incomplete blocks
 			proposerBlockCounts := make(map[uint64]int)
 			for i := uint64(0); i < uint64(n.nodeNum); i++ {
-				if h, ok := n.ledger.hList[i]; ok {
+				if _, ok := n.ledger.hList[i]; ok {
 					// Count how many blocks this proposer has committed
 					count := 0
+					missBlockHeight := make([]uint64, 0)
 					for k := uint64(0); k <= n.roundNumber; k++ {
 						if blocks, ok := n.ledger.blocks[k]; ok {
 							if _, ok := blocks[i]; ok {
 								count++
 							}
+						} else {
+							missBlockHeight = append(missBlockHeight, k)
 						}
 					}
 					proposerBlockCounts[i] = count
 					if count < int(n.roundNumber+1) {
-						n.logger.Info("incomplete proposer blocks",
+						n.logger.Info("incomplete blocks",
+							"committed", count,
 							"proposer", i,
-							"lastHeight", h,
-							"count", count,
-							"expected", n.roundNumber+1)
+							"missBlockHeight", missBlockHeight,
+						)
 					}
 				} else {
 					proposerBlockCounts[i] = 0
@@ -289,9 +294,7 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 			n.lock.Unlock()
 			n.logger.Info("waiting for blocks to commit",
 				"committed", committed,
-				"expected", expectedBlocks,
-				"node", n.name,
-				"perProposer", proposerBlockCounts)
+				"expected", expectedBlocks)
 			lastLog = time.Now()
 		}
 		<-ticker.C
@@ -301,7 +304,7 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 func (n *Node) haveCommittedAllBlocks(expectedBlocks uint64) bool {
 	n.lock.RLock()
 	defer n.lock.RUnlock()
-	return uint64(len(n.evaluation)) >= expectedBlocks
+	return uint64(len(n.evaluation)) == expectedBlocks
 }
 
 func (n *Node) FreeSpaceUpToHeight(h uint64) {
