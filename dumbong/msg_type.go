@@ -10,16 +10,18 @@ import (
 // Broadcast process messages
 // BroadcastProposalMsg contains a proposed block
 type BroadcastProposalMsg struct {
-	Proposer string
-	Epoch    uint64
-	Block    *Block
+	Proposer         string
+	Slot             uint64 // slot index s (equivalent to epoch)
+	Block            *Block
+	PrevThresholdSig []byte // Σ_{s-1}: threshold signature from previous slot
 }
 
 // BroadcastVoteMsg is sent when a node receives and validates a block
 type BroadcastVoteMsg struct {
 	Proposer string // voter
-	Epoch    uint64
-	BlockID  uint64 // proposer ID of the block being voted on
+	Slot     uint64 // slot index s (equivalent to epoch)
+	ProposerID  uint64 // proposer ID of the block being voted on
+	SigShare []byte // σ_s: threshold signature share on TX_{proposer,s}
 }
 
 // smvba process

@@ -4,25 +4,27 @@ import "time"
 
 // Block represents a transaction block in Dumbo-NG
 type Block struct {
-	Proposer     string
-	Transactions [][]byte
-	Timestamp    int64
-	Epoch        uint64 // epoch/round number
-	ProposerID   uint64 // proposer index
+	Proposer         string
+	Transactions     [][]byte
+	Timestamp        int64
+	Slot             uint64 // slot number (s), equivalent to epoch
+	ProposerID       uint64 // proposer index
+	PrevThresholdSig []byte // Σ_{s-1}: threshold signature from previous slot
 }
 
 // Ledger tracks committed blocks
 type Ledger struct {
-	blocks      map[uint64]map[uint64]*Block // map from epoch k to proposer i to block
-	blockStatus map[uint64]map[uint64]uint8  // map from epoch k to proposer i to block status
-	h           uint64                       // current ledger height (number of committed epochs)
+	blocks      map[uint64]map[uint64]*Block // map from slot s to proposer i to block
+	blockStatus map[uint64]map[uint64]uint8  // map from slot s to proposer i to block status
+	h           uint64                       // current ledger height (number of committed slots/epochs)
 	hList       map[uint64]uint64            // map from proposer i to its ledger height
 }
 
 // Block status constants
 const (
 	BlockStatusUnknown   uint8 = iota // unknown status
-	BlockStatusReceived               // block received
+	BlockStatusReceived               // block received but not yet fixed
+	BlockStatusFixed                  // block fixed (confirmed by quorum via Σ_{s-1})
 	BlockStatusCommitted              // block committed via SMVBA
 )
 
@@ -97,4 +99,12 @@ type Statistics struct {
 	blockLatencies []int64
 	commitTimes    []int64
 	startTime      time.Time
+}
+
+// CertEntry represents a certificate entry in current-cert vector
+// Corresponds to (slot, digest, Σ) in the PDF
+type CertEntry struct {
+	Slot         uint64 // slot index (s-1)
+	Digest       []byte // hash of TX_{j,s-1}
+	ThresholdSig []byte // Σ_{s-1}: threshold signature
 }

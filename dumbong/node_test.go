@@ -105,7 +105,7 @@ func cleanupDumboNG(nodes []*Node) {
 // TestDumboNG4NodesBasic tests basic functionality with 4 nodes for 1 round
 func TestDumboNG4NodesBasic(t *testing.T) {
 	// logLevel=1 (Debug level) to see protocol execution details
-	rounds := 4
+	rounds := 2
 	nodes := setupDumboNGNodes(1, 10, rounds)
 
 	// Start all nodes

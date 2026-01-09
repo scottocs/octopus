@@ -12,12 +12,13 @@ import (
 // Broadcast Process Message Sending
 // ============================================================================
 
-// broadcastProposal broadcasts a block proposal
-func (n *Node) broadcastProposal(block *Block) error {
+// broadcastProposal broadcasts a block proposal with previous threshold signature
+func (n *Node) broadcastProposal(block *Block, prevThresholdSig []byte) error {
 	msg := &BroadcastProposalMsg{
-		Proposer: n.name,
-		Epoch:    block.Epoch,
-		Block:    block,
+		Proposer:         n.name,
+		Slot:             block.Slot,
+		Block:            block,
+		PrevThresholdSig: prevThresholdSig,
 	}
 
 	payload, err := utils.EncodeBytes(msg)
@@ -42,12 +43,13 @@ func (n *Node) broadcastProposal(block *Block) error {
 	return nil
 }
 
-// broadcastVote broadcasts a vote for a block
-func (n *Node) broadcastVote(epoch uint64, blockID uint64) error {
+// broadcastVote broadcasts a vote with threshold signature share for a block
+func (n *Node) broadcastVote(slot uint64, proposerID uint64, sigShare []byte) error {
 	msg := &BroadcastVoteMsg{
 		Proposer: n.name,
-		Epoch:    epoch,
-		BlockID:  blockID,
+		Slot:     slot,
+		ProposerID:  proposerID,
+		SigShare: sigShare,
 	}
 
 	payload, err := utils.EncodeBytes(msg)
