@@ -63,7 +63,8 @@ type Node struct {
 	thresholdSigs       map[uint64]map[uint64][]byte            // slot -> proposer -> Σ_s (aggregated threshold sig)
 	currentCertVector   map[uint64]*CertEntry                   // proposer -> (slot, digest, Σ)
 	readyToBroadcast    bool
-	lastBroadcastedSlot map[uint64]uint64 // proposer -> last slot we saw from them
+	lastBroadcastedSlot map[uint64]uint64        // proposer -> last slot we saw from them
+	voteReady           map[uint64]chan struct{} // slot -> channel to signal votes ready
 
 	// Agreement Process State (SMVBA instances)
 	mvbaInstances map[uint64]*MVBAInstance
@@ -83,8 +84,10 @@ type Node struct {
 	statisticsFinish chan bool
 
 	// Control channels
-	nextEpoch chan uint64
-	stopChan  chan struct{} // signal to stop both processes
+	nextEpoch          chan uint64
+	epochReady         chan uint64     // signal when epoch has enough blocks
+	epochReadySignaled map[uint64]bool // track which epochs have been signaled
+	stopChan           chan struct{}   // signal to stop both processes
 }
 
 // NewNode creates a new Dumbo-NG node
@@ -142,6 +145,7 @@ func NewNode(conf *config.Config) *Node {
 	n.thresholdSigs = make(map[uint64]map[uint64][]byte)
 	n.currentCertVector = make(map[uint64]*CertEntry)
 	n.lastBroadcastedSlot = make(map[uint64]uint64)
+	n.voteReady = make(map[uint64]chan struct{})
 	n.readyToBroadcast = false
 
 	// Initialize agreement process state
@@ -162,6 +166,8 @@ func NewNode(conf *config.Config) *Node {
 	}
 	n.statisticsFinish = make(chan bool, 1)
 	n.nextEpoch = make(chan uint64, 100)
+	n.epochReady = make(chan uint64, 100)
+	n.epochReadySignaled = make(map[uint64]bool)
 	n.stopChan = make(chan struct{})
 
 	return &n
@@ -187,56 +193,47 @@ func (n *Node) BroadcastProcess() {
 	n.logger.Info("starting broadcast process")
 
 	// Start continuous broadcasting after initial setup
-	time.Sleep(1 * time.Second)
+	//time.Sleep(1 * time.Second)
 	n.broadcastLock.Lock()
 	n.readyToBroadcast = true
 	n.broadcastLock.Unlock()
 
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-
-	for {
+	// Broadcast slots in sequence
+	for slot := uint64(0); ; slot++ {
 		select {
 		case <-n.stopChan:
 			return
-		case <-ticker.C:
-			// Check if we've produced enough blocks (rounds limit)
-			n.broadcastLock.Lock()
-			currentSlot := n.currentSlot
-			if n.rounds > 0 && currentSlot >= uint64(n.rounds) {
-				n.broadcastLock.Unlock()
-				return
-			}
-
-			// Get previous threshold signature Σ_{s-1} if slot > 0
-			var prevThresholdSig []byte
-			if currentSlot > 0 {
-				if n.thresholdSigs[currentSlot-1] != nil {
-					prevThresholdSig = n.thresholdSigs[currentSlot-1][n.index]
-				}
-			}
-
-			n.broadcastLock.Unlock()
-
-			// Create block for current slot with Σ_{s-1}
-			block := n.NewBlockWithSlot(currentSlot, prevThresholdSig)
-			n.logger.Debug("broadcasting block", "slot", currentSlot, "proposer", n.name,
-				"hasPrevSig", len(prevThresholdSig) > 0)
-
-			// Broadcast: PROPOSAL(s, TX_{i,s}, Σ_{s-1})
-			if err := n.broadcastProposal(block, prevThresholdSig); err != nil {
-				n.logger.Error("failed to broadcast proposal", "slot", currentSlot, "error", err)
-				continue
-			}
-
-			// Wait for 2f+1 VOTE messages (threshold signature shares)
-			n.waitForVoteShares(currentSlot)
-
-			// Move to next slot
-			n.broadcastLock.Lock()
-			n.currentSlot++
-			n.broadcastLock.Unlock()
+		default:
 		}
+
+		// Check if we've produced enough blocks (rounds limit)
+		if n.rounds > 0 && slot >= uint64(n.rounds) {
+			return
+		}
+
+		// Get previous threshold signature Σ_{s-1} if slot > 0
+		var prevThresholdSig []byte
+		if slot > 0 {
+			n.broadcastLock.RLock()
+			if n.thresholdSigs[slot-1] != nil {
+				prevThresholdSig = n.thresholdSigs[slot-1][n.index]
+			}
+			n.broadcastLock.RUnlock()
+		}
+
+		// Create block for current slot with Σ_{s-1}
+		block := n.NewBlockWithSlot(slot, prevThresholdSig)
+		n.logger.Debug("broadcasting block", "slot", slot, "proposer", n.name,
+			"hasPrevSig", len(prevThresholdSig) > 0)
+
+		// Broadcast: PROPOSAL(s, TX_{i,s}, Σ_{s-1})
+		if err := n.broadcastProposal(block, prevThresholdSig); err != nil {
+			n.logger.Error("failed to broadcast proposal", "slot", slot, "error", err)
+			continue
+		}
+
+		// Wait for 2f+1 VOTE messages (threshold signature shares) - event driven
+		n.waitForVoteShares(slot)
 	}
 }
 
@@ -246,46 +243,36 @@ func (n *Node) BroadcastProcess() {
 func (n *Node) AgreementProcess() {
 	n.logger.Info("starting agreement process")
 
-	// Wait for some blocks to accumulate
-	time.Sleep(2 * time.Second)
-
-	epoch := uint64(0)            // epoch is equivalent to slot
 	maxEpochs := uint64(n.rounds) // Agreement should run for 'rounds' epochs/slots
+
+	// Wait for initial setup
+	//time.Sleep(2 * time.Second)
 
 	for {
 		select {
 		case <-n.stopChan:
 			n.statisticsFinish <- true
 			return
-		default:
+
+		case readyEpoch := <-n.epochReady:
 			// Check if we've completed all expected epochs
-			if n.rounds > 0 && epoch >= maxEpochs {
-				n.logger.Info("completed all epochs", "totalEpochs", epoch)
+			if n.rounds > 0 && readyEpoch >= maxEpochs {
+				n.logger.Info("completed all epochs", "totalEpochs", readyEpoch)
 				n.statisticsFinish <- true
 				return
 			}
 
-			// Check if we have enough blocks for this epoch/slot
+			// Start SMVBA for the ready epoch
 			n.broadcastLock.RLock()
-			epochBlocks, exists := n.receivedBlocks[epoch]
+			epochBlocks := n.receivedBlocks[readyEpoch]
 			n.broadcastLock.RUnlock()
 
-			if exists && len(epochBlocks) >= n.quorumNum {
-				n.logger.Debug("starting SMVBA for epoch", "epoch", epoch, "blocks", len(epochBlocks))
-				n.startSMVBA(epoch)
+			if len(epochBlocks) >= n.quorumNum {
+				n.logger.Debug("starting SMVBA for epoch", "epoch", readyEpoch, "blocks", len(epochBlocks))
+				n.startSMVBA(readyEpoch)
 
 				// Wait for this epoch to complete before moving to next
 				<-n.nextEpoch
-				epoch++
-			} else {
-				// If no more blocks are coming and we can't proceed, wait a bit or timeout
-				if n.rounds > 0 && epoch < maxEpochs {
-					// Still expecting more epochs, wait for blocks
-					time.Sleep(50 * time.Millisecond)
-				} else {
-					// No more epochs expected, can exit
-					time.Sleep(100 * time.Millisecond)
-				}
 			}
 		}
 	}
@@ -504,42 +491,28 @@ func (n *Node) NewBlockWithSlot(slot uint64, prevThresholdSig []byte) *Block {
 	}
 }
 
-// waitForVoteShares waits for 2f+1 VOTE messages and aggregates threshold signature
+// waitForVoteShares waits for 2f+1 VOTE messages using channel notification
 func (n *Node) waitForVoteShares(slot uint64) {
+	// Create channel for this slot
+	n.broadcastLock.Lock()
+	if n.voteReady[slot] == nil {
+		n.voteReady[slot] = make(chan struct{}, 1)
+	}
+	voteChan := n.voteReady[slot]
+	n.broadcastLock.Unlock()
+
+	// Wait for notification or timeout
 	timeout := time.After(5 * time.Second)
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-timeout:
-			n.logger.Warn("timeout waiting for vote shares", "slot", slot)
-			return
-		case <-ticker.C:
-			n.broadcastLock.RLock()
-			if n.broadcastVoteSigs[slot] == nil || n.broadcastVoteSigs[slot][n.index] == nil {
-				n.broadcastLock.RUnlock()
-				continue
-			}
-			voteCount := len(n.broadcastVoteSigs[slot][n.index])
-			n.broadcastLock.RUnlock()
-
-			// Need 2f+1 votes
-			if voteCount >= n.quorumNum {
-				// Aggregate threshold signature shares
-				n.aggregateThresholdSig(slot, n.index)
-				n.logger.Debug("collected 2f+1 vote shares", "slot", slot, "votes", voteCount)
-				return
-			}
-		}
+	select {
+	case <-voteChan:
+		n.logger.Debug("received vote ready signal", "slot", slot)
+	case <-timeout:
+		n.logger.Warn("timeout waiting for vote shares", "slot", slot)
 	}
 }
 
-// aggregateThresholdSig aggregates threshold signature shares into Σ_s
-func (n *Node) aggregateThresholdSig(slot uint64, proposerID uint64) {
-	n.broadcastLock.Lock()
-	defer n.broadcastLock.Unlock()
-
+// aggregateThresholdSigLocked aggregates threshold signature shares (caller must hold lock)
+func (n *Node) aggregateThresholdSigLocked(slot uint64, proposerID uint64) {
 	if n.broadcastVoteSigs[slot] == nil || n.broadcastVoteSigs[slot][proposerID] == nil {
 		return
 	}

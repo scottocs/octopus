@@ -189,6 +189,9 @@ func (n *Node) handleBroadcastProposal(m *BroadcastProposalMsg) {
 		n.receivedBlocks[slot] = make(map[uint64]*Block)
 	}
 	n.receivedBlocks[slot][proposerID] = m.Block
+
+	// Check if this epoch now has enough blocks for agreement
+	blockCount := len(n.receivedBlocks[slot])
 	n.broadcastLock.Unlock()
 
 	// Store in ledger as received
@@ -205,6 +208,22 @@ func (n *Node) handleBroadcastProposal(m *BroadcastProposalMsg) {
 	// Send VOTE message carrying σ_s to proposer
 	if err := n.broadcastVote(slot, proposerID, sigShare); err != nil {
 		n.logger.Error("failed to broadcast vote", "slot", slot, "error", err)
+	}
+
+	// If we now have enough blocks, signal epoch ready (non-blocking)
+	if blockCount >= n.quorumNum {
+		n.broadcastLock.Lock()
+		if !n.epochReadySignaled[slot] {
+			n.epochReadySignaled[slot] = true
+			n.broadcastLock.Unlock()
+			select {
+			case n.epochReady <- slot:
+				n.logger.Debug("signaled epoch ready", "epoch", slot)
+			default:
+			}
+		} else {
+			n.broadcastLock.Unlock()
+		}
 	}
 }
 
@@ -257,7 +276,6 @@ func (n *Node) computePartialSignature(block *Block) []byte {
 // handleBroadcastVote handles incoming broadcast votes with threshold signature shares
 func (n *Node) handleBroadcastVote(m *BroadcastVoteMsg) {
 	n.broadcastLock.Lock()
-	defer n.broadcastLock.Unlock()
 
 	slot := m.Slot
 	proposerID := m.ProposerID
@@ -282,9 +300,26 @@ func (n *Node) handleBroadcastVote(m *BroadcastVoteMsg) {
 
 	// Check if we have 2f+1 (quorum) votes for this block
 	voteCount := len(n.broadcastVotes[slot][proposerID])
+
 	if voteCount >= n.quorumNum {
-		n.logger.Debug("received n-f votes for block", "slot", slot, "proposerID", proposerID, "votes", voteCount)
+		n.logger.Debug("received 2f+1 votes for block", "slot", slot, "proposerID", proposerID, "votes", voteCount)
+
+		// Aggregate threshold signature shares
+		n.aggregateThresholdSigLocked(slot, proposerID)
+
+		// Signal vote ready channel if this is our own proposal
+		if proposerID == n.index {
+			if n.voteReady[slot] == nil {
+				n.voteReady[slot] = make(chan struct{}, 1)
+			}
+			select {
+			case n.voteReady[slot] <- struct{}{}:
+			default:
+			}
+		}
 	}
+
+	n.broadcastLock.Unlock()
 }
 
 // ============================================================================
