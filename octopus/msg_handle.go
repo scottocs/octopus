@@ -255,7 +255,7 @@ func (n *Node) onABADecided(decision aba.Decision) {
 	n.processDecidedBlocks(blockHeight_k, blockHeight_i_start, blockHeight_i_end)
 }
 
-// pullMissingBlocks broadcasts pull requests for any missing blocks
+// pullMissingBlocks broadcasts pull requests for any missing blocks and updates statistics
 func (n *Node) pullMissingBlocks(blockHeight_k, blockHeight_i_start, blockHeight_i_end uint64) {
 	n.lock.Lock()
 	blockMap := n.pendingBlocks[blockHeight_k]
@@ -265,14 +265,17 @@ func (n *Node) pullMissingBlocks(blockHeight_k, blockHeight_i_start, blockHeight
 	}
 
 	var missingBlocks []uint64
-	for idx := blockHeight_i_start; ; idx++ {
-		block, ok := blockMap[idx]
-		if !ok || block == nil || block.BlockStatus == Unknown {
+	for idx := blockHeight_i_start; idx <= blockHeight_i_end; idx++ {
+		block := blockMap[idx]
+		if block == nil || block.BlockStatus == Unknown {
 			missingBlocks = append(missingBlocks, idx)
 		}
-		if idx == blockHeight_i_end {
-			break
-		}
+	}
+
+	// Update statistics
+	n.abaDecideTotal++
+	if len(missingBlocks) == 0 {
+		n.abaDecideAllReceived++
 	}
 	n.lock.Unlock()
 

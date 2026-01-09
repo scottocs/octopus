@@ -2,6 +2,7 @@ package octopus
 
 import (
 	"crypto/ed25519"
+	"fmt"
 	"math"
 	"reflect"
 	"strconv"
@@ -58,6 +59,10 @@ type Node struct {
 	evaluation       []int64 // store the latency of every blocks
 	commitTime       []int64 // the time that the leader is committed
 	statisticsFinish chan bool
+
+	// Statistics for ABA decide with all RQC received
+	abaDecideTotal       uint64 // total number of ABA decide events
+	abaDecideAllReceived uint64 // number of ABA decide events where all RQC were already received
 
 	// CBC instances (one per block height)
 	cbcInstances map[uint64]*cbc.ConsistentBroadcaster
@@ -172,6 +177,12 @@ func (n *Node) RunLoopBlockEveryHeight() {
 
 	n.logger.Info("the average", "latency", latency, "throughput", throughPut)
 	n.logger.Info("the total commit", "block number", blockNum, "time", pastTime)
+
+	// Log ABA decide statistics
+	if n.abaDecideTotal > 0 {
+		rqcReceivedRate := float64(n.abaDecideAllReceived) / float64(n.abaDecideTotal) * 100
+		n.logger.Info("ABA decide stats", "total", n.abaDecideTotal, "allRQCReceived", n.abaDecideAllReceived, "rate", fmt.Sprintf("%.2f%%", rqcReceivedRate))
+	}
 	n.statisticsFinish <- true
 }
 
@@ -240,6 +251,12 @@ func (n *Node) RunLoop() {
 
 	n.logger.Info("the average", "latency", latency, "throughput", throughPut)
 	n.logger.Info("the total commit", "block number", blockNum, "time", pastTime)
+
+	// Log ABA decide statistics
+	if n.abaDecideTotal > 0 {
+		rqcReceivedRate := float64(n.abaDecideAllReceived) / float64(n.abaDecideTotal) * 100
+		n.logger.Info("ABA decide stats", "total", n.abaDecideTotal, "allRQCReceived", n.abaDecideAllReceived, "rate", fmt.Sprintf("%.2f%%", rqcReceivedRate))
+	}
 }
 
 func (n *Node) waitUntilAllBlocksCommitted() {
