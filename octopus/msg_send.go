@@ -76,3 +76,28 @@ func (n *Node) send(msgType uint8, msg interface{}, target string) error {
 	}
 	return nil
 }
+
+// sendPullRequest sends a pull request to a specific target node
+func (n *Node) sendPullRequest(k, i uint64, target string) error {
+	msg := PullRequestMsg{
+		Sender:        n.name,
+		BlockHeight_i: i,
+		BlockHeight_k: k,
+	}
+	return n.send(PullRequestTag, msg, target)
+}
+
+// sendPullResponse sends a pull response to a specific target node
+func (n *Node) sendPullResponse(msg *PullResponseMsg, target string) error {
+	return n.send(PullResponseTag, *msg, target)
+}
+
+// broadcastPullRequest sends a pull request to all nodes
+func (n *Node) broadcastPullRequest(k, i uint64) error {
+	msg := PullRequestMsg{
+		Sender:        n.name,
+		BlockHeight_i: i,
+		BlockHeight_k: k,
+	}
+	return n.broadcast(PullRequestTag, msg)
+}

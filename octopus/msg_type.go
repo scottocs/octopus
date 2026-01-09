@@ -16,6 +16,32 @@ const (
 	ABA_CONFTag
 	ABA_COINSHARETag
 	ABA_DECIDETag
+	PullRequestTag
+	PullResponseTag
+)
+
+// PullRequestMsg is sent when ABA decides but the block is missing
+// Corresponds to Algorithm 2: upon pull(i, k)
+type PullRequestMsg struct {
+	Sender        string // node sending the pull request
+	BlockHeight_i uint64 // proposer index i
+	BlockHeight_k uint64 // block height k
+}
+
+// PullResponseMsg is sent in response to a PullRequestMsg
+// Contains either RQC with block data or DQC with empty data
+type PullResponseMsg struct {
+	Sender        string // node responding to the pull request
+	BlockHeight_i uint64 // proposer index i
+	BlockHeight_k uint64 // block height k
+	ResponseType  uint8  // RQC or DQC
+	BlockData     []byte // encoded Block (nil if DQC)
+	RQC           []byte // RQC signature (if ResponseType is RQC)
+}
+
+const (
+	PullResponseRQC uint8 = iota // response contains RQC and block data
+	PullResponseDQC              // response contains DQC (no block data)
 )
 
 var cbcValMsg cbc.VALMsg
@@ -26,6 +52,8 @@ var abaAUXMsg aba.AUXMsg
 var abaCONFMsg aba.CONFMsg
 var abaCOINSHAREMsg aba.COINSHAREMsg
 var abaDECIDEMsg aba.DECIDEMsg
+var pullRequestMsg PullRequestMsg
+var pullResponseMsg PullResponseMsg
 
 var reflectedTypesMap = map[uint8]reflect.Type{
 	CBCValTag:        reflect.TypeOf(cbcValMsg),
@@ -36,6 +64,8 @@ var reflectedTypesMap = map[uint8]reflect.Type{
 	ABA_CONFTag:      reflect.TypeOf(abaCONFMsg),
 	ABA_COINSHARETag: reflect.TypeOf(abaCOINSHAREMsg),
 	ABA_DECIDETag:    reflect.TypeOf(abaDECIDEMsg),
+	PullRequestTag:   reflect.TypeOf(pullRequestMsg),
+	PullResponseTag:  reflect.TypeOf(pullResponseMsg),
 }
 
 var cbcMsgType = map[string]uint8{
