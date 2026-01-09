@@ -1,7 +1,6 @@
 package octopus
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/scottocs/octopus/broadcast_primitive/aba"
@@ -225,9 +224,6 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 		// Get or create ABA instance (listener auto-started)
 		abaInst := n.getOrCreateABAInstance(block.BlockHeight_k)
 
-		if block.BlockHeight_k >= 98 {
-			n.logger.Debug("proposing ABA", "height", block.BlockHeight_k, "start", start, "end", end, "node", n.name)
-		}
 		abaInst.Propose(start, end, true)
 	}
 }
@@ -292,99 +288,73 @@ func (n *Node) pullMissingBlocks(blockHeight_k, blockHeight_i_start, blockHeight
 // processDecidedBlocks processes all blocks after ABA decision (including pulled blocks)
 func (n *Node) processDecidedBlocks(blockHeight_k, blockHeight_i_start, blockHeight_i_end uint64) {
 	n.lock.Lock()
-	blockMap, ok := n.pendingBlocks[blockHeight_k]
-	if !ok || blockMap == nil {
-		n.lock.Unlock()
+	defer n.lock.Unlock()
+
+	blockMap := n.pendingBlocks[blockHeight_k]
+	if blockMap == nil {
 		n.logger.Info("ABA decided with no pending blocks after pull", "height", blockHeight_k)
 		return
 	}
 
-	// Process blocks and collect metrics within the lock
-	var shouldUpdateWindow bool
-	var windowLimit uint64
-	var oldMax uint64
+	// Initialize ledger bucket lazily
+	if n.ledger.blocks[blockHeight_k] == nil {
+		n.ledger.blocks[blockHeight_k] = make(map[uint64]*Block)
+		n.ledger.blockStatus[blockHeight_k] = make(map[uint64]uint8)
+	}
 
-	for idx := blockHeight_i_start; ; idx++ {
-		block, ok := blockMap[idx]
-		if !ok || block == nil {
+	// Process each block in range
+	for idx := blockHeight_i_start; idx <= blockHeight_i_end; idx++ {
+		block := blockMap[idx]
+		if block == nil {
 			n.logger.Warn("ABA decided missing block after pull attempt", "height", blockHeight_k, "index", idx)
-			// Create a dummy block for missing data to allow progress
 			block = &Block{
-				Proposer:      "",
 				BlockHeight_i: idx,
 				BlockHeight_k: blockHeight_k,
 				BlockStatus:   ResolvedDQC,
 				Timestamp:     time.Now().UnixNano(),
 			}
-			blockMap[idx] = block
-		}
-
-		if block.BlockStatus == UnresolvedRQC {
+		} else if block.BlockStatus == UnresolvedRQC {
 			block.BlockStatus = ResolvedRQC
 		}
 
-		// add to ledger, creating bucket lazily
-		if _, ok := n.ledger.blocks[blockHeight_k]; !ok {
-			n.ledger.blocks[blockHeight_k] = make(map[uint64]*Block)
-			n.ledger.blockStatus[blockHeight_k] = make(map[uint64]uint8)
-		}
-
+		// Add to ledger
 		n.ledger.blocks[blockHeight_k][idx] = block
 		n.ledger.blockStatus[blockHeight_k][idx] = block.BlockStatus
 
-		// record commit metrics for the resolved block (only for real blocks with timestamp)
+		// Record commit metrics
 		if block.Timestamp > 0 {
 			commitAt := time.Now().UnixNano()
-			latency := commitAt - block.Timestamp
 			n.ledger.hList[idx] = blockHeight_k
-			n.evaluation = append(n.evaluation, latency)
+			n.evaluation = append(n.evaluation, commitAt-block.Timestamp)
 			n.commitTime = append(n.commitTime, commitAt)
 		}
 
-		// Update global ledger height and sliding window when all proposers at this height are done
-		// This must happen regardless of whether the block exists to prevent window update deadlock
-		if idx == uint64(n.nodeNum)-1 {
-			n.ledger.h = blockHeight_k + 1
-			// Sliding window: allow broadcasting up to ledger.h + producerSpace - 1
-			windowLimit = n.ledger.h + n.producerSpace - 1
-			if windowLimit > n.roundNumber {
-				windowLimit = n.roundNumber
-			}
-			if windowLimit > n.producerBroadcastMaxHeight {
-				oldMax = n.producerBroadcastMaxHeight
-				n.producerBroadcastMaxHeight = windowLimit
-				shouldUpdateWindow = true
-			}
-			// Try to notify the old-style RunLoopBlockEveryHeight if it's listening (non-blocking)
-			select {
-			case n.nextHeight <- n.ledger.h:
-			default:
-			}
-		}
-
+		// Cleanup
 		delete(blockMap, idx)
-		if sendMap, ok := n.blockSend[blockHeight_k]; ok {
+		if sendMap := n.blockSend[blockHeight_k]; sendMap != nil {
 			delete(sendMap, idx)
 			if len(sendMap) == 0 {
 				delete(n.blockSend, blockHeight_k)
 			}
 		}
-
-		if idx == blockHeight_i_end {
-			break
-		}
 	}
 
-	// Clean up empty map before releasing lock
+	// Update ledger height and sliding window
+	n.ledger.h = blockHeight_k + 1
+	windowLimit := min(n.ledger.h+n.producerSpace-1, n.roundNumber)
+	if windowLimit > n.producerBroadcastMaxHeight {
+		n.producerBroadcastMaxHeight = windowLimit
+	}
+
+	// Notify listeners (non-blocking)
+	select {
+	case n.nextHeight <- n.ledger.h:
+	default:
+	}
+
+	// Cleanup empty map
 	if len(blockMap) == 0 {
 		delete(n.pendingBlocks, blockHeight_k)
-	}
-
-	n.lock.Unlock()
-
-	// Log after releasing the lock to minimize critical section
-	if shouldUpdateWindow && (blockHeight_k >= 98 || windowLimit >= 98) {
-		n.logger.Debug("update producerBroadcastMaxHeight", "from", oldMax, "to", windowLimit, "height", blockHeight_k, "ledger.h", blockHeight_k+1, "node", n.name)
 	}
 }
 
@@ -520,9 +490,4 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 		n.pendingBlocks[k][i] = block
 		n.logger.Debug("received DQC via pull", "height_k", k, "height_i", i, "from", msg.Sender)
 	}
-}
-
-// pullKey generates a unique key for pull tracking
-func pullKey(k, i uint64) string {
-	return fmt.Sprintf("%d_%d", k, i)
 }
