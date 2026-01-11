@@ -256,28 +256,6 @@ func (n *Node) markBlockAsFixed(Epoch uint64, proposerID uint64, thresholdSig []
 	n.Logger.Debug("marked block as fixed", "Epoch", Epoch, "proposer", proposerID)
 }
 
-// updateCertVector updates the current-cert vector entry for a proposer
-// current-cert tracks (current_j, digest_j, Σ_j)
-func (n *Node) updateCertVector(proposerID uint64, slotIndex uint64, thresholdSig []byte) {
-	n.broadcastLock.Lock()
-	defer n.broadcastLock.Unlock()
-
-	// Compute digest of the block at this slot
-	var digest []byte
-	if n.receivedBlocks[slotIndex] != nil && n.receivedBlocks[slotIndex][proposerID] != nil {
-		block := n.receivedBlocks[slotIndex][proposerID]
-		digest = utils.HashBytes([]byte(fmt.Sprintf("%v", block.Transactions)))
-	}
-
-	n.currentCertVector[proposerID] = &CertEntry{
-		Current:      slotIndex,    // current_j: the slot index
-		Digest:       digest,       // digest_j: hash of TX_{j,current_j}
-		ThresholdSig: thresholdSig, // Σ_j: threshold signature
-	}
-
-	n.Logger.Debug("updated cert vector", "proposer", proposerID, "current", slotIndex)
-}
-
 // computePartialSignature computes a partial threshold signature on a block
 func (n *Node) computePartialSignature(block *Block) []byte {
 	// Hash the block data
@@ -346,7 +324,7 @@ func (n *Node) handleBroadcastVote(m *BroadcastVoteMsg) {
 }
 
 // checkAndSignalMVBAReady checks if ready to start next MVBA
-// According to PDF: wait for at least n-f broadcasts deliver new transactions,
+// wait for at least n-f broadcasts deliver new transactions,
 // i.e., current_j > ordered_j for at least n-f distinct j
 func (n *Node) checkAndSignalMVBAReady() {
 	n.broadcastLock.Lock()
@@ -395,9 +373,7 @@ func (n *Node) checkAndSignalMVBAReady() {
 // SMVBA Message Handlers (delegated to smvba.go)
 // ============================================================================
 
-// handleSMVBAPB1Val, handleSMVBAPB1Echo, handleSMVBAPB2Val, handleSMVBAPB2Echo,
-// handleFinishMsg, handleDoneMsg, handlePreVoteMsg, handleVoteMsg, handleHaltMsg,
-// and handleLEShareMsg are implemented in smvba.go
+// handleSMVBAPB1Val, handleSMVBAPB1Echo, handleSMVBAPB2Val, handleSMVBAPB2Echo, handleFinishMsg, handleDoneMsg, handlePreVoteMsg, handleVoteMsg, handleHaltMsg, and handleLEShareMsg are implemented in smvba.go
 
 // handleCallHelpMsg handles CALLHELP messages
 func (n *Node) handleCallHelpMsg(m *CALLHELPMsg) {

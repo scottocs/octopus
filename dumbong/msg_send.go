@@ -1,44 +1,13 @@
 package dumbong
 
 import (
-	"strconv"
-
-	"github.com/scottocs/octopus/common/utils"
-	"github.com/scottocs/octopus/conn"
-	"github.com/scottocs/octopus/sign"
+	"github.com/scottocs/octopus/common/network"
 )
-
-// ============================================================================
-// Common Message Sending Utility
-// ============================================================================
 
 // broadcastMessage is a helper function to broadcast a message to all nodes
 func (n *Node) broadcastMessage(msg interface{}, msgTag uint8) error {
-	payload, err := utils.Encode(msg)
-	if err != nil {
-		return err
-	}
-	sig := sign.SignEd25519(n.PrivateKey, payload)
-
-	for name, addr := range n.ClusterAddr {
-		port := n.ClusterPort[name]
-		target := addr + ":" + strconv.Itoa(port)
-		netConn, err := n.Trans.GetConn(target)
-		if err != nil {
-			return err
-		}
-		if err := conn.SendMsg(netConn, msgTag, msg, sig); err != nil {
-			_ = n.Trans.ReturnConn(netConn)
-			return err
-		}
-		_ = n.Trans.ReturnConn(netConn)
-	}
-	return nil
+	return network.BroadcastMessage(msg, msgTag, n.PrivateKey, n.ClusterAddr, n.ClusterPort, n.Trans)
 }
-
-// ============================================================================
-// Broadcast Process Message Sending
-// ============================================================================
 
 // broadcastProposal broadcasts a block proposal with previous threshold signature
 func (n *Node) broadcastProposal(block *Block, prevThresholdSig []byte) error {
