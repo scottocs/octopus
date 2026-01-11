@@ -12,17 +12,17 @@ import (
 // BroadcastProposalMsg contains a proposed block
 type BroadcastProposalMsg struct {
 	Proposer         string
-	Epoch            uint64 // Epoch index s (equivalent to epoch)
+	Epoch            uint64 // Slot index s
 	Block            *Block
-	PrevThresholdSig []byte // 鍗盻{s-1}: threshold signature from previous Epoch
+	PrevThresholdSig []byte // Σ_{s-1}: threshold signature from previous slot
 }
 
 // BroadcastVoteMsg is sent when a node receives and validates a block
 type BroadcastVoteMsg struct {
 	Proposer   string // voter
-	Epoch      uint64 // Epoch index s (equivalent to epoch)
+	Epoch      uint64 // Slot index s
 	ProposerID uint64 // proposer ID of the block being voted on
-	SigShare   []byte // 锜絖s: threshold signature share on TX_{proposer,s}
+	SigShare   []byte // σ^s: threshold signature share on TX_{proposer,s}
 }
 
 // SMVBA message types - use type aliases to avoid redundant definitions

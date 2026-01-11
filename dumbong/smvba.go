@@ -1,6 +1,7 @@
 package dumbong
 
 import (
+	"bytes"
 	"fmt"
 
 	"github.com/scottocs/octopus/broadcast_primitive/le"
@@ -12,50 +13,183 @@ import (
 // ============================================================================
 // SMVBA Protocol-Specific Implementation for Dumbo-NG
 // ============================================================================
+// TERMINOLOGY CLARIFICATION:
+// - In code: "Epoch" field (e.g., Block.Epoch, msg.Epoch) = slot index in PDF
+// - In PDF: "epoch" (e.g., MVBA[e]) = agreement epoch, can cover multiple slots
+// - Each MVBA epoch processes multiple slots from different proposers
+// - Example: MVBA epoch 1 may commit blocks from slots 0,1,2... depending on current-cert'
 
 // PrepareWiData prepares the Wi (working vector) data for SMVBA input
-// For Dumbo-NG: collects n-f blocks from broadcast process as Wi
+// MVBA[e] takes current-cert as input
 func (n *Node) PrepareWiData(epoch uint64) ([]byte, error) {
-	// Collect n-f blocks from broadcast process as Wi
 	n.broadcastLock.RLock()
-	epochBlocks := n.receivedBlocks[epoch]
-	blockVector := make([]*Block, 0, len(epochBlocks))
-	for _, block := range epochBlocks {
-		blockVector = append(blockVector, block)
-	}
-	n.broadcastLock.RUnlock()
+	defer n.broadcastLock.RUnlock()
 
-	// Encode Wi
-	data, err := utils.Encode(blockVector)
+	// Build current-cert vector to pass to MVBA
+	// current-cert = [(current_1, digest_1, Σ_1), ..., (current_n, digest_n, Σ_n)]
+	certVector := make([]*CertEntry, n.NodeNum)
+	for i := 0; i < n.NodeNum; i++ {
+		if entry, exists := n.currentCertVector[uint64(i)]; exists {
+			certVector[i] = entry
+		} else {
+			// Initialize with zero values if not present
+			certVector[i] = &CertEntry{
+				Current:      0,
+				Digest:       []byte{},
+				ThresholdSig: []byte{},
+			}
+		}
+	}
+
+	// Encode current-cert vector
+	data, err := utils.Encode(certVector)
 	if err != nil {
-		return nil, fmt.Errorf("failed to encode block vector Wi: %w", err)
+		return nil, fmt.Errorf("failed to encode current-cert vector: %w", err)
 	}
 
-	n.Logger.Debug("prepared Wi data", "epoch", epoch, "blockCount", len(blockVector))
+	n.Logger.Debug("prepared current-cert data for MVBA", "epoch", epoch)
 	return data, nil
 }
 
-// CommitBlocksFromWi decodes Wi data and commits blocks in the block vector
-// For Dumbo-NG: directly commits all blocks in Wi
+// CommitBlocksFromWi decodes MVBA output and commits blocks according to current-cert'
+// MVBA outputs current-cert' = [(current'_1, digest'_1, Σ'_1), ..., (current'_n, digest'_n, Σ'_n)]
+// NOTE: 'epoch' parameter here is the MVBA epoch (e), NOT the slot index
+//
+//	Each block has its own slot index (Block.Epoch), which may differ from MVBA epoch
 func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 	if len(wiData) == 0 {
 		n.Logger.Warn("no Wi data to decode, cannot commit blocks", "epoch", epoch)
 		return
 	}
 
-	// Decode Wi (block vector)
-	var blockVector []*Block
-	if err := utils.Decode(wiData, &blockVector); err != nil {
-		n.Logger.Error("failed to decode Wi data", "epoch", epoch, "error", err)
+	// Decode current-cert' (the output vector from MVBA)
+	var currentCertPrime []*CertEntry
+	if err := utils.Decode(wiData, &currentCertPrime); err != nil {
+		n.Logger.Error("failed to decode current-cert' data", "epoch", epoch, "error", err)
 		return
 	}
 
-	// Commit all blocks in Wi
-	for _, block := range blockVector {
-		n.commitBlock(epoch, block)
+	n.Logger.Debug("processing MVBA output current-cert'", "epoch", epoch, "entries", len(currentCertPrime))
+
+	n.broadcastLock.Lock()
+	defer n.broadcastLock.Unlock()
+
+	// Statistics
+	lastFinalSlots := make([]uint64, n.NodeNum)
+	for i := 0; i < n.NodeNum; i++ {
+		lastFinalSlots[i] = n.orderedIndices[uint64(i)]
+	}
+	committedCount := 0
+
+	// Process each proposer's certificate
+	for j := uint64(0); j < uint64(len(currentCertPrime)); j++ {
+		if currentCertPrime[j] == nil {
+			n.Logger.Warn("skipping nil cert entry", "epoch", epoch, "proposer", j)
+			continue
+		}
+
+		certEntry := currentCertPrime[j]
+		currentPrime := certEntry.Current
+		digestPrime := certEntry.Digest
+		ordered := n.orderedIndices[j]
+
+		n.Logger.Debug("processing cert entry", "epoch", epoch, "proposer", j,
+			"range", fmt.Sprintf("[ordered: %d, current': %d]", ordered, currentPrime))
+
+		// Skip if current' < ordered (no new batches to commit)
+		// Note: current' == ordered means we have the block at slot current' but haven't committed it yet
+		if currentPrime < ordered {
+			n.Logger.Debug("already ordered", "epoch", epoch, "proposer", j,
+				"range", fmt.Sprintf("[ordered: %d, current': %d]", ordered, currentPrime))
+			continue
+		}
+
+		// For current' == ordered: this is valid for the first epoch (both are 0)
+		// We should commit slot 0
+		// For current' > ordered: we have new batches to commit in range [ordered+1, current']
+
+		startSlot := ordered
+		if currentPrime > ordered {
+			// Skip already committed slots
+			startSlot = ordered + 1
+		}
+
+		// Check if TX_{j,current'_j} was received
+		if n.receivedBlocks[currentPrime] == nil || n.receivedBlocks[currentPrime][j] == nil {
+			n.Logger.Warn("TX not received for output", "epoch", epoch, "proposer", j, "slot", currentPrime)
+			continue
+		}
+
+		block := n.receivedBlocks[currentPrime][j]
+
+		// Verify digest: digest'_j = H(TX_{j,current'_j})
+		blockData := []byte(fmt.Sprintf("%v", block.Transactions))
+		blockDigest := utils.HashBytes(blockData)
+		if len(digestPrime) > 0 && !bytes.Equal(digestPrime, blockDigest) {
+			n.Logger.Warn("digest mismatch", "epoch", epoch, "proposer", j, "slot", currentPrime)
+			continue
+		}
+
+		// Mark TX_{j,current'_j} as fixed if not already recorded
+		if _, exists := n.fixedTX[j][currentPrime]; !exists {
+			n.fixedTX[j][currentPrime] = block
+			n.Logger.Debug("marked TX as fixed", "epoch", epoch, "proposer", j, "slot", currentPrime)
+		}
+
+		// Pack the output: commit batches in range [startSlot, current'_j]
+		// For first epoch: startSlot = 0, current' = 0, so we commit slot 0
+		// For later epochs: startSlot = ordered + 1, we commit new slots
+		allTXPresent := true
+		for slot := startSlot; slot <= currentPrime; slot++ {
+			if blockToCommit := n.getBlockToCommit(j, slot); blockToCommit != nil {
+				n.commitBlock(slot, blockToCommit)
+				committedCount++
+				n.Logger.Debug("committed fixed TX", "mvbaEpoch", epoch, "proposer", j, "slot", slot)
+			} else {
+				n.Logger.Warn("missing TX in range", "mvbaEpoch", epoch, "proposer", j, "slot", slot,
+					"range", fmt.Sprintf("[%d, %d]", startSlot, currentPrime))
+				allTXPresent = false
+				// Don't break - continue checking and committing what we have
+			}
+		}
+
+		// Update ordered_j to current'_j only if all TX in range were present
+		// This ensures we don't skip over missing transactions
+		if allTXPresent {
+			n.orderedIndices[j] = currentPrime
+			n.Logger.Debug("updated ordered index", "epoch", epoch, "proposer", j, "ordered", currentPrime)
+		} else {
+			n.Logger.Warn("not updating ordered index due to missing TX", "epoch", epoch, "proposer", j,
+				"current'", currentPrime, "ordered", ordered)
+		}
 	}
 
-	n.Logger.Debug("committed blocks from Wi", "epoch", epoch, "blockCount", len(blockVector))
+	// Statistics
+	currentFinalSlots := make([]uint64, n.NodeNum)
+	for i := 0; i < n.NodeNum; i++ {
+		currentFinalSlots[i] = n.orderedIndices[uint64(i)]
+	}
+	committedRange := fmt.Sprintf("%v->%v", lastFinalSlots, currentFinalSlots)
+
+	n.Logger.Info("completed MVBA output processing", "committedBlocks", committedRange)
+}
+
+// getBlockToCommit retrieves a block for commitment, preferring fixedTX over receivedBlocks
+func (n *Node) getBlockToCommit(proposerID, slot uint64) *Block {
+	// Try to get the block from fixedTX first
+	if fixedBlock, exists := n.fixedTX[proposerID][slot]; exists {
+		return fixedBlock
+	}
+
+	// Otherwise try receivedBlocks
+	if n.receivedBlocks[slot] != nil && n.receivedBlocks[slot][proposerID] != nil {
+		block := n.receivedBlocks[slot][proposerID]
+		// Mark it as fixed
+		n.fixedTX[proposerID][slot] = block
+		return block
+	}
+
+	return nil
 }
 
 // HandleSMVBAPB1Val handles SMVBA PB1 VAL messages (called from msg_handle.go)

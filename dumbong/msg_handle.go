@@ -179,7 +179,7 @@ func (n *Node) handleBroadcastProposal(m *BroadcastProposalMsg) {
 	n.lastBroadcastedEpoch[proposerID] = Epoch
 	n.broadcastLock.Unlock()
 
-	// Mark TX_{j,s-1} as "fixed" if we have 鍗盻{j,s-1}
+	// Mark TX_{j,s-1} as "fixed" if we have Σ{j,s-1}
 	if Epoch > 0 && len(m.PrevThresholdSig) > 0 {
 		n.markBlockAsFixed(Epoch-1, proposerID, m.PrevThresholdSig)
 	}
@@ -190,41 +190,56 @@ func (n *Node) handleBroadcastProposal(m *BroadcastProposalMsg) {
 		n.receivedBlocks[Epoch] = make(map[uint64]*Block)
 	}
 	n.receivedBlocks[Epoch][proposerID] = m.Block
-
-	// Check if this epoch now has enough blocks for agreement
-	blockCount := len(n.receivedBlocks[Epoch])
 	n.broadcastLock.Unlock()
 
 	// Store in ledger as received
 	n.receiveBlock(Epoch, m.Block)
 
-	// Update current-cert vector: (s-1, digest_{j,s-1}, 鍗盻{j,s-1})
-	if Epoch > 0 && len(m.PrevThresholdSig) > 0 {
-		n.updateCertVector(proposerID, Epoch-1, m.PrevThresholdSig)
-	}
+	// Update current-cert vector based on received proposal
+	// When we receive epoch E proposal from proposer j:
+	// - This means proposer j has TX for slot E → current_j = E
+	// - If epoch > 0 and has PrevThresholdSig: proves slot E-1 is fixed (used for verification)
+	// - Update current_j to the current epoch/slot being proposed
+	n.updateCertVectorForProposal(proposerID, Epoch, m.Block, m.PrevThresholdSig)
 
-	// Compute partial signature 锜絖s on received proposal TX_{j,s}
+	// Compute partial signature Σs on received proposal TX_{j,s}
 	sigShare := n.computePartialSignature(m.Block)
 
-	// Send VOTE message carrying 锜絖s to proposer
+	// Send VOTE message carrying Σs to proposer
 	if err := n.broadcastVote(Epoch, proposerID, sigShare); err != nil {
 		n.Logger.Error("failed to broadcast vote", "Epoch", Epoch, "error", err)
 	}
 
-	// If we now have enough blocks, signal epoch ready (non-blocking)
-	if blockCount >= n.QuorumNum {
-		n.broadcastLock.Lock()
-		if !n.epochReadySignaled[Epoch] {
-			n.epochReadySignaled[Epoch] = true
-			n.broadcastLock.Unlock()
-			select {
-			case n.epochReady <- Epoch:
-				n.Logger.Debug("signaled epoch ready", "epoch", Epoch)
-			default:
-			}
-		} else {
-			n.broadcastLock.Unlock()
+	// Check if ready to start next MVBA: at least n-f broadcasts deliver new transactions
+	// i.e., current_j > ordered_j for at least n-f distinct j
+	// This check is independent of specific slot number
+	go n.checkAndSignalMVBAReady()
+}
+
+// updateCertVectorForProposal updates the cert vector when receiving a proposal
+func (n *Node) updateCertVectorForProposal(proposerID, epoch uint64, block *Block, prevThresholdSig []byte) {
+	n.broadcastLock.Lock()
+	defer n.broadcastLock.Unlock()
+
+	blockDigest := utils.HashBytes([]byte(fmt.Sprintf("%v", block.Transactions)))
+
+	if epoch > 0 && len(prevThresholdSig) > 0 {
+		// For epoch > 0 with threshold sig: update current_j = Epoch (current slot)
+		// The PrevThresholdSig proves Epoch-1 is fixed, so we can advance current_j
+		n.currentCertVector[proposerID] = &CertEntry{
+			Current:      epoch,            // current_j = current slot index
+			Digest:       blockDigest,      // digest of TX_{j,Epoch}
+			ThresholdSig: prevThresholdSig, // Σ_j from previous slot (proof of progress)
 		}
+		n.Logger.Debug("updated cert vector", "proposer", proposerID, "current", epoch)
+	} else if epoch == 0 && n.currentCertVector[proposerID] == nil {
+		// For epoch 0: initialize current_j = 0 (no previous threshold sig)
+		n.currentCertVector[proposerID] = &CertEntry{
+			Current:      0,
+			Digest:       blockDigest,
+			ThresholdSig: []byte{},
+		}
+		n.Logger.Debug("initialized cert vector for epoch 0", "proposer", proposerID)
 	}
 }
 
@@ -242,24 +257,25 @@ func (n *Node) markBlockAsFixed(Epoch uint64, proposerID uint64, thresholdSig []
 }
 
 // updateCertVector updates the current-cert vector entry for a proposer
-func (n *Node) updateCertVector(proposerID uint64, Epoch uint64, thresholdSig []byte) {
+// current-cert tracks (current_j, digest_j, Σ_j)
+func (n *Node) updateCertVector(proposerID uint64, slotIndex uint64, thresholdSig []byte) {
 	n.broadcastLock.Lock()
 	defer n.broadcastLock.Unlock()
 
-	// Compute digest of the block
+	// Compute digest of the block at this slot
 	var digest []byte
-	if n.receivedBlocks[Epoch] != nil && n.receivedBlocks[Epoch][proposerID] != nil {
-		block := n.receivedBlocks[Epoch][proposerID]
+	if n.receivedBlocks[slotIndex] != nil && n.receivedBlocks[slotIndex][proposerID] != nil {
+		block := n.receivedBlocks[slotIndex][proposerID]
 		digest = utils.HashBytes([]byte(fmt.Sprintf("%v", block.Transactions)))
 	}
 
 	n.currentCertVector[proposerID] = &CertEntry{
-		Epoch:        Epoch,
-		Digest:       digest,
-		ThresholdSig: thresholdSig,
+		Current:      slotIndex,    // current_j: the slot index
+		Digest:       digest,       // digest_j: hash of TX_{j,current_j}
+		ThresholdSig: thresholdSig, // Σ_j: threshold signature
 	}
 
-	n.Logger.Debug("updated cert vector", "proposer", proposerID, "Epoch", Epoch)
+	n.Logger.Debug("updated cert vector", "proposer", proposerID, "current", slotIndex)
 }
 
 // computePartialSignature computes a partial threshold signature on a block
@@ -318,9 +334,61 @@ func (n *Node) handleBroadcastVote(m *BroadcastVoteMsg) {
 			default:
 			}
 		}
+
+		// After aggregating threshold signature, check if ready for next MVBA
+		// This is important because the threshold signature might enable progress
+		n.broadcastLock.Unlock()
+		go n.checkAndSignalMVBAReady()
+		return
 	}
 
 	n.broadcastLock.Unlock()
+}
+
+// checkAndSignalMVBAReady checks if ready to start next MVBA
+// According to PDF: wait for at least n-f broadcasts deliver new transactions,
+// i.e., current_j > ordered_j for at least n-f distinct j
+func (n *Node) checkAndSignalMVBAReady() {
+	n.broadcastLock.Lock()
+	defer n.broadcastLock.Unlock()
+
+	// Check if current MVBA epoch has already started
+	if n.mvbaEpochStarted[n.currentMVBAEpoch] {
+		return
+	}
+
+	// Count how many proposers have new transactions (current_j > ordered_j)
+	// Special case for MVBA epoch 0: count proposers that have current_j == 0 (have slot 0)
+	readyCount := 0
+	for pid := uint64(0); pid < uint64(n.NodeNum); pid++ {
+		if certEntry, exists := n.currentCertVector[pid]; exists {
+			ordered := n.orderedIndices[pid]
+			// For MVBA epoch 0: accept current_j == ordered == 0 (have received slot 0)
+			// For MVBA epoch > 0: require current_j > ordered_j (have new slots)
+			if n.currentMVBAEpoch == 0 {
+				if certEntry.Current >= ordered {
+					readyCount++
+				}
+			} else {
+				if certEntry.Current > ordered {
+					readyCount++
+				}
+			}
+		}
+	}
+
+	// If at least n-f proposers have new transactions, signal MVBA ready
+	if readyCount >= n.QuorumNum {
+		n.mvbaEpochStarted[n.currentMVBAEpoch] = true
+		n.Logger.Debug("MVBA ready condition met", "mvbaEpoch", n.currentMVBAEpoch,
+			"readyCount", readyCount, "required", n.QuorumNum)
+
+		// Send non-blocking signal
+		select {
+		case n.mvbaReady <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // ============================================================================

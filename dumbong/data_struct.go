@@ -59,9 +59,19 @@ const (
 )
 
 // CertEntry represents a certificate entry in current-cert vector
-// Corresponds to (Epoch, digest, σ) in the PDF
+// Corresponds to (current_j, digest_j, Σ_j)
+// NOTE: 'Current' field represents slot index, not MVBA epoch
 type CertEntry struct {
-	Epoch        uint64 // Epoch index (s-1)
-	Digest       []byte // hash of TX_{j,s-1}
-	ThresholdSig []byte // σ_{s-1}: threshold signature
+	Current      uint64 // current_j: slot index of last TX received from sender j
+	Digest       []byte // digest_j: hash of TX_{j,current_j}
+	ThresholdSig []byte // Σ_j: threshold signature for TX_{j,current_j}
 }
+
+// CertVector represents the current-cert vector
+// Maps proposer ID to their certificate entry
+type CertVector map[uint64]*CertEntry
+
+// FixedTXRecord tracks fixed transaction batches
+// Maps proposer ID -> slot index -> block
+// NOTE: The second key is slot index (Block.Epoch), not MVBA epoch
+type FixedTXRecord map[uint64]map[uint64]*Block

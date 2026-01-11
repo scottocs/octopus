@@ -30,8 +30,10 @@ type Node struct {
 	receivedBlocks       map[uint64]map[uint64]*Block            // Epoch -> proposer -> block
 	broadcastVotes       map[uint64]map[uint64]map[string]bool   // Epoch -> proposer -> voter -> voted
 	broadcastVoteSigs    map[uint64]map[uint64]map[string][]byte // Epoch -> proposer -> voter -> sig share
-	thresholdSigs        map[uint64]map[uint64][]byte            // Epoch -> proposer -> 鍗盻s (aggregated threshold sig)
-	currentCertVector    map[uint64]*CertEntry                   // proposer -> (Epoch, digest, 鍗?
+	thresholdSigs        map[uint64]map[uint64][]byte            // Epoch -> proposer -> threshold sig (aggregated)
+	currentCertVector    CertVector                              // proposer -> (current, digest, Σ)
+	orderedIndices       map[uint64]uint64                       // ordered_j: number of batches from sender j totally ordered
+	fixedTX              FixedTXRecord                           // fixed-TX_j[slot]: fixed transaction batches
 	readyToBroadcast     bool
 	lastBroadcastedEpoch map[uint64]uint64        // proposer -> last Epoch we saw from them
 	voteReady            map[uint64]chan struct{} // Epoch -> channel to signal votes ready
@@ -54,10 +56,11 @@ type Node struct {
 	statisticsFinish chan bool
 
 	// Control channels
-	nextEpoch          chan uint64
-	epochReady         chan uint64     // signal when epoch has enough blocks
-	epochReadySignaled map[uint64]bool // track which epochs have been signaled
-	stopChan           chan struct{}   // signal to stop both processes
+	nextEpoch        chan uint64
+	mvbaReady        chan struct{}   // signal when ready to start next MVBA
+	currentMVBAEpoch uint64          // current MVBA epoch
+	mvbaEpochStarted map[uint64]bool // track which MVBA epochs have started
+	stopChan         chan struct{}   // signal to stop both processes
 }
 
 // NewNode creates a new Dumbo-NG node
@@ -104,7 +107,14 @@ func NewNode(conf *config.Config) *Node {
 	n.broadcastVotes = make(map[uint64]map[uint64]map[string]bool)
 	n.broadcastVoteSigs = make(map[uint64]map[uint64]map[string][]byte)
 	n.thresholdSigs = make(map[uint64]map[uint64][]byte)
-	n.currentCertVector = make(map[uint64]*CertEntry)
+	n.currentCertVector = make(CertVector)
+	n.orderedIndices = make(map[uint64]uint64, nodeNum)
+	n.fixedTX = make(FixedTXRecord, nodeNum)
+	// Initialize ordered-indices to [0, ..., 0] for all nodes
+	for i := 0; i < nodeNum; i++ {
+		n.orderedIndices[uint64(i)] = 0
+		n.fixedTX[uint64(i)] = make(map[uint64]*Block)
+	}
 	n.lastBroadcastedEpoch = make(map[uint64]uint64)
 	n.voteReady = make(map[uint64]chan struct{})
 	n.readyToBroadcast = false
@@ -124,8 +134,9 @@ func NewNode(conf *config.Config) *Node {
 	n.stats = base.NewStatistics()
 	n.statisticsFinish = make(chan bool, 1)
 	n.nextEpoch = make(chan uint64, 100)
-	n.epochReady = make(chan uint64, 100)
-	n.epochReadySignaled = make(map[uint64]bool)
+	n.mvbaReady = make(chan struct{}, 10)
+	n.currentMVBAEpoch = 0
+	n.mvbaEpochStarted = make(map[uint64]bool)
 	n.stopChan = make(chan struct{})
 
 	return &n
@@ -197,49 +208,75 @@ func (n *Node) BroadcastProcess() {
 
 // AgreementProcess runs the SMVBA agreement process for each epoch
 // This runs independently from the broadcast process
-// Note: epoch in agreement process corresponds to Epoch in broadcast process
+// Each MVBA epoch waits for at least n-f proposers to have new transactions
 func (n *Node) AgreementProcess() {
 	n.Logger.Info("starting agreement process")
 
-	maxEpochs := uint64(n.rounds) + 1 // Agreement should run for 'rounds'+1 epochs/slots (from 0 to rounds)
-	epochsCompleted := uint64(0)
-
-	// Wait for initial setup
-	//time.Sleep(2 * time.Second)
+	mvbaEpochsCompleted := uint64(0)
 
 	for {
 		select {
 		case <-n.stopChan:
 			// Calculate statistics before exiting
 			n.calculateAndLogStatistics()
-			//n.statisticsFinish <- true
 			return
 
-		case readyEpoch := <-n.epochReady:
-			// Start SMVBA for the ready epoch
-			n.broadcastLock.RLock()
-			epochBlocks := n.receivedBlocks[readyEpoch]
-			n.broadcastLock.RUnlock()
+		case <-n.mvbaReady:
+			// At least n-f proposers have new transactions (current_j > ordered_j)
+			// Start SMVBA for current MVBA epoch
+			mvbaEpoch := n.currentMVBAEpoch
 
-			if len(epochBlocks) >= n.QuorumNum {
-				n.Logger.Debug("starting SMVBA for epoch", "epoch", readyEpoch, "blocks", len(epochBlocks))
-				n.startSMVBA(readyEpoch)
+			n.Logger.Debug("starting SMVBA for MVBA epoch", "mvbaEpoch", mvbaEpoch)
+			n.startSMVBA(mvbaEpoch)
 
-				// Wait for this epoch to complete before moving to next
-				<-n.nextEpoch
-				epochsCompleted++
+			// Wait for this MVBA epoch to complete
+			<-n.nextEpoch
+			mvbaEpochsCompleted++
 
-				// Check if we've completed all expected epochs
-				if n.rounds >= 0 && epochsCompleted >= maxEpochs {
-					n.Logger.Info("completed all epochs", "totalEpochs", epochsCompleted)
-					// Calculate statistics before exiting
-					n.calculateAndLogStatistics()
-					//n.statisticsFinish <- true
-					return
-				}
+			// Move to next MVBA epoch
+			n.broadcastLock.Lock()
+			n.currentMVBAEpoch++
+			n.broadcastLock.Unlock()
+
+			// Check if all transactions have been ordered
+			// When rounds limit is set, finish if we've ordered all expected transactions
+			if n.shouldFinishAgreement() {
+				n.calculateAndLogStatistics()
+				return
 			}
+
+			// Check immediately if ready for next MVBA
+			n.checkAndSignalMVBAReady()
 		}
 	}
+}
+
+// shouldFinishAgreement checks if agreement process should finish
+// Returns true when all nodes have ordered all their broadcast transactions
+func (n *Node) shouldFinishAgreement() bool {
+	// If no rounds limit, never finish automatically
+	if n.rounds < 0 {
+		return false
+	}
+
+	n.broadcastLock.RLock()
+	defer n.broadcastLock.RUnlock()
+
+	// Check if all nodes have ordered up to the rounds limit
+	// Each node broadcasts slot 0 to rounds (inclusive)
+	expectedMaxSlot := uint64(n.rounds)
+
+	for nodeID := 0; nodeID < n.NodeNum; nodeID++ {
+		ordered := n.orderedIndices[uint64(nodeID)]
+		if ordered < expectedMaxSlot {
+			n.Logger.Debug("node still has unordered transactions",
+				"nodeID", nodeID, "ordered", ordered, "expected", expectedMaxSlot)
+			return false
+		}
+	}
+
+	n.Logger.Debug("all nodes have ordered all transactions", "expectedMaxSlot", expectedMaxSlot)
+	return true
 }
 
 // Stop stops both processes
@@ -276,10 +313,17 @@ func (n *Node) commitBlock(epoch uint64, block *Block) {
 	}
 
 	proposerID := n.ClusterIndex[block.Proposer]
+
+	// Check if already committed - avoid duplicate statistics
+	if n.ledger.BlockStatus[epoch][proposerID] == BlockStatusCommitted {
+		n.Logger.Debug("block already committed, skipping", "epoch", epoch, "proposer", block.Proposer)
+		return
+	}
+
 	n.ledger.Blocks[epoch][proposerID] = block
 	n.ledger.BlockStatus[epoch][proposerID] = BlockStatusCommitted
 
-	// Update statistics
+	// Update statistics (only for first-time commit)
 	latency := time.Now().UnixNano() - block.Timestamp
 	n.stats.BlockLatencies = append(n.stats.BlockLatencies, latency)
 	n.stats.CommitTimes = append(n.stats.CommitTimes, time.Now().UnixNano())
@@ -301,6 +345,11 @@ func (n *Node) getOrCreateMVBAInstance(epoch uint64) *MVBAInstance {
 	return inst
 }
 
+// buildSMVBAInstanceName constructs the instance name for SMVBA components
+func (n *Node) buildSMVBAInstanceName(epoch, view uint64, component string) string {
+	return fmt.Sprintf("DumboNG-r%d-v%d-smvba-%s-%s", epoch, view, component, n.Name)
+}
+
 // getOrCreateSMVBAPB1 returns or creates a PB1 instance for SMVBA (epoch, view)
 func (n *Node) getOrCreateSMVBAPB1(epoch uint64, view uint64) *pb.ProvableBroadcaster {
 	n.smvbaLock.Lock()
@@ -319,7 +368,7 @@ func (n *Node) getOrCreateSMVBAPB1(epoch uint64, view uint64) *pb.ProvableBroadc
 
 	inst := pb.NewPBer(
 		n.Name,
-		"DumboNG-r"+strconv.FormatUint(epoch, 10)+"-v"+strconv.FormatUint(view, 10)+"-smvba-pb1-"+n.Name,
+		n.buildSMVBAInstanceName(epoch, view, "pb1"),
 		local,
 		n.ClusterAddr,
 		n.ClusterPort,
@@ -353,7 +402,7 @@ func (n *Node) getOrCreateSMVBAPB2(epoch uint64, view uint64) *pb.ProvableBroadc
 
 	inst := pb.NewPBer(
 		n.Name,
-		"DumboNG-r"+strconv.FormatUint(epoch, 10)+"-v"+strconv.FormatUint(view, 10)+"-smvba-pb2-"+n.Name,
+		n.buildSMVBAInstanceName(epoch, view, "pb2"),
 		local,
 		n.ClusterAddr,
 		n.ClusterPort,
@@ -387,7 +436,7 @@ func (n *Node) getOrCreateSMVBALE(epoch uint64, view uint64) *le.LeaderElection 
 
 	inst := le.NewLeaderElection(
 		n.Name,
-		"DumboNG-r"+strconv.FormatUint(epoch, 10)+"-v"+strconv.FormatUint(view, 10)+"-smvba-le-"+n.Name,
+		n.buildSMVBAInstanceName(epoch, view, "le"),
 		local,
 		n.ClusterAddr,
 		n.ClusterPort,
@@ -424,16 +473,15 @@ func (n *Node) NewBlock(epoch uint64) *Block {
 
 // NewBlockWithSlot creates a new block for the given Epoch with previous threshold signature
 func (n *Node) NewBlockWithSlot(Epoch uint64, prevThresholdSig []byte) *Block {
-	var batch [][]byte
 	tx := utils.GenerateTX(20)
+	batch := make([][]byte, n.BatchSize)
 	for i := 0; i < n.BatchSize; i++ {
-		batch = append(batch, tx)
+		batch[i] = tx
 	}
-	timestamp := time.Now().UnixNano()
 	return &Block{
 		Proposer:         n.Name,
 		Transactions:     batch,
-		Timestamp:        timestamp,
+		Timestamp:        time.Now().UnixNano(),
 		Epoch:            Epoch,
 		ProposerID:       n.Index,
 		PrevThresholdSig: prevThresholdSig,
@@ -442,7 +490,7 @@ func (n *Node) NewBlockWithSlot(Epoch uint64, prevThresholdSig []byte) *Block {
 
 // waitForVoteShares waits for 2f+1 VOTE messages using channel notification
 func (n *Node) waitForVoteShares(Epoch uint64) {
-	// Create channel for this Epoch
+	// Create channel for this Epoch if needed
 	n.broadcastLock.Lock()
 	if n.voteReady[Epoch] == nil {
 		n.voteReady[Epoch] = make(chan struct{}, 1)
@@ -451,11 +499,10 @@ func (n *Node) waitForVoteShares(Epoch uint64) {
 	n.broadcastLock.Unlock()
 
 	// Wait for notification or timeout
-	timeout := time.After(5 * time.Second)
 	select {
 	case <-voteChan:
 		n.Logger.Debug("received vote ready signal", "Epoch", Epoch)
-	case <-timeout:
+	case <-time.After(5 * time.Second):
 		n.Logger.Warn("timeout waiting for vote shares", "Epoch", Epoch)
 	}
 }
