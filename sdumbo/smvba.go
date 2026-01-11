@@ -176,25 +176,25 @@ func (n *Node) getSMVBAManager() *smvba.SMVBAManager {
 		TsPublicKey:  n.TsPublicKey,
 		NextEpoch:    n.nextEpoch,
 		GetOrCreateMVBAInstance: func(epoch uint64) interface{} {
-			return n.getOrCreateMVBAInstance(epoch).Wrap()
+			return n.getOrCreateMVBAInstance(epoch)
 		},
 		GetOrCreateSMVBAPB1: n.getOrCreateSMVBAPB1,
 		GetOrCreateSMVBAPB2: n.getOrCreateSMVBAPB2,
 		GetOrCreateSMVBALE:  n.getOrCreateSMVBALE,
 		BroadcastFinishMsg: func(msg interface{}) error {
-			return n.broadcastFinishMsg(convertToLocalFinishMsg(msg.(*smvba.FINISHMsg)))
+			return n.broadcastFinishMsg(msg.(*smvba.FINISHMsg))
 		},
 		BroadcastDoneMsg: func(msg interface{}) error {
-			return n.broadcastDoneMsg(convertToLocalDoneMsg(msg.(*smvba.DONEMsg)))
+			return n.broadcastDoneMsg(msg.(*smvba.DONEMsg))
 		},
 		BroadcastPreVoteMsg: func(msg interface{}) error {
-			return n.broadcastPreVoteMsg(convertToLocalPreVoteMsg(msg.(*smvba.PREVOTEMsg)))
+			return n.broadcastPreVoteMsg(msg.(*smvba.PREVOTEMsg))
 		},
 		BroadcastVoteMsg: func(msg interface{}) error {
-			return n.broadcastVoteMsg(convertToLocalVoteMsg(msg.(*smvba.VOTEMsg)))
+			return n.broadcastVoteMsg(msg.(*smvba.VOTEMsg))
 		},
 		BroadcastHaltMsg: func(msg interface{}) error {
-			return n.broadcastHaltMsg(convertToLocalHaltMsg(msg.(*smvba.HALTMsg)))
+			return n.broadcastHaltMsg(msg.(*smvba.HALTMsg))
 		},
 		CommitBlock: func(epoch uint64, block interface{}) {
 			n.commitBlock(epoch, block.(*Block))
@@ -206,126 +206,6 @@ func (n *Node) getSMVBAManager() *smvba.SMVBAManager {
 }
 
 // ============================================================================
-// Message Converters - Convert between common and local types
-// ============================================================================
-
-func convertToLocalFinishMsg(msg *smvba.FINISHMsg) *FINISHMsg {
-	return &FINISHMsg{
-		Proposer: msg.Proposer,
-		ID:       msg.ID,
-		View:     msg.View,
-		V:        msg.V,
-		Sigma:    msg.Sigma,
-	}
-}
-
-func convertFromLocalFinishMsg(msg *FINISHMsg) *smvba.FINISHMsg {
-	return &smvba.FINISHMsg{
-		Proposer: msg.Proposer,
-		ID:       msg.ID,
-		View:     msg.View,
-		V:        msg.V,
-		Sigma:    msg.Sigma,
-	}
-}
-
-func convertToLocalDoneMsg(msg *smvba.DONEMsg) *DONEMsg {
-	return &DONEMsg{
-		Proposer: msg.Proposer,
-		ID:       msg.ID,
-		View:     msg.View,
-		Share:    msg.Share,
-	}
-}
-
-func convertFromLocalDoneMsg(msg *DONEMsg) *smvba.DONEMsg {
-	return &smvba.DONEMsg{
-		Proposer: msg.Proposer,
-		ID:       msg.ID,
-		View:     msg.View,
-		Share:    msg.Share,
-	}
-}
-
-func convertToLocalPreVoteMsg(msg *smvba.PREVOTEMsg) *PREVOTEMsg {
-	return &PREVOTEMsg{
-		Proposer: msg.Proposer,
-		ID:       msg.ID,
-		View:     msg.View,
-		Leader:   msg.Leader,
-		Yes:      msg.Yes,
-		V:        msg.V,
-		Sigma:    msg.Sigma,
-		NoShare:  msg.NoShare,
-	}
-}
-
-func convertFromLocalPreVoteMsg(msg *PREVOTEMsg) *smvba.PREVOTEMsg {
-	return &smvba.PREVOTEMsg{
-		Proposer: msg.Proposer,
-		ID:       msg.ID,
-		View:     msg.View,
-		Leader:   msg.Leader,
-		Yes:      msg.Yes,
-		V:        msg.V,
-		Sigma:    msg.Sigma,
-		NoShare:  msg.NoShare,
-	}
-}
-
-func convertToLocalVoteMsg(msg *smvba.VOTEMsg) *VOTEMsg {
-	return &VOTEMsg{
-		Proposer:      msg.Proposer,
-		ID:            msg.ID,
-		View:          msg.View,
-		Leader:        msg.Leader,
-		Yes:           msg.Yes,
-		V:             msg.V,
-		Sigma1:        msg.Sigma1,
-		Stage2Share:   msg.Stage2Share,
-		SigmaPN:       msg.SigmaPN,
-		UnlockedShare: msg.UnlockedShare,
-	}
-}
-
-func convertFromLocalVoteMsg(msg *VOTEMsg) *smvba.VOTEMsg {
-	return &smvba.VOTEMsg{
-		Proposer:      msg.Proposer,
-		ID:            msg.ID,
-		View:          msg.View,
-		Leader:        msg.Leader,
-		Yes:           msg.Yes,
-		V:             msg.V,
-		Sigma1:        msg.Sigma1,
-		Stage2Share:   msg.Stage2Share,
-		SigmaPN:       msg.SigmaPN,
-		UnlockedShare: msg.UnlockedShare,
-	}
-}
-
-func convertToLocalHaltMsg(msg *smvba.HALTMsg) *HALTMsg {
-	return &HALTMsg{
-		Proposer: msg.Proposer,
-		ID:       msg.ID,
-		View:     msg.View,
-		Leader:   msg.Leader,
-		V:        msg.V,
-		Sigma2:   msg.Sigma2,
-	}
-}
-
-func convertFromLocalHaltMsg(msg *HALTMsg) *smvba.HALTMsg {
-	return &smvba.HALTMsg{
-		Proposer: msg.Proposer,
-		ID:       msg.ID,
-		View:     msg.View,
-		Leader:   msg.Leader,
-		V:        msg.V,
-		Sigma2:   msg.Sigma2,
-	}
-}
-
-// ============================================================================
 // Message Handlers - Delegate to Common SMVBA Manager
 // ============================================================================
 
@@ -333,33 +213,33 @@ func convertFromLocalHaltMsg(msg *HALTMsg) *smvba.HALTMsg {
 func (n *Node) handleFinishMsg(m *FINISHMsg) {
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
 	manager := n.getSMVBAManager()
-	manager.HandleFinishMsg(convertFromLocalFinishMsg(m), mvbaInst.Wrap())
+	manager.HandleFinishMsg(m, mvbaInst)
 }
 
 // handleDoneMsg handles incoming DONE messages
 func (n *Node) handleDoneMsg(m *DONEMsg) {
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
 	manager := n.getSMVBAManager()
-	manager.HandleDoneMsg(convertFromLocalDoneMsg(m), mvbaInst.Wrap())
+	manager.HandleDoneMsg(m, mvbaInst)
 }
 
 // handlePreVoteMsg handles PREVOTE messages
 func (n *Node) handlePreVoteMsg(m *PREVOTEMsg) {
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
 	manager := n.getSMVBAManager()
-	manager.HandlePreVoteMsg(convertFromLocalPreVoteMsg(m), mvbaInst.Wrap())
+	manager.HandlePreVoteMsg(m, mvbaInst)
 }
 
 // handleVoteMsg handles VOTE messages
 func (n *Node) handleVoteMsg(m *VOTEMsg) {
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
 	manager := n.getSMVBAManager()
-	manager.HandleVoteMsg(convertFromLocalVoteMsg(m), mvbaInst.Wrap())
+	manager.HandleVoteMsg(m, mvbaInst)
 }
 
 // handleHaltMsg handles HALT messages
 func (n *Node) handleHaltMsg(m *HALTMsg) {
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
 	manager := n.getSMVBAManager()
-	manager.HandleHaltMsg(convertFromLocalHaltMsg(m), mvbaInst.Wrap())
+	manager.HandleHaltMsg(m, mvbaInst)
 }

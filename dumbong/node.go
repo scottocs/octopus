@@ -296,22 +296,7 @@ func (n *Node) getOrCreateMVBAInstance(epoch uint64) *MVBAInstance {
 		return inst
 	}
 
-	inst := &MVBAInstance{
-		ID:               epoch,
-		view:             0,
-		status:           MVBAStatusInit,
-		pb1ValueReceived: make(map[string]bool),
-		pb1LockReceived:  make(map[string]*BroadcastVoteMsg),
-		pb1Values:        make(map[string][]byte),
-		pb2ValueReceived: make(map[string]*FINISHMsg),
-		pb2LockReceived:  make(map[string]bool),
-		doneReceived:     make(map[string]bool),
-		prevoteReceived:  make(map[string]*PREVOTEMsg),
-		voteReceived:     make(map[string]*VOTEMsg),
-		stage2Shares:     make(map[string][]byte),
-		haltReceived:     make(map[string]*HALTMsg),
-	}
-
+	inst := NewMVBAInstance(epoch)
 	n.mvbaInstances[epoch] = inst
 	return inst
 }
@@ -549,35 +534,35 @@ func extractEpochViewFromLEName(lename string) (epoch uint64, view uint64, err e
 
 // resetViewState resets the view-specific state when entering a new view
 func (n *Node) resetViewState(mvbaInst *MVBAInstance) {
-	mvbaInst.pb1ValueReceived = make(map[string]bool)
+	mvbaInst.PB1ValueReceived = make(map[string]bool)
 	mvbaInst.pb1LockReceived = make(map[string]*BroadcastVoteMsg)
-	mvbaInst.pb1Values = make(map[string][]byte)
-	mvbaInst.pb2ValueReceived = make(map[string]*FINISHMsg)
-	mvbaInst.pb2LockReceived = make(map[string]bool)
+	mvbaInst.PB1Values = make(map[string][]byte)
+	mvbaInst.PB2ValueReceived = make(map[string]*FINISHMsg)
+	mvbaInst.PB2LockReceived = make(map[string]bool)
 
-	mvbaInst.lockedValue = nil
-	mvbaInst.lockedSigma1 = nil
+	mvbaInst.LockedValue = nil
+	mvbaInst.LockedSigma1 = nil
 
-	mvbaInst.doneReceived = make(map[string]bool)
-	mvbaInst.leaderDecided = false
-	mvbaInst.electedLeader = 0
+	mvbaInst.DoneReceived = make(map[string]bool)
+	mvbaInst.LeaderDecided = false
+	mvbaInst.ElectedLeader = 0
 
-	mvbaInst.prevoteReceived = make(map[string]*PREVOTEMsg)
-	mvbaInst.prevoteYesCount = 0
-	mvbaInst.prevoteNoCount = 0
+	mvbaInst.PrevoteReceived = make(map[string]*PREVOTEMsg)
+	mvbaInst.PrevoteYesCount = 0
+	mvbaInst.PrevoteNoCount = 0
 
-	mvbaInst.voteReceived = make(map[string]*VOTEMsg)
-	mvbaInst.voteYesCount = 0
-	mvbaInst.voteNoCount = 0
-	mvbaInst.stage2Shares = make(map[string][]byte)
+	mvbaInst.VoteReceived = make(map[string]*VOTEMsg)
+	mvbaInst.VoteYesCount = 0
+	mvbaInst.VoteNoCount = 0
+	mvbaInst.Stage2Shares = make(map[string][]byte)
 
-	mvbaInst.haltReceived = make(map[string]*HALTMsg)
-	mvbaInst.halted = false
-	mvbaInst.haltSent = false
+	mvbaInst.HaltReceived = make(map[string]*HALTMsg)
+	mvbaInst.Halted = false
+	mvbaInst.HaltSent = false
 
-	mvbaInst.status = MVBAStatusFinish
+	mvbaInst.Status = MVBAStatusFinish
 
-	n.Logger.Debug("reset view state for new view", "epoch", mvbaInst.ID, "newView", mvbaInst.view)
+	n.Logger.Debug("reset view state for new view", "epoch", mvbaInst.ID, "newView", mvbaInst.View)
 }
 
 // calculateAndLogStatistics calculates and logs performance metrics

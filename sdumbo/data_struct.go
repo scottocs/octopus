@@ -1,6 +1,9 @@
 package sdumbo
 
-import "github.com/scottocs/octopus/common/base"
+import (
+	"github.com/scottocs/octopus/common/base"
+	"github.com/scottocs/octopus/common/smvba"
+)
 
 // Block is an alias for base.Block
 type Block = base.Block
@@ -19,60 +22,34 @@ const (
 )
 
 // MVBAInstance represents state for one SMVBA instance (one epoch)
+// Embeds BaseMVBAInstance for common SMVBA functionality
 type MVBAInstance struct {
-	ID               uint64
-	view             uint64 // current view number
-	status           MVBAStatus
-	currentViewInput []byte // v_i: input for current view (from previous view or initial value)
-	lockedValue      []byte // locked value in current view
-	lockedSigma1     []byte // sigma1 for locked value in current view
-	decidedValue     []byte // final decided value
-	decidedSigma2    []byte // final decided sigma2
+	*smvba.BaseMVBAInstance
 
-	// PB1 state (current view)
-	pb1ValueReceived map[string]bool
-	pb1LockReceived  map[string]*FINALMsg // Store FINAL messages with lock proofs
-	pb1Values        map[string][]byte    // Store Wi data from PB1 value outputs
-
-	// PB2 state (current view)
-	pb2ValueReceived map[string]*FINISHMsg // Store FINISH messages with full information
-	pb2LockReceived  map[string]bool
-
-	// Leader election (shared across views)
-	leaderDecided bool
-	electedLeader uint64
-
-	// DONE messages (shared across views)
-	doneReceived map[string]bool
-
-	// PreVote state (current view)
-	prevoteReceived map[string]*PREVOTEMsg
-	prevoteYesCount int
-	prevoteNoCount  int
-
-	// Vote state (current view)
-	voteReceived map[string]*VOTEMsg
-	voteYesCount int
-	voteNoCount  int
-	stage2Shares map[string][]byte // Store Stage2Share from Vote-Yes messages for aggregating 锜絖2
-
-	// Halt state (current view)
-	haltReceived map[string]*HALTMsg
-	halted       bool
-	haltSent     bool // Track if we already sent HALT to avoid duplication
+	// Protocol-specific: PB1 lock received (sDumbo uses FINALMsg)
+	pb1LockReceived map[string]*FINALMsg
 }
 
-// MVBAStatus indicates the current stage of an SMVBA instance
-type MVBAStatus int
+// NewMVBAInstance creates a new MVBAInstance with initialized state
+func NewMVBAInstance(id uint64) *MVBAInstance {
+	return &MVBAInstance{
+		BaseMVBAInstance: smvba.NewBaseMVBAInstance(id),
+		pb1LockReceived:  make(map[string]*FINALMsg),
+	}
+}
 
+// MVBAStatus is an alias for smvba.MVBAStatus
+type MVBAStatus = smvba.MVBAStatus
+
+// MVBAStatus constants
 const (
-	MVBAStatusInit MVBAStatus = iota
-	MVBAStatusPB1
-	MVBAStatusFinish
-	MVBAStatusPB2
-	MVBAStatusDone
-	MVBAStatusPreVote
-	MVBAStatusVote
-	MVBAStatusHalt
-	MVBAStatusDecided
+	MVBAStatusInit    = smvba.MVBAStatusInit
+	MVBAStatusPB1     = smvba.MVBAStatusPB1
+	MVBAStatusFinish  = smvba.MVBAStatusFinish
+	MVBAStatusPB2     = smvba.MVBAStatusPB2
+	MVBAStatusDone    = smvba.MVBAStatusDone
+	MVBAStatusPreVote = smvba.MVBAStatusPreVote
+	MVBAStatusVote    = smvba.MVBAStatusVote
+	MVBAStatusHalt    = smvba.MVBAStatusHalt
+	MVBAStatusDecided = smvba.MVBAStatusDecided
 )

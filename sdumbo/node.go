@@ -158,7 +158,7 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 		decidedCount := uint64(0)
 		for epoch := uint64(0); epoch < expectedEpochs; epoch++ {
 			if mvba, exists := n.mvbaInstances[epoch]; exists {
-				if mvba.status == MVBAStatusDecided {
+				if mvba.Status == MVBAStatusDecided {
 					decidedCount++
 				}
 			}
@@ -264,22 +264,7 @@ func (n *Node) getOrCreateMVBAInstance(epoch uint64) *MVBAInstance {
 		return inst
 	}
 
-	inst := &MVBAInstance{
-		ID:               epoch,
-		view:             0,
-		status:           MVBAStatusInit,
-		pb1ValueReceived: make(map[string]bool),
-		pb1LockReceived:  make(map[string]*FINALMsg),
-		pb1Values:        make(map[string][]byte),
-		pb2ValueReceived: make(map[string]*FINISHMsg),
-		pb2LockReceived:  make(map[string]bool),
-		doneReceived:     make(map[string]bool),
-		prevoteReceived:  make(map[string]*PREVOTEMsg),
-		voteReceived:     make(map[string]*VOTEMsg),
-		stage2Shares:     make(map[string][]byte),
-		haltReceived:     make(map[string]*HALTMsg),
-	}
-
+	inst := NewMVBAInstance(epoch)
 	n.mvbaInstances[epoch] = inst
 	return inst
 }
@@ -289,43 +274,43 @@ func (n *Node) getOrCreateMVBAInstance(epoch uint64) *MVBAInstance {
 // NOTE: Leader election is per-view, so we reset leaderDecided as well
 func (n *Node) resetViewState(mvbaInst *MVBAInstance) {
 	// Reset PB state (new PB instances will be created for new view)
-	mvbaInst.pb1ValueReceived = make(map[string]bool)
+	mvbaInst.PB1ValueReceived = make(map[string]bool)
 	mvbaInst.pb1LockReceived = make(map[string]*FINALMsg)
-	mvbaInst.pb1Values = make(map[string][]byte)
-	mvbaInst.pb2ValueReceived = make(map[string]*FINISHMsg)
-	mvbaInst.pb2LockReceived = make(map[string]bool)
+	mvbaInst.PB1Values = make(map[string][]byte)
+	mvbaInst.PB2ValueReceived = make(map[string]*FINISHMsg)
+	mvbaInst.PB2LockReceived = make(map[string]bool)
 
 	// Reset locked value for new view (will be set based on new view's input)
-	mvbaInst.lockedValue = nil
-	mvbaInst.lockedSigma1 = nil
+	mvbaInst.LockedValue = nil
+	mvbaInst.LockedSigma1 = nil
 
 	// Reset leader election state (each view needs new election)
-	mvbaInst.doneReceived = make(map[string]bool)
-	mvbaInst.leaderDecided = false
-	mvbaInst.electedLeader = 0
+	mvbaInst.DoneReceived = make(map[string]bool)
+	mvbaInst.LeaderDecided = false
+	mvbaInst.ElectedLeader = 0
 
 	// Reset PreVote state
-	mvbaInst.prevoteReceived = make(map[string]*PREVOTEMsg)
-	mvbaInst.prevoteYesCount = 0
-	mvbaInst.prevoteNoCount = 0
+	mvbaInst.PrevoteReceived = make(map[string]*PREVOTEMsg)
+	mvbaInst.PrevoteYesCount = 0
+	mvbaInst.PrevoteNoCount = 0
 
 	// Reset Vote state
-	mvbaInst.voteReceived = make(map[string]*VOTEMsg)
-	mvbaInst.voteYesCount = 0
-	mvbaInst.voteNoCount = 0
-	mvbaInst.stage2Shares = make(map[string][]byte)
+	mvbaInst.VoteReceived = make(map[string]*VOTEMsg)
+	mvbaInst.VoteYesCount = 0
+	mvbaInst.VoteNoCount = 0
+	mvbaInst.Stage2Shares = make(map[string][]byte)
 
 	// Reset Halt state
-	mvbaInst.haltReceived = make(map[string]*HALTMsg)
-	mvbaInst.halted = false
-	mvbaInst.haltSent = false
+	mvbaInst.HaltReceived = make(map[string]*HALTMsg)
+	mvbaInst.Halted = false
+	mvbaInst.HaltSent = false
 
 	// Reset status to Finish (waiting for n-f FINISH messages)
-	mvbaInst.status = MVBAStatusFinish
+	mvbaInst.Status = MVBAStatusFinish
 
 	n.Logger.Debug("reset view state for new view",
 		"epoch", mvbaInst.ID,
-		"newView", mvbaInst.view)
+		"newView", mvbaInst.View)
 }
 
 // getOrCreateSMVBAPB1 returns or creates a PB1 instance for SMVBA (epoch, view)
@@ -533,8 +518,8 @@ func (n *Node) onPBValueReceived(epoch uint64, proposer string, data []byte) {
 
 	// Now acquire lock to update the instance
 	n.mvbaLock.Lock()
-	mvbaInst.pb1ValueReceived[proposer] = true
-	//receivedCount := len(mvbaInst.pb1ValueReceived)
+	mvbaInst.PB1ValueReceived[proposer] = true
+	//receivedCount := len(mvbaInst.PB1ValueReceived)
 	n.mvbaLock.Unlock()
 
 	// // Check if we have n-f values

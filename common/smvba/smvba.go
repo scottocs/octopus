@@ -458,18 +458,7 @@ func (m *SMVBAManager) sendPreVoteYes(epoch uint64, leader uint64, v []byte, sig
 func (m *SMVBAManager) sendPreVoteNo(epoch uint64, leader uint64) {
 	m.context.Logger.Debug("sending PreVote-No (no lock)", "epoch", epoch, "leader", leader)
 
-	noDigestData := struct {
-		MsgType string
-		Epoch   uint64
-		View    uint64
-		Leader  uint64
-	}{
-		MsgType: "PreVote-No",
-		Epoch:   epoch,
-		View:    0,
-		Leader:  leader,
-	}
-	noDigestBytes, err := utils.Encode(noDigestData)
+	noDigestBytes, err := m.encodePreVoteNoDigest(epoch, 0, leader)
 	if err != nil {
 		m.context.Logger.Error("failed to encode digest for PreVote-No share", "epoch", epoch, "error", err)
 		return
@@ -542,20 +531,7 @@ func (m *SMVBAManager) sendVoteYes(epoch uint64, leader uint64, v []byte, sigma1
 
 	m.context.Logger.Debug("sending Vote-Yes", "epoch", epoch, "leader", leader)
 
-	digestData := struct {
-		Epoch  uint64
-		View   uint64
-		Leader uint64
-		Stage  uint64
-		VHash  []byte
-	}{
-		Epoch:  epoch,
-		View:   0,
-		Leader: leader,
-		Stage:  2,
-		VHash:  v,
-	}
-	digestBytes, err := utils.Encode(digestData)
+	digestBytes, err := m.encodeStage2Digest(epoch, 0, leader, v)
 	if err != nil {
 		m.context.Logger.Error("failed to encode digest for Stage2Share", "epoch", epoch, "error", err)
 		return
@@ -605,18 +581,7 @@ func (m *SMVBAManager) sendVoteNo(epoch uint64, leader uint64, noShare []byte, m
 
 	var sigmaPN []byte
 	if len(preVoteNoShares) >= m.context.QuorumNum {
-		noDigestData := struct {
-			MsgType string
-			Epoch   uint64
-			View    uint64
-			Leader  uint64
-		}{
-			MsgType: "PreVote-No",
-			Epoch:   epoch,
-			View:    0,
-			Leader:  leader,
-		}
-		noDigestBytes, err := utils.Encode(noDigestData)
+		noDigestBytes, err := m.encodePreVoteNoDigest(epoch, 0, leader)
 		if err != nil {
 			m.context.Logger.Error("failed to encode digest for σPN aggregation", "epoch", epoch, "error", err)
 			return
@@ -629,18 +594,7 @@ func (m *SMVBAManager) sendVoteNo(epoch uint64, leader uint64, noShare []byte, m
 		sigmaPN = []byte{}
 	}
 
-	unlockedDigestData := struct {
-		MsgType string
-		Epoch   uint64
-		View    uint64
-		Leader  uint64
-	}{
-		MsgType: "Unlocked",
-		Epoch:   epoch,
-		View:    0,
-		Leader:  leader,
-	}
-	unlockedDigestBytes, err := utils.Encode(unlockedDigestData)
+	unlockedDigestBytes, err := m.encodeUnlockedDigest(epoch, 0, leader)
 	if err != nil {
 		m.context.Logger.Error("failed to encode digest for Unlocked share", "epoch", epoch, "error", err)
 		return
@@ -733,20 +687,7 @@ func (m *SMVBAManager) sendHaltWithAggregation(epoch uint64, leader uint64, v []
 
 	var sigma2 []byte
 	if len(stage2Shares) > 0 {
-		digestData := struct {
-			Epoch  uint64
-			View   uint64
-			Leader uint64
-			Stage  uint64
-			VHash  []byte
-		}{
-			Epoch:  epoch,
-			View:   0,
-			Leader: leader,
-			Stage:  2,
-			VHash:  v,
-		}
-		digestBytes, err := utils.Encode(digestData)
+		digestBytes, err := m.encodeStage2Digest(epoch, 0, leader, v)
 		if err != nil {
 			m.context.Logger.Error("failed to encode digest for σ2 aggregation", "epoch", epoch, "error", err)
 			return
@@ -812,18 +753,7 @@ func (m *SMVBAManager) handleViewChange(epoch uint64, currentView uint64, leader
 
 	var sigmaVN []byte
 	if len(voteNoShares) >= m.context.QuorumNum {
-		unlockedDigestData := struct {
-			MsgType string
-			Epoch   uint64
-			View    uint64
-			Leader  uint64
-		}{
-			MsgType: "Unlocked",
-			Epoch:   epoch,
-			View:    currentView,
-			Leader:  leader,
-		}
-		unlockedDigestBytes, err := utils.Encode(unlockedDigestData)
+		unlockedDigestBytes, err := m.encodeUnlockedDigest(epoch, currentView, leader)
 		if err != nil {
 			m.context.Logger.Error("failed to encode digest for σVN aggregation", "epoch", epoch, "error", err)
 			return
@@ -962,4 +892,42 @@ func (m *SMVBAManager) HandleHaltMsg(msg *HALTMsg, mvbaInst interface{}) {
 	} else {
 		m.context.MVBALock.Unlock()
 	}
+}
+
+// ============================================================================
+// Digest Encoding Helper Methods
+// ============================================================================
+
+// encodePreVoteNoDigest encodes the PreVote-No digest for threshold signature
+func (m *SMVBAManager) encodePreVoteNoDigest(epoch, view, leader uint64) ([]byte, error) {
+	digest := PreVoteNoDigest{
+		MsgType: "PreVote-No",
+		Epoch:   epoch,
+		View:    view,
+		Leader:  leader,
+	}
+	return utils.Encode(digest)
+}
+
+// encodeStage2Digest encodes the Stage2 digest for threshold signature
+func (m *SMVBAManager) encodeStage2Digest(epoch, view, leader uint64, vHash []byte) ([]byte, error) {
+	digest := Stage2Digest{
+		Epoch:  epoch,
+		View:   view,
+		Leader: leader,
+		Stage:  2,
+		VHash:  vHash,
+	}
+	return utils.Encode(digest)
+}
+
+// encodeUnlockedDigest encodes the Unlocked digest for threshold signature
+func (m *SMVBAManager) encodeUnlockedDigest(epoch, view, leader uint64) ([]byte, error) {
+	digest := UnlockedDigest{
+		MsgType: "Unlocked",
+		Epoch:   epoch,
+		View:    view,
+		Leader:  leader,
+	}
+	return utils.Encode(digest)
 }

@@ -5,8 +5,10 @@ import (
 
 	"github.com/scottocs/octopus/broadcast_primitive/le"
 	"github.com/scottocs/octopus/broadcast_primitive/pb"
+	"github.com/scottocs/octopus/common/smvba"
 )
 
+// sDumbo-specific broadcast message
 type FINALMsg struct {
 	Proposer string
 	ID       uint64
@@ -14,62 +16,14 @@ type FINALMsg struct {
 	Sigma_i  []byte
 }
 
-type FINISHMsg struct {
-	Proposer string // sender of SPB (node id)
-	ID       uint64 // mvba id
-	View     uint64 // R
-	V        []byte
-	Sigma    []byte //
-}
+// SMVBA message types - use type aliases to avoid redundant definitions
+type FINISHMsg = smvba.FINISHMsg
+type DONEMsg = smvba.DONEMsg
+type PREVOTEMsg = smvba.PREVOTEMsg
+type VOTEMsg = smvba.VOTEMsg
+type HALTMsg = smvba.HALTMsg
 
-type DONEMsg struct {
-	Proposer string
-	ID       uint64
-	View     uint64
-	Share    []byte // leader election share (threshold sig share)
-}
-
-type PREVOTEMsg struct {
-	Proposer string
-	ID       uint64
-	View     uint64
-	Leader   uint64 // elected l
-	Yes      bool
-
-	// Yes branch: proof of Lock := (V, sigma1) from leader SPB
-	V     []byte
-	Sigma []byte // sigma1: threshold sig on H(V) bound to stage=1
-
-	// No branch: threshold share on "No,(ID,View,Leader)"
-	NoShare []byte
-}
-
-type VOTEMsg struct {
-	Proposer string
-	ID       uint64
-	View     uint64
-	Leader   uint64
-	Yes      bool
-
-	// Yes branch: carries (V,sigma1) and stage=2 share (for aggregating sigma2)
-	V           []byte
-	Sigma1      []byte
-	Stage2Share []byte
-
-	// No branch: carries sigmaPN(=Combine PreVote-No) + share on "UnLocked,(ID,View,Leader)"
-	SigmaPN       []byte
-	UnlockedShare []byte
-}
-
-type HALTMsg struct {
-	Proposer string
-	ID       uint64
-	View     uint64
-	Leader   uint64
-	V        []byte
-	Sigma2   []byte // final threshold sig proof
-}
-
+// Recovery messages
 type CALLHELPMsg struct {
 	Proposer string
 	ID       uint64

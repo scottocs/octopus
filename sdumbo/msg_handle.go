@@ -187,7 +187,7 @@ func (n *Node) handleFinalMsg(m *FINALMsg) {
 	// Store the complete FINAL message with lock proof
 	mvbaInst.pb1LockReceived[m.Proposer] = m
 	receivedCount := len(mvbaInst.pb1LockReceived)
-	alreadyStarted := mvbaInst.status != MVBAStatusInit
+	alreadyStarted := mvbaInst.Status != MVBAStatusInit
 
 	// When we have n-f FINAL messages, start SMVBA (only once)
 	if receivedCount >= n.QuorumNum && !alreadyStarted {
