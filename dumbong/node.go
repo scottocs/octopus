@@ -1,58 +1,30 @@
 package dumbong
 
 import (
-	"crypto/ed25519"
 	"fmt"
 	"math"
-	"reflect"
 	"strconv"
 	"sync"
 	"time"
 
-	"github.com/hashicorp/go-hclog"
 	"github.com/scottocs/octopus/broadcast_primitive/le"
 	"github.com/scottocs/octopus/broadcast_primitive/pb"
+	"github.com/scottocs/octopus/common/base"
 	"github.com/scottocs/octopus/common/utils"
 	"github.com/scottocs/octopus/config"
 	"github.com/scottocs/octopus/conn"
 	"github.com/scottocs/octopus/sign"
-	"go.dedis.ch/kyber/v3/share"
 )
 
 // Node represents a Dumbo-NG node
 // Key difference from sDumbo: broadcast and agreement are decoupled into separate processes
 type Node struct {
-	name   string
-	lock   sync.RWMutex
+	*base.BaseNode // Embedded base node with common fields
+
 	ledger *Ledger
-	logger hclog.Logger
 
-	nodeNum   int
-	quorumNum int
-
-	index                uint64            // node index
-	clusterIndex         map[string]uint64 // map from name to node index
-	clusterName          map[uint64]string // map from index to node name
-	clusterAddr          map[string]string // map from name to address
-	clusterPort          map[string]int    // map from name to p2pPort
-	clusterAddrWithPorts map[string]uint8  // map from addr:port to index
-	isFaulty             bool              // true indicates this node is faulty
-
-	maxPool      int
-	trans        *conn.NetworkTransport
-	batchSize    int
 	rounds       int    // number of blocks each node should produce
 	blockCounter uint64 // counter for blocks produced by this node
-
-	// ED25519 signature
-	publicKeyMap map[string]ed25519.PublicKey
-	privateKey   ed25519.PrivateKey
-
-	// Threshold signature
-	tsPublicKey  *share.PubPoly
-	tsPrivateKey *share.PriShare
-
-	reflectedTypesMap map[uint8]reflect.Type
 
 	// Broadcast Process State
 	broadcastLock        sync.RWMutex
@@ -61,8 +33,8 @@ type Node struct {
 	receivedBlocks       map[uint64]map[uint64]*Block            // Epoch -> proposer -> block
 	broadcastVotes       map[uint64]map[uint64]map[string]bool   // Epoch -> proposer -> voter -> voted
 	broadcastVoteSigs    map[uint64]map[uint64]map[string][]byte // Epoch -> proposer -> voter -> sig share
-	thresholdSigs        map[uint64]map[uint64][]byte            // Epoch -> proposer -> Σ_s (aggregated threshold sig)
-	currentCertVector    map[uint64]*CertEntry                   // proposer -> (Epoch, digest, Σ)
+	thresholdSigs        map[uint64]map[uint64][]byte            // Epoch -> proposer -> 危_s (aggregated threshold sig)
+	currentCertVector    map[uint64]*CertEntry                   // proposer -> (Epoch, digest, 危)
 	readyToBroadcast     bool
 	lastBroadcastedEpoch map[uint64]uint64        // proposer -> last Epoch we saw from them
 	voteReady            map[uint64]chan struct{} // Epoch -> channel to signal votes ready
@@ -93,49 +65,52 @@ type Node struct {
 
 // NewNode creates a new Dumbo-NG node
 func NewNode(conf *config.Config) *Node {
-	var n Node
-	n.name = conf.Name
+	// Convert cluster index to uint64
+	newClusterIndex := make(map[string]uint64)
+	for k, v := range conf.ClusterIndex {
+		newClusterIndex[k] = uint64(v)
+	}
 
+	// Calculate nodeNum and quorumNum
+	nodeNum := len(conf.ClusterAddr)
+	quorumNum := int(math.Ceil(float64(2*nodeNum) / 3.0))
+
+	// Initialize BaseNode
+	baseNode := base.NewBaseNode(
+		conf.Name,
+		newClusterIndex[conf.Name],
+		nodeNum,
+		quorumNum,
+		newClusterIndex,
+		conf.ClusterAddr,
+		conf.ClusterPort,
+		conf.ClusterAddrWithPorts,
+		conf.PublicKeyMap,
+		conf.PrivateKey,
+		conf.TsPublicKey,
+		conf.TsPrivateKey,
+		conf.IsFaulty,
+		conf.MaxPool,
+		conf.BatchSize,
+		conf.LogLevel,
+		"DumboNG",
+	)
+	// Add reflectedTypesMap to BaseNode
+	baseNode.ReflectedTypesMap = reflectedTypesMap
+
+	n := Node{
+		BaseNode: baseNode,
+	}
+
+	// Initialize protocol-specific fields
 	n.ledger = &Ledger{
 		blocks:      make(map[uint64]map[uint64]*Block),
 		blockStatus: make(map[uint64]map[uint64]uint8),
 		h:           0,
 		hList:       make(map[uint64]uint64),
 	}
-
-	n.logger = hclog.New(&hclog.LoggerOptions{
-		Name:   "DumboNG-" + n.name,
-		Output: hclog.DefaultOutput,
-		Level:  hclog.Level(conf.LogLevel),
-	})
-
-	newClusterIndex := make(map[string]uint64)
-	newClusterName := make(map[uint64]string)
-	for k, v := range conf.ClusterIndex {
-		idx := uint64(v)
-		newClusterIndex[k] = idx
-		newClusterName[idx] = k
-	}
-	n.index = newClusterIndex[n.name]
-	n.clusterIndex = newClusterIndex
-	n.clusterName = newClusterName
-	n.clusterAddr = conf.ClusterAddr
-	n.clusterPort = conf.ClusterPort
-	n.clusterAddrWithPorts = conf.ClusterAddrWithPorts
-	n.nodeNum = len(n.clusterAddr)
-	n.quorumNum = int(math.Ceil(float64(2*n.nodeNum) / 3.0))
-
-	n.isFaulty = conf.IsFaulty
-	n.maxPool = conf.MaxPool
-	n.batchSize = conf.BatchSize
 	n.rounds = conf.Round
 	n.blockCounter = 0
-	n.publicKeyMap = conf.PublicKeyMap
-	n.privateKey = conf.PrivateKey
-	n.tsPrivateKey = conf.TsPrivateKey
-	n.tsPublicKey = conf.TsPublicKey
-
-	n.reflectedTypesMap = reflectedTypesMap
 
 	// Initialize broadcast process state
 	n.broadcastQueue = make(chan *Block, 100)
@@ -189,9 +164,9 @@ func (n *Node) Start() {
 }
 
 // BroadcastProcess runs the continuous broadcast process
-// Sender Part - broadcasts TX_{i,s} with Σ_{s-1}, waits for 2f+1 VOTE shares
+// Sender Part - broadcasts TX_{i,s} with 危_{s-1}, waits for 2f+1 VOTE shares
 func (n *Node) BroadcastProcess() {
-	n.logger.Info("starting broadcast process")
+	n.Logger.Info("starting broadcast process")
 
 	// Start continuous broadcasting after initial setup
 	//time.Sleep(1 * time.Second)
@@ -212,24 +187,24 @@ func (n *Node) BroadcastProcess() {
 			return
 		}
 
-		// Get previous threshold signature Σ_{s-1} if Epoch > 0
+		// Get previous threshold signature 危_{s-1} if Epoch > 0
 		var prevThresholdSig []byte
 		if Epoch > 0 {
 			n.broadcastLock.RLock()
 			if n.thresholdSigs[Epoch-1] != nil {
-				prevThresholdSig = n.thresholdSigs[Epoch-1][n.index]
+				prevThresholdSig = n.thresholdSigs[Epoch-1][n.Index]
 			}
 			n.broadcastLock.RUnlock()
 		}
 
-		// Create block for current Epoch with Σ_{s-1}
+		// Create block for current Epoch with 危_{s-1}
 		block := n.NewBlockWithSlot(Epoch, prevThresholdSig)
-		n.logger.Debug("broadcasting block", "Epoch", Epoch, "proposer", n.name,
+		n.Logger.Debug("broadcasting block", "Epoch", Epoch, "proposer", n.Name,
 			"hasPrevSig", len(prevThresholdSig) > 0)
 
-		// Broadcast: PROPOSAL(s, TX_{i,s}, Σ_{s-1})
+		// Broadcast: PROPOSAL(s, TX_{i,s}, 危_{s-1})
 		if err := n.broadcastProposal(block, prevThresholdSig); err != nil {
-			n.logger.Error("failed to broadcast proposal", "Epoch", Epoch, "error", err)
+			n.Logger.Error("failed to broadcast proposal", "Epoch", Epoch, "error", err)
 			continue
 		}
 
@@ -242,7 +217,7 @@ func (n *Node) BroadcastProcess() {
 // This runs independently from the broadcast process
 // Note: epoch in agreement process corresponds to Epoch in broadcast process
 func (n *Node) AgreementProcess() {
-	n.logger.Info("starting agreement process")
+	n.Logger.Info("starting agreement process")
 
 	maxEpochs := uint64(n.rounds) + 1 // Agreement should run for 'rounds'+1 epochs/slots (from 0 to rounds)
 	epochsCompleted := uint64(0)
@@ -264,8 +239,8 @@ func (n *Node) AgreementProcess() {
 			epochBlocks := n.receivedBlocks[readyEpoch]
 			n.broadcastLock.RUnlock()
 
-			if len(epochBlocks) >= n.quorumNum {
-				n.logger.Debug("starting SMVBA for epoch", "epoch", readyEpoch, "blocks", len(epochBlocks))
+			if len(epochBlocks) >= n.QuorumNum {
+				n.Logger.Debug("starting SMVBA for epoch", "epoch", readyEpoch, "blocks", len(epochBlocks))
 				n.startSMVBA(readyEpoch)
 
 				// Wait for this epoch to complete before moving to next
@@ -274,7 +249,7 @@ func (n *Node) AgreementProcess() {
 
 				// Check if we've completed all expected epochs
 				if n.rounds >= 0 && epochsCompleted >= maxEpochs {
-					n.logger.Info("completed all epochs", "totalEpochs", epochsCompleted)
+					n.Logger.Info("completed all epochs", "totalEpochs", epochsCompleted)
 					// Calculate statistics before exiting
 					n.calculateAndLogStatistics()
 					//n.statisticsFinish <- true
@@ -288,37 +263,37 @@ func (n *Node) AgreementProcess() {
 // Stop stops both processes
 func (n *Node) Stop() {
 	close(n.stopChan)
-	if n.trans != nil {
-		_ = n.trans.Close()
+	if n.Trans != nil {
+		_ = n.Trans.Close()
 	}
 }
 
 // receiveBlock stores a received block
 func (n *Node) receiveBlock(epoch uint64, block *Block) {
-	n.lock.Lock()
-	defer n.lock.Unlock()
+	n.Lock.Lock()
+	defer n.Lock.Unlock()
 
 	if _, exists := n.ledger.blocks[epoch]; !exists {
 		n.ledger.blocks[epoch] = make(map[uint64]*Block)
 		n.ledger.blockStatus[epoch] = make(map[uint64]uint8)
 	}
 
-	proposerID := n.clusterIndex[block.Proposer]
+	proposerID := n.ClusterIndex[block.Proposer]
 	n.ledger.blocks[epoch][proposerID] = block
 	n.ledger.blockStatus[epoch][proposerID] = BlockStatusReceived
 }
 
 // commitBlock commits a block to the ledger
 func (n *Node) commitBlock(epoch uint64, block *Block) {
-	n.lock.Lock()
-	defer n.lock.Unlock()
+	n.Lock.Lock()
+	defer n.Lock.Unlock()
 
 	if _, exists := n.ledger.blocks[epoch]; !exists {
 		n.ledger.blocks[epoch] = make(map[uint64]*Block)
 		n.ledger.blockStatus[epoch] = make(map[uint64]uint8)
 	}
 
-	proposerID := n.clusterIndex[block.Proposer]
+	proposerID := n.ClusterIndex[block.Proposer]
 	n.ledger.blocks[epoch][proposerID] = block
 	n.ledger.blockStatus[epoch][proposerID] = BlockStatusCommitted
 
@@ -327,7 +302,7 @@ func (n *Node) commitBlock(epoch uint64, block *Block) {
 	n.stats.blockLatencies = append(n.stats.blockLatencies, latency)
 	n.stats.commitTimes = append(n.stats.commitTimes, time.Now().UnixNano())
 
-	n.logger.Debug("committed block", "epoch", epoch, "proposer", block.Proposer)
+	n.Logger.Debug("committed block", "epoch", epoch, "proposer", block.Proposer)
 }
 
 // getOrCreateMVBAInstance returns or creates an MVBA instance for the given epoch
@@ -372,21 +347,21 @@ func (n *Node) getOrCreateSMVBAPB1(epoch uint64, view uint64) *pb.ProvableBroadc
 		return inst
 	}
 
-	f := n.nodeNum - n.quorumNum
-	local := n.clusterAddr[n.name] + ":" + strconv.Itoa(n.clusterPort[n.name])
+	f := n.NodeNum - n.QuorumNum
+	local := n.ClusterAddr[n.Name] + ":" + strconv.Itoa(n.ClusterPort[n.Name])
 
 	inst := pb.NewPBer(
-		n.name,
-		"DumboNG-r"+strconv.FormatUint(epoch, 10)+"-v"+strconv.FormatUint(view, 10)+"-smvba-pb1-"+n.name,
+		n.Name,
+		"DumboNG-r"+strconv.FormatUint(epoch, 10)+"-v"+strconv.FormatUint(view, 10)+"-smvba-pb1-"+n.Name,
 		local,
-		n.clusterAddr,
-		n.clusterPort,
-		n.clusterAddrWithPorts,
+		n.ClusterAddr,
+		n.ClusterPort,
+		n.ClusterAddrWithPorts,
 		smvbaPb1MsgType,
-		n.trans,
-		f, n.nodeNum, int(n.logger.GetLevel()),
-		n.tsPublicKey,
-		n.tsPrivateKey,
+		n.Trans,
+		f, n.NodeNum, int(n.Logger.GetLevel()),
+		n.TsPublicKey,
+		n.TsPrivateKey,
 	)
 
 	n.smvbaPB1Instances[epoch][view] = inst
@@ -406,21 +381,21 @@ func (n *Node) getOrCreateSMVBAPB2(epoch uint64, view uint64) *pb.ProvableBroadc
 		return inst
 	}
 
-	f := n.nodeNum - n.quorumNum
-	local := n.clusterAddr[n.name] + ":" + strconv.Itoa(n.clusterPort[n.name])
+	f := n.NodeNum - n.QuorumNum
+	local := n.ClusterAddr[n.Name] + ":" + strconv.Itoa(n.ClusterPort[n.Name])
 
 	inst := pb.NewPBer(
-		n.name,
-		"DumboNG-r"+strconv.FormatUint(epoch, 10)+"-v"+strconv.FormatUint(view, 10)+"-smvba-pb2-"+n.name,
+		n.Name,
+		"DumboNG-r"+strconv.FormatUint(epoch, 10)+"-v"+strconv.FormatUint(view, 10)+"-smvba-pb2-"+n.Name,
 		local,
-		n.clusterAddr,
-		n.clusterPort,
-		n.clusterAddrWithPorts,
+		n.ClusterAddr,
+		n.ClusterPort,
+		n.ClusterAddrWithPorts,
 		smvbaPb2MsgType,
-		n.trans,
-		f, n.nodeNum, int(n.logger.GetLevel()),
-		n.tsPublicKey,
-		n.tsPrivateKey,
+		n.Trans,
+		f, n.NodeNum, int(n.Logger.GetLevel()),
+		n.TsPublicKey,
+		n.TsPrivateKey,
 	)
 
 	n.smvbaPB2Instances[epoch][view] = inst
@@ -440,21 +415,21 @@ func (n *Node) getOrCreateSMVBALE(epoch uint64, view uint64) *le.LeaderElection 
 		return inst
 	}
 
-	f := n.nodeNum - n.quorumNum
-	local := n.clusterAddr[n.name] + ":" + strconv.Itoa(n.clusterPort[n.name])
+	f := n.NodeNum - n.QuorumNum
+	local := n.ClusterAddr[n.Name] + ":" + strconv.Itoa(n.ClusterPort[n.Name])
 
 	inst := le.NewLeaderElection(
-		n.name,
-		"DumboNG-r"+strconv.FormatUint(epoch, 10)+"-v"+strconv.FormatUint(view, 10)+"-smvba-le-"+n.name,
+		n.Name,
+		"DumboNG-r"+strconv.FormatUint(epoch, 10)+"-v"+strconv.FormatUint(view, 10)+"-smvba-le-"+n.Name,
 		local,
-		n.clusterAddr,
-		n.clusterPort,
-		n.clusterAddrWithPorts,
+		n.ClusterAddr,
+		n.ClusterPort,
+		n.ClusterAddrWithPorts,
 		smvbaLeMsgType,
-		n.trans,
-		f, n.nodeNum, int(n.logger.GetLevel()),
-		n.tsPublicKey,
-		n.tsPrivateKey,
+		n.Trans,
+		f, n.NodeNum, int(n.Logger.GetLevel()),
+		n.TsPublicKey,
+		n.TsPrivateKey,
 	)
 
 	n.smvbaLEInstances[epoch][view] = inst
@@ -466,17 +441,17 @@ func (n *Node) getOrCreateSMVBALE(epoch uint64, view uint64) *le.LeaderElection 
 func (n *Node) NewBlock(epoch uint64) *Block {
 	var batch [][]byte
 	// Generate TX with format: TX_nodeIndex_blockIndex
-	txName := fmt.Sprintf("TX_%d_%d", n.index, epoch)
-	for i := 0; i < n.batchSize; i++ {
+	txName := fmt.Sprintf("TX_%d_%d", n.Index, epoch)
+	for i := 0; i < n.BatchSize; i++ {
 		batch = append(batch, []byte(txName))
 	}
 	timestamp := time.Now().UnixNano()
 	return &Block{
-		Proposer:     n.name,
+		Proposer:     n.Name,
 		Transactions: batch,
 		Timestamp:    timestamp,
 		Epoch:        epoch,
-		ProposerID:   n.index,
+		ProposerID:   n.Index,
 	}
 }
 
@@ -484,16 +459,16 @@ func (n *Node) NewBlock(epoch uint64) *Block {
 func (n *Node) NewBlockWithSlot(Epoch uint64, prevThresholdSig []byte) *Block {
 	var batch [][]byte
 	tx := utils.GenerateTX(20)
-	for i := 0; i < n.batchSize; i++ {
+	for i := 0; i < n.BatchSize; i++ {
 		batch = append(batch, tx)
 	}
 	timestamp := time.Now().UnixNano()
 	return &Block{
-		Proposer:         n.name,
+		Proposer:         n.Name,
 		Transactions:     batch,
 		Timestamp:        timestamp,
 		Epoch:            Epoch,
-		ProposerID:       n.index,
+		ProposerID:       n.Index,
 		PrevThresholdSig: prevThresholdSig,
 	}
 }
@@ -512,9 +487,9 @@ func (n *Node) waitForVoteShares(Epoch uint64) {
 	timeout := time.After(5 * time.Second)
 	select {
 	case <-voteChan:
-		n.logger.Debug("received vote ready signal", "Epoch", Epoch)
+		n.Logger.Debug("received vote ready signal", "Epoch", Epoch)
 	case <-timeout:
-		n.logger.Warn("timeout waiting for vote shares", "Epoch", Epoch)
+		n.Logger.Warn("timeout waiting for vote shares", "Epoch", Epoch)
 	}
 }
 
@@ -542,25 +517,25 @@ func (n *Node) aggregateThresholdSigLocked(Epoch uint64, proposerID uint64) {
 	}
 	n.thresholdSigs[Epoch][proposerID] = thresholdSig
 
-	n.logger.Debug("aggregated threshold signature", "Epoch", Epoch, "proposer", proposerID,
+	n.Logger.Debug("aggregated threshold signature", "Epoch", Epoch, "proposer", proposerID,
 		"sigLen", len(thresholdSig))
 }
 
 // verifySigED25519 verifies an ED25519 signature
 func (n *Node) verifySigED25519(peer string, data interface{}, sig []byte) bool {
-	pubKey, ok := n.publicKeyMap[peer]
+	pubKey, ok := n.PublicKeyMap[peer]
 	if !ok {
-		n.logger.Error("node is unknown", "node", peer)
+		n.Logger.Error("node is unknown", "node", peer)
 		return false
 	}
 	dataAsBytes, err := utils.Encode(data)
 	if err != nil {
-		n.logger.Error("fail to encode the data", "error", err)
+		n.Logger.Error("fail to encode the data", "error", err)
 		return false
 	}
 	ok, err = sign.VerifySignEd25519(pubKey, dataAsBytes, sig)
 	if err != nil {
-		n.logger.Error("fail to verify the ED25519 signature", "error", err)
+		n.Logger.Error("fail to verify the ED25519 signature", "error", err)
 		return false
 	}
 	return ok
@@ -568,7 +543,7 @@ func (n *Node) verifySigED25519(peer string, data interface{}, sig []byte) bool 
 
 // IsFaultyNode returns whether this node is faulty
 func (n *Node) IsFaultyNode() bool {
-	return n.isFaulty
+	return n.IsFaulty
 }
 
 // extractEpochViewFromPBName extracts epoch and view from PB name
@@ -645,7 +620,7 @@ func (n *Node) resetViewState(mvbaInst *MVBAInstance) {
 
 	mvbaInst.status = MVBAStatusFinish
 
-	n.logger.Debug("reset view state for new view", "epoch", mvbaInst.ID, "newView", mvbaInst.view)
+	n.Logger.Debug("reset view state for new view", "epoch", mvbaInst.ID, "newView", mvbaInst.view)
 }
 
 // calculateAndLogStatistics calculates and logs performance metrics
@@ -653,12 +628,12 @@ func (n *Node) calculateAndLogStatistics() {
 	start := n.stats.startTime.UnixNano()
 
 	// Calculate statistics
-	n.lock.Lock()
+	n.Lock.Lock()
 	commitCount := len(n.stats.commitTimes)
 	blockNum := len(n.stats.blockLatencies)
 	if commitCount == 0 || blockNum == 0 {
-		n.lock.Unlock()
-		n.logger.Warn("no committed blocks; skipping metrics", "rounds", n.rounds)
+		n.Lock.Unlock()
+		n.Logger.Warn("no committed blocks; skipping metrics", "rounds", n.rounds)
 		return
 	}
 	end := n.stats.commitTimes[commitCount-1]
@@ -666,17 +641,17 @@ func (n *Node) calculateAndLogStatistics() {
 	for _, t := range n.stats.blockLatencies {
 		totalTime += t
 	}
-	n.lock.Unlock()
+	n.Lock.Unlock()
 
 	pastTime := float64(end-start) / 1e9
 	if pastTime <= 0 {
 		pastTime = 1
 	}
-	throughput := float64(blockNum*n.batchSize) / pastTime
+	throughput := float64(blockNum*n.BatchSize) / pastTime
 	latency := float64(totalTime) / 1e9 / float64(blockNum)
 
-	n.logger.Info("the average", "latency", latency, "throughput", throughput)
-	n.logger.Info("the total commit", "block number", blockNum, "time", pastTime)
+	n.Logger.Info("the average", "latency", latency, "throughput", throughput)
+	n.Logger.Info("the total commit", "block number", blockNum, "time", pastTime)
 
 	n.statisticsFinish <- true
 }
@@ -684,8 +659,8 @@ func (n *Node) calculateAndLogStatistics() {
 // StartP2PListen starts the node to listen for P2P connections
 func (n *Node) StartP2PListen() error {
 	var err error
-	n.trans, err = conn.NewTCPTransport(":"+strconv.Itoa(n.clusterPort[n.name]), 30*time.Second,
-		nil, n.maxPool, n.reflectedTypesMap)
+	n.Trans, err = conn.NewTCPTransport(":"+strconv.Itoa(n.ClusterPort[n.Name]), 30*time.Second,
+		nil, n.MaxPool, n.ReflectedTypesMap)
 	if err != nil {
 		return err
 	}
@@ -694,19 +669,19 @@ func (n *Node) StartP2PListen() error {
 
 // EstablishP2PConns establishes P2P connections with other nodes
 func (n *Node) EstablishP2PConns() error {
-	if n.trans == nil {
+	if n.Trans == nil {
 		return fmt.Errorf("networkTransport has not been created")
 	}
-	for addrWithPort := range n.clusterAddrWithPorts {
-		connect, err := n.trans.GetConn(addrWithPort)
+	for addrWithPort := range n.ClusterAddrWithPorts {
+		connect, err := n.Trans.GetConn(addrWithPort)
 		if err != nil {
 			return err
 		}
-		err = n.trans.ReturnConn(connect)
+		err = n.Trans.ReturnConn(connect)
 		if err != nil {
 			return err
 		}
-		n.logger.Debug("connection has been established", "sender", n.name, "receiver", addrWithPort)
+		n.Logger.Debug("connection has been established", "sender", n.Name, "receiver", addrWithPort)
 	}
 	return nil
 }

@@ -13,7 +13,7 @@ type Block struct {
 	Timestamp        int64
 	Epoch            uint64 // epoch number (renamed from Slot)
 	ProposerID       uint64 // proposer index
-	PrevThresholdSig []byte // Σ_{s-1}: threshold signature from previous epoch
+	PrevThresholdSig []byte // 危_{s-1}: threshold signature from previous epoch
 }
 
 // GetHash returns the SHA256 hash of a block
@@ -37,7 +37,7 @@ type Ledger struct {
 const (
 	BlockStatusUnknown   uint8 = iota // unknown status
 	BlockStatusReceived               // block received but not yet fixed
-	BlockStatusFixed                  // block fixed (confirmed by quorum via Σ_{s-1})
+	BlockStatusFixed                  // block fixed (confirmed by quorum via 危_{s-1})
 	BlockStatusCommitted              // block committed via SMVBA
 )
 
@@ -77,7 +77,7 @@ type MVBAInstance struct {
 	voteReceived map[string]*VOTEMsg
 	voteYesCount int
 	voteNoCount  int
-	stage2Shares map[string][]byte // Store Stage2Share from Vote-Yes messages for aggregating σ_2
+	stage2Shares map[string][]byte // Store Stage2Share from Vote-Yes messages for aggregating 蟽_2
 
 	// Halt state (current view)
 	haltReceived map[string]*HALTMsg
@@ -115,9 +115,9 @@ type Statistics struct {
 }
 
 // CertEntry represents a certificate entry in current-cert vector
-// Corresponds to (Epoch, digest, Σ) in the PDF
+// Corresponds to (Epoch, digest, 危) in the PDF
 type CertEntry struct {
 	Epoch        uint64 // Epoch index (s-1)
 	Digest       []byte // hash of TX_{j,s-1}
-	ThresholdSig []byte // Σ_{s-1}: threshold signature
+	ThresholdSig []byte // 危_{s-1}: threshold signature
 }

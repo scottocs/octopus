@@ -1,4 +1,4 @@
-﻿package octopus
+package octopus
 
 import (
 	"time"
@@ -9,10 +9,10 @@ import (
 )
 
 func (n *Node) HandleMsgLoop() {
-	msgCh := n.trans.MsgChan()
+	msgCh := n.Trans.MsgChan()
 
 	for msgWithSig := range msgCh {
-		if n.isFaulty {
+		if n.IsFaulty {
 			continue
 		}
 		// ED25519 verification and RpcType-based dispatch
@@ -26,50 +26,50 @@ func (n *Node) HandleMsgLoop() {
 			if m, ok := msgWithSig.Msg.(cbc.VALMsg); ok {
 				signer = m.Proposer
 				onVerifyFail = func() {
-					n.logger.Error("fail to verify the VALMsg's signature", "instanceID", m.Cbcname,
+					n.Logger.Error("fail to verify the VALMsg's signature", "instanceID", m.Cbcname,
 						"sender", m.Proposer)
 				}
 				preprocess = func() bool {
 					block := &Block{}
 					if err := utils.Decode(m.Data, block); err != nil {
-						n.logger.Error("failed to decode block from VALMsg data", "error", err)
+						n.Logger.Error("failed to decode block from VALMsg data", "error", err)
 						return false
 					}
 					// Must acquire lock when modifying pendingBlocks to prevent data race
-					n.lock.Lock()
+					n.Lock.Lock()
 					if _, ok := n.pendingBlocks[block.Epoch]; !ok {
 						n.pendingBlocks[block.Epoch] = make(map[uint64]*Block)
 					}
 					n.pendingBlocks[block.Epoch][block.ProposerID] = block
-					n.lock.Unlock()
+					n.Lock.Unlock()
 					return true
 				}
 				// Calculate block height from DataSN
-				height := m.DataSN / uint64(n.nodeNum)
+				height := m.DataSN / uint64(n.NodeNum)
 				cbcInst := n.getOrCreateCBCInstance(height)
-				handle = func() { go cbcInst.HandleCBCValMsg(n.privateKey, &m) }
+				handle = func() { go cbcInst.HandleCBCValMsg(n.PrivateKey, &m) }
 			}
 		case CBCEchoTag:
 			if m, ok := msgWithSig.Msg.(cbc.ECHOMsg); ok {
 				signer = m.Sender
 				onVerifyFail = func() {
-					n.logger.Error("fail to verify the ECHOmsg's signature", "instanceID", m.Cbcname,
+					n.Logger.Error("fail to verify the ECHOmsg's signature", "instanceID", m.Cbcname,
 						"sender", m.Sender)
 				}
 				// Calculate block height from DataSN
-				height := m.DataSN / uint64(n.nodeNum)
+				height := m.DataSN / uint64(n.NodeNum)
 				cbcInst := n.getOrCreateCBCInstance(height)
-				handle = func() { go cbcInst.HandleCBCEchoMsg(n.privateKey, &m) }
+				handle = func() { go cbcInst.HandleCBCEchoMsg(n.PrivateKey, &m) }
 			}
 		case CBCFinalTag:
 			if m, ok := msgWithSig.Msg.(cbc.FINALMsg); ok {
 				signer = m.Sender
 				onVerifyFail = func() {
-					n.logger.Error("fail to verify the READYmsg's signature", "instanceID", m.Cbcname,
+					n.Logger.Error("fail to verify the READYmsg's signature", "instanceID", m.Cbcname,
 						"sender", m.Sender)
 				}
 				// Calculate block height from DataSN
-				height := m.DataSN / uint64(n.nodeNum)
+				height := m.DataSN / uint64(n.NodeNum)
 				cbcInst := n.getOrCreateCBCInstance(height)
 				handle = func() { go cbcInst.HandleCBCFinalMsg(&m) }
 			}
@@ -77,11 +77,11 @@ func (n *Node) HandleMsgLoop() {
 			if m, ok := msgWithSig.Msg.(aba.BVALMsg); ok {
 				signer = m.Sender
 				onVerifyFail = func() {
-					n.logger.Error("fail to verify the BVALMsg's signature", "instanceID", m.Abaname,
+					n.Logger.Error("fail to verify the BVALMsg's signature", "instanceID", m.Abaname,
 						"sender", m.Sender)
 				}
 				// Calculate block height from Start
-				height := m.Start / uint64(n.nodeNum)
+				height := m.Start / uint64(n.NodeNum)
 				abaInst := n.getOrCreateABAInstance(height)
 				handle = func() { go abaInst.HandleBVALMsg(&m) }
 			}
@@ -89,11 +89,11 @@ func (n *Node) HandleMsgLoop() {
 			if m, ok := msgWithSig.Msg.(aba.AUXMsg); ok {
 				signer = m.Sender
 				onVerifyFail = func() {
-					n.logger.Error("fail to verify the AUXMsg's signature", "instanceID", m.Abaname,
+					n.Logger.Error("fail to verify the AUXMsg's signature", "instanceID", m.Abaname,
 						"sender", m.Sender)
 				}
 				// Calculate block height from Start
-				height := m.Start / uint64(n.nodeNum)
+				height := m.Start / uint64(n.NodeNum)
 				abaInst := n.getOrCreateABAInstance(height)
 				handle = func() { go abaInst.HandleAUXMsg(&m) }
 			}
@@ -101,11 +101,11 @@ func (n *Node) HandleMsgLoop() {
 			if m, ok := msgWithSig.Msg.(aba.CONFMsg); ok {
 				signer = m.Sender
 				onVerifyFail = func() {
-					n.logger.Error("fail to verify the CONFMsg's signature", "instanceID", m.Abaname,
+					n.Logger.Error("fail to verify the CONFMsg's signature", "instanceID", m.Abaname,
 						"sender", m.Sender)
 				}
 				// Calculate block height from Start
-				height := m.Start / uint64(n.nodeNum)
+				height := m.Start / uint64(n.NodeNum)
 				abaInst := n.getOrCreateABAInstance(height)
 				handle = func() { go abaInst.HandleCONFMsg(&m) }
 			}
@@ -113,11 +113,11 @@ func (n *Node) HandleMsgLoop() {
 			if m, ok := msgWithSig.Msg.(aba.COINSHAREMsg); ok {
 				signer = m.Sender
 				onVerifyFail = func() {
-					n.logger.Error("fail to verify the COINSHAREMsg's signature", "instanceID", m.Abaname,
+					n.Logger.Error("fail to verify the COINSHAREMsg's signature", "instanceID", m.Abaname,
 						"sender", m.Sender)
 				}
 				// Calculate block height from Start
-				height := m.Start / uint64(n.nodeNum)
+				height := m.Start / uint64(n.NodeNum)
 				abaInst := n.getOrCreateABAInstance(height)
 				handle = func() { go abaInst.HandleCOINShare(&m) }
 			}
@@ -125,11 +125,11 @@ func (n *Node) HandleMsgLoop() {
 			if m, ok := msgWithSig.Msg.(aba.DECIDEMsg); ok {
 				signer = m.Sender
 				onVerifyFail = func() {
-					n.logger.Error("fail to verify the DECIDEMsg's signature", "instanceID", m.Abaname,
+					n.Logger.Error("fail to verify the DECIDEMsg's signature", "instanceID", m.Abaname,
 						"sender", m.Sender)
 				}
 				// Calculate block height from Start
-				height := m.Start / uint64(n.nodeNum)
+				height := m.Start / uint64(n.NodeNum)
 				abaInst := n.getOrCreateABAInstance(height)
 				handle = func() { go abaInst.HandleDECIDE(&m) }
 			}
@@ -137,7 +137,7 @@ func (n *Node) HandleMsgLoop() {
 			if m, ok := msgWithSig.Msg.(PullRequestMsg); ok {
 				signer = m.Sender
 				onVerifyFail = func() {
-					n.logger.Error("fail to verify the PullRequestMsg's signature",
+					n.Logger.Error("fail to verify the PullRequestMsg's signature",
 						"sender", m.Sender, "height_k", m.Epoch, "height_i", m.ProposerID)
 				}
 				handle = func() { go n.handlePullRequest(&m) }
@@ -146,7 +146,7 @@ func (n *Node) HandleMsgLoop() {
 			if m, ok := msgWithSig.Msg.(PullResponseMsg); ok {
 				signer = m.Sender
 				onVerifyFail = func() {
-					n.logger.Error("fail to verify the PullResponseMsg's signature",
+					n.Logger.Error("fail to verify the PullResponseMsg's signature",
 						"sender", m.Sender, "height_k", m.Epoch, "height_i", m.ProposerID)
 				}
 				handle = func() { go n.handlePullResponse(&m) }
@@ -198,11 +198,11 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 	block.RQC = decision.FinalSig
 	block.BlockStatus = UnresolvedRQC
 	if err != nil {
-		n.logger.Error("failed to decode block from CBC delivered data", "error", err)
+		n.Logger.Error("failed to decode block from CBC delivered data", "error", err)
 		return
 	}
 
-	n.lock.Lock()
+	n.Lock.Lock()
 	if _, ok := n.pendingBlocks[block.Epoch]; !ok {
 		n.pendingBlocks[block.Epoch] = make(map[uint64]*Block)
 	}
@@ -215,12 +215,12 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 		// Mark as started before releasing lock
 		n.abaStarted[block.Epoch] = true
 	}
-	n.lock.Unlock()
+	n.Lock.Unlock()
 
 	if allRQCReceived && !abaAlreadyStarted {
 		// start ABA for this block height
-		start := uint64(n.nodeNum) * block.Epoch
-		end := start + uint64(n.nodeNum) - 1
+		start := uint64(n.NodeNum) * block.Epoch
+		end := start + uint64(n.NodeNum) - 1
 
 		// Get or create ABA instance (listener auto-started)
 		abaInst := n.getOrCreateABAInstance(block.Epoch)
@@ -230,7 +230,7 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 }
 
 func (n *Node) isAllRQCReceivedLocked(blockHeight uint64) bool {
-	for i := 0; i < n.nodeNum; i++ {
+	for i := 0; i < n.NodeNum; i++ {
 		if block, ok := n.pendingBlocks[blockHeight][uint64(i)]; !ok || block.BlockStatus == Unknown {
 			return false
 		}
@@ -239,12 +239,12 @@ func (n *Node) isAllRQCReceivedLocked(blockHeight uint64) bool {
 }
 
 func (n *Node) onABADecided(decision aba.Decision) {
-	Epoch := decision.Start / uint64(n.nodeNum)
-	ProposerID_start := decision.Start % uint64(n.nodeNum)
-	ProposerID_end := decision.End % uint64(n.nodeNum)
+	Epoch := decision.Start / uint64(n.NodeNum)
+	ProposerID_start := decision.Start % uint64(n.NodeNum)
+	ProposerID_end := decision.End % uint64(n.NodeNum)
 
 	if !decision.Value {
-		n.logger.Info("ABA decided false for blocks", "height", Epoch,
+		n.Logger.Info("ABA decided false for blocks", "height", Epoch,
 			"startIndex", ProposerID_start, "endIndex", ProposerID_end)
 		return
 	}
@@ -258,7 +258,7 @@ func (n *Node) onABADecided(decision aba.Decision) {
 
 // pullMissingBlocks broadcasts pull requests for any missing blocks and updates statistics
 func (n *Node) pullMissingBlocks(Epoch, ProposerID_start, ProposerID_end uint64) {
-	n.lock.Lock()
+	n.Lock.Lock()
 	blockMap := n.pendingBlocks[Epoch]
 	if blockMap == nil {
 		blockMap = make(map[uint64]*Block)
@@ -278,25 +278,25 @@ func (n *Node) pullMissingBlocks(Epoch, ProposerID_start, ProposerID_end uint64)
 	if len(missingBlocks) == 0 {
 		n.abaDecideAllReceived++
 	}
-	n.lock.Unlock()
+	n.Lock.Unlock()
 
 	// Broadcast pull requests for missing blocks
 	for _, idx := range missingBlocks {
-		n.logger.Info("pulling missing block", "height_k", Epoch, "height_i", idx)
+		n.Logger.Info("pulling missing block", "height_k", Epoch, "height_i", idx)
 		if err := n.broadcastPullRequest(Epoch, idx); err != nil {
-			n.logger.Error("failed to broadcast pull request", "error", err)
+			n.Logger.Error("failed to broadcast pull request", "error", err)
 		}
 	}
 }
 
 // processDecidedBlocks processes all blocks after ABA decision (including pulled blocks)
 func (n *Node) processDecidedBlocks(Epoch, ProposerID_start, ProposerID_end uint64) {
-	n.lock.Lock()
-	defer n.lock.Unlock()
+	n.Lock.Lock()
+	defer n.Lock.Unlock()
 
 	blockMap := n.pendingBlocks[Epoch]
 	if blockMap == nil {
-		n.logger.Info("ABA decided with no pending blocks after pull", "height", Epoch)
+		n.Logger.Info("ABA decided with no pending blocks after pull", "height", Epoch)
 		return
 	}
 
@@ -310,7 +310,7 @@ func (n *Node) processDecidedBlocks(Epoch, ProposerID_start, ProposerID_end uint
 	for idx := ProposerID_start; idx <= ProposerID_end; idx++ {
 		block := blockMap[idx]
 		if block == nil {
-			n.logger.Warn("ABA decided missing block after pull attempt", "height", Epoch, "index", idx)
+			n.Logger.Warn("ABA decided missing block after pull attempt", "height", Epoch, "index", idx)
 			block = &Block{
 				ProposerID:  idx,
 				Epoch:       Epoch,
@@ -371,8 +371,8 @@ func (n *Node) processDecidedBlocks(Epoch, ProposerID_start, ProposerID_end uint
 //	else if Ques[i][k].state 鈮?DQC and B 鈮?鈯?
 //		then respond with (DQC, 鈯?
 func (n *Node) handlePullRequest(msg *PullRequestMsg) {
-	n.lock.RLock()
-	defer n.lock.RUnlock()
+	n.Lock.RLock()
+	defer n.Lock.RUnlock()
 
 	k := msg.Epoch
 	i := msg.ProposerID
@@ -383,11 +383,11 @@ func (n *Node) handlePullRequest(msg *PullRequestMsg) {
 			// Block already in ledger - respond with RQC
 			blockData, err := utils.Encode(block)
 			if err != nil {
-				n.logger.Error("failed to encode block for pull response", "error", err)
+				n.Logger.Error("failed to encode block for pull response", "error", err)
 				return
 			}
 			response := PullResponseMsg{
-				Sender:       n.name,
+				Sender:       n.Name,
 				ProposerID:   i,
 				Epoch:        k,
 				ResponseType: PullResponseRQC,
@@ -406,11 +406,11 @@ func (n *Node) handlePullRequest(msg *PullRequestMsg) {
 				// Have block with RQC - respond with (RQC, B)
 				blockData, err := utils.Encode(block)
 				if err != nil {
-					n.logger.Error("failed to encode block for pull response", "error", err)
+					n.Logger.Error("failed to encode block for pull response", "error", err)
 					return
 				}
 				response := PullResponseMsg{
-					Sender:       n.name,
+					Sender:       n.Name,
 					ProposerID:   i,
 					Epoch:        k,
 					ResponseType: PullResponseRQC,
@@ -422,7 +422,7 @@ func (n *Node) handlePullRequest(msg *PullRequestMsg) {
 			} else if block.BlockStatus == ResolvedDQC {
 				// Have DQC with no data - respond with (DQC, 鈯?
 				response := PullResponseMsg{
-					Sender:       n.name,
+					Sender:       n.Name,
 					ProposerID:   i,
 					Epoch:        k,
 					ResponseType: PullResponseDQC,
@@ -436,7 +436,7 @@ func (n *Node) handlePullRequest(msg *PullRequestMsg) {
 	}
 
 	// Don't have the block - no response
-	n.logger.Debug("pull request received but block not available",
+	n.Logger.Debug("pull request received but block not available",
 		"height_k", k, "height_i", i, "requester", msg.Sender)
 }
 
@@ -445,8 +445,8 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 	k := msg.Epoch
 	i := msg.ProposerID
 
-	n.lock.Lock()
-	defer n.lock.Unlock()
+	n.Lock.Lock()
+	defer n.Lock.Unlock()
 
 	// Skip if already in ledger
 	if blocks, ok := n.ledger.blocks[k]; ok {
@@ -466,7 +466,7 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 		// Received RQC response with block data
 		block := &Block{}
 		if err := utils.Decode(msg.BlockData, block); err != nil {
-			n.logger.Error("failed to decode block from pull response", "error", err)
+			n.Logger.Error("failed to decode block from pull response", "error", err)
 			return
 		}
 		block.RQC = msg.RQC
@@ -476,7 +476,7 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 			n.pendingBlocks[k] = make(map[uint64]*Block)
 		}
 		n.pendingBlocks[k][i] = block
-		n.logger.Debug("received block via pull", "height_k", k, "height_i", i, "from", msg.Sender)
+		n.Logger.Debug("received block via pull", "height_k", k, "height_i", i, "from", msg.Sender)
 
 	} else if msg.ResponseType == PullResponseDQC {
 		// Received DQC response - create dummy block
@@ -492,6 +492,6 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 			n.pendingBlocks[k] = make(map[uint64]*Block)
 		}
 		n.pendingBlocks[k][i] = block
-		n.logger.Debug("received DQC via pull", "height_k", k, "height_i", i, "from", msg.Sender)
+		n.Logger.Debug("received DQC via pull", "height_k", k, "height_i", i, "from", msg.Sender)
 	}
 }

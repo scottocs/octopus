@@ -1,4 +1,4 @@
-﻿package dumbong
+package dumbong
 
 import (
 	"strconv"
@@ -15,7 +15,7 @@ import (
 // broadcastProposal broadcasts a block proposal with previous threshold signature
 func (n *Node) broadcastProposal(block *Block, prevThresholdSig []byte) error {
 	msg := &BroadcastProposalMsg{
-		Proposer:         n.name,
+		Proposer:         n.Name,
 		Epoch:            block.Epoch,
 		Block:            block,
 		PrevThresholdSig: prevThresholdSig,
@@ -25,20 +25,20 @@ func (n *Node) broadcastProposal(block *Block, prevThresholdSig []byte) error {
 	if err != nil {
 		return err
 	}
-	sig := sign.SignEd25519(n.privateKey, payload)
+	sig := sign.SignEd25519(n.PrivateKey, payload)
 
-	for name, addr := range n.clusterAddr {
-		port := n.clusterPort[name]
+	for name, addr := range n.ClusterAddr {
+		port := n.ClusterPort[name]
 		target := addr + ":" + strconv.Itoa(port)
-		netConn, err := n.trans.GetConn(target)
+		netConn, err := n.Trans.GetConn(target)
 		if err != nil {
 			return err
 		}
 		if err := conn.SendMsg(netConn, BroadcastProposalTag, msg, sig); err != nil {
-			_ = n.trans.ReturnConn(netConn)
+			_ = n.Trans.ReturnConn(netConn)
 			return err
 		}
-		_ = n.trans.ReturnConn(netConn)
+		_ = n.Trans.ReturnConn(netConn)
 	}
 	return nil
 }
@@ -46,7 +46,7 @@ func (n *Node) broadcastProposal(block *Block, prevThresholdSig []byte) error {
 // broadcastVote broadcasts a vote with threshold signature share for a block
 func (n *Node) broadcastVote(Epoch uint64, proposerID uint64, sigShare []byte) error {
 	msg := &BroadcastVoteMsg{
-		Proposer:   n.name,
+		Proposer:   n.Name,
 		Epoch:      Epoch,
 		ProposerID: proposerID,
 		SigShare:   sigShare,
@@ -56,20 +56,20 @@ func (n *Node) broadcastVote(Epoch uint64, proposerID uint64, sigShare []byte) e
 	if err != nil {
 		return err
 	}
-	sig := sign.SignEd25519(n.privateKey, payload)
+	sig := sign.SignEd25519(n.PrivateKey, payload)
 
-	for name, addr := range n.clusterAddr {
-		port := n.clusterPort[name]
+	for name, addr := range n.ClusterAddr {
+		port := n.ClusterPort[name]
 		target := addr + ":" + strconv.Itoa(port)
-		netConn, err := n.trans.GetConn(target)
+		netConn, err := n.Trans.GetConn(target)
 		if err != nil {
 			return err
 		}
 		if err := conn.SendMsg(netConn, BroadcastVoteTag, msg, sig); err != nil {
-			_ = n.trans.ReturnConn(netConn)
+			_ = n.Trans.ReturnConn(netConn)
 			return err
 		}
-		_ = n.trans.ReturnConn(netConn)
+		_ = n.Trans.ReturnConn(netConn)
 	}
 	return nil
 }
@@ -84,20 +84,20 @@ func (n *Node) broadcastFinishMsg(msg *FINISHMsg) error {
 	if err != nil {
 		return err
 	}
-	sig := sign.SignEd25519(n.privateKey, payload)
+	sig := sign.SignEd25519(n.PrivateKey, payload)
 
-	for name, addr := range n.clusterAddr {
-		port := n.clusterPort[name]
+	for name, addr := range n.ClusterAddr {
+		port := n.ClusterPort[name]
 		target := addr + ":" + strconv.Itoa(port)
-		netConn, err := n.trans.GetConn(target)
+		netConn, err := n.Trans.GetConn(target)
 		if err != nil {
 			return err
 		}
 		if err := conn.SendMsg(netConn, SMVBA_FINISHTag, msg, sig); err != nil {
-			_ = n.trans.ReturnConn(netConn)
+			_ = n.Trans.ReturnConn(netConn)
 			return err
 		}
-		_ = n.trans.ReturnConn(netConn)
+		_ = n.Trans.ReturnConn(netConn)
 	}
 	return nil
 }
@@ -108,20 +108,20 @@ func (n *Node) broadcastDoneMsg(msg *DONEMsg) error {
 	if err != nil {
 		return err
 	}
-	sig := sign.SignEd25519(n.privateKey, payload)
+	sig := sign.SignEd25519(n.PrivateKey, payload)
 
-	for name, addr := range n.clusterAddr {
-		port := n.clusterPort[name]
+	for name, addr := range n.ClusterAddr {
+		port := n.ClusterPort[name]
 		target := addr + ":" + strconv.Itoa(port)
-		netConn, err := n.trans.GetConn(target)
+		netConn, err := n.Trans.GetConn(target)
 		if err != nil {
 			return err
 		}
 		if err := conn.SendMsg(netConn, SMVBA_DONETag, msg, sig); err != nil {
-			_ = n.trans.ReturnConn(netConn)
+			_ = n.Trans.ReturnConn(netConn)
 			return err
 		}
-		_ = n.trans.ReturnConn(netConn)
+		_ = n.Trans.ReturnConn(netConn)
 	}
 	return nil
 }
@@ -132,20 +132,20 @@ func (n *Node) broadcastPreVoteMsg(msg *PREVOTEMsg) error {
 	if err != nil {
 		return err
 	}
-	sig := sign.SignEd25519(n.privateKey, payload)
+	sig := sign.SignEd25519(n.PrivateKey, payload)
 
-	for name, addr := range n.clusterAddr {
-		port := n.clusterPort[name]
+	for name, addr := range n.ClusterAddr {
+		port := n.ClusterPort[name]
 		target := addr + ":" + strconv.Itoa(port)
-		netConn, err := n.trans.GetConn(target)
+		netConn, err := n.Trans.GetConn(target)
 		if err != nil {
 			return err
 		}
 		if err := conn.SendMsg(netConn, SMVBA_PREVOTETag, msg, sig); err != nil {
-			_ = n.trans.ReturnConn(netConn)
+			_ = n.Trans.ReturnConn(netConn)
 			return err
 		}
-		_ = n.trans.ReturnConn(netConn)
+		_ = n.Trans.ReturnConn(netConn)
 	}
 	return nil
 }
@@ -156,20 +156,20 @@ func (n *Node) broadcastVoteMsg(msg *VOTEMsg) error {
 	if err != nil {
 		return err
 	}
-	sig := sign.SignEd25519(n.privateKey, payload)
+	sig := sign.SignEd25519(n.PrivateKey, payload)
 
-	for name, addr := range n.clusterAddr {
-		port := n.clusterPort[name]
+	for name, addr := range n.ClusterAddr {
+		port := n.ClusterPort[name]
 		target := addr + ":" + strconv.Itoa(port)
-		netConn, err := n.trans.GetConn(target)
+		netConn, err := n.Trans.GetConn(target)
 		if err != nil {
 			return err
 		}
 		if err := conn.SendMsg(netConn, SMVBA_VOTETag, msg, sig); err != nil {
-			_ = n.trans.ReturnConn(netConn)
+			_ = n.Trans.ReturnConn(netConn)
 			return err
 		}
-		_ = n.trans.ReturnConn(netConn)
+		_ = n.Trans.ReturnConn(netConn)
 	}
 	return nil
 }
@@ -180,20 +180,20 @@ func (n *Node) broadcastHaltMsg(msg *HALTMsg) error {
 	if err != nil {
 		return err
 	}
-	sig := sign.SignEd25519(n.privateKey, payload)
+	sig := sign.SignEd25519(n.PrivateKey, payload)
 
-	for name, addr := range n.clusterAddr {
-		port := n.clusterPort[name]
+	for name, addr := range n.ClusterAddr {
+		port := n.ClusterPort[name]
 		target := addr + ":" + strconv.Itoa(port)
-		netConn, err := n.trans.GetConn(target)
+		netConn, err := n.Trans.GetConn(target)
 		if err != nil {
 			return err
 		}
 		if err := conn.SendMsg(netConn, SMVBA_HALTTag, msg, sig); err != nil {
-			_ = n.trans.ReturnConn(netConn)
+			_ = n.Trans.ReturnConn(netConn)
 			return err
 		}
-		_ = n.trans.ReturnConn(netConn)
+		_ = n.Trans.ReturnConn(netConn)
 	}
 	return nil
 }
@@ -204,20 +204,20 @@ func (n *Node) broadcastCallHelpMsg(msg *CALLHELPMsg) error {
 	if err != nil {
 		return err
 	}
-	sig := sign.SignEd25519(n.privateKey, payload)
+	sig := sign.SignEd25519(n.PrivateKey, payload)
 
-	for name, addr := range n.clusterAddr {
-		port := n.clusterPort[name]
+	for name, addr := range n.ClusterAddr {
+		port := n.ClusterPort[name]
 		target := addr + ":" + strconv.Itoa(port)
-		netConn, err := n.trans.GetConn(target)
+		netConn, err := n.Trans.GetConn(target)
 		if err != nil {
 			return err
 		}
 		if err := conn.SendMsg(netConn, CALLHELPTag, msg, sig); err != nil {
-			_ = n.trans.ReturnConn(netConn)
+			_ = n.Trans.ReturnConn(netConn)
 			return err
 		}
-		_ = n.trans.ReturnConn(netConn)
+		_ = n.Trans.ReturnConn(netConn)
 	}
 	return nil
 }
@@ -228,20 +228,20 @@ func (n *Node) broadcastHelpMsg(msg *HELPMsg) error {
 	if err != nil {
 		return err
 	}
-	sig := sign.SignEd25519(n.privateKey, payload)
+	sig := sign.SignEd25519(n.PrivateKey, payload)
 
-	for name, addr := range n.clusterAddr {
-		port := n.clusterPort[name]
+	for name, addr := range n.ClusterAddr {
+		port := n.ClusterPort[name]
 		target := addr + ":" + strconv.Itoa(port)
-		netConn, err := n.trans.GetConn(target)
+		netConn, err := n.Trans.GetConn(target)
 		if err != nil {
 			return err
 		}
 		if err := conn.SendMsg(netConn, HELPTag, msg, sig); err != nil {
-			_ = n.trans.ReturnConn(netConn)
+			_ = n.Trans.ReturnConn(netConn)
 			return err
 		}
-		_ = n.trans.ReturnConn(netConn)
+		_ = n.Trans.ReturnConn(netConn)
 	}
 	return nil
 }

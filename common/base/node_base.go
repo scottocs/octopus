@@ -56,3 +56,57 @@ func (n *BaseNode) GetNodeNum() int {
 func (n *BaseNode) GetFaultyNum() int {
 	return (n.NodeNum - 1) / 3
 }
+
+// NewBaseNode creates and initializes a BaseNode with common fields
+func NewBaseNode(
+	name string,
+	index uint64,
+	nodeNum int,
+	quorumNum int,
+	clusterIndex map[string]uint64,
+	clusterAddr map[string]string,
+	clusterPort map[string]int,
+	clusterAddrWithPorts map[string]uint8,
+	publicKeyMap map[string]ed25519.PublicKey,
+	privateKey ed25519.PrivateKey,
+	tsPublicKey *share.PubPoly,
+	tsPrivateKey *share.PriShare,
+	isFaulty bool,
+	maxPool int,
+	batchSize int,
+	logLevel int,
+	protocolName string,
+) *BaseNode {
+	// Create reverse mapping from index to name
+	clusterName := make(map[uint64]string)
+	for name, idx := range clusterIndex {
+		clusterName[idx] = name
+	}
+
+	// Create logger
+	logger := hclog.New(&hclog.LoggerOptions{
+		Name:   protocolName + "-" + name,
+		Output: hclog.DefaultOutput,
+		Level:  hclog.Level(logLevel),
+	})
+
+	return &BaseNode{
+		Name:                 name,
+		Index:                index,
+		NodeNum:              nodeNum,
+		QuorumNum:            quorumNum,
+		ClusterIndex:         clusterIndex,
+		ClusterName:          clusterName,
+		ClusterAddr:          clusterAddr,
+		ClusterPort:          clusterPort,
+		ClusterAddrWithPorts: clusterAddrWithPorts,
+		PublicKeyMap:         publicKeyMap,
+		PrivateKey:           privateKey,
+		TsPublicKey:          tsPublicKey,
+		TsPrivateKey:         tsPrivateKey,
+		IsFaulty:             isFaulty,
+		MaxPool:              maxPool,
+		BatchSize:            batchSize,
+		Logger:               logger,
+	}
+}

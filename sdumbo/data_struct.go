@@ -75,7 +75,7 @@ type MVBAInstance struct {
 	voteReceived map[string]*VOTEMsg
 	voteYesCount int
 	voteNoCount  int
-	stage2Shares map[string][]byte // Store Stage2Share from Vote-Yes messages for aggregating σ_2
+	stage2Shares map[string][]byte // Store Stage2Share from Vote-Yes messages for aggregating 蟽_2
 
 	// Halt state (current view)
 	haltReceived map[string]*HALTMsg
