@@ -818,7 +818,7 @@ func (m *SMVBAManager) HandleHaltMsg(msg *HALTMsg, mvbaInst interface{}) {
 		return
 	}
 
-	if msg.Sigma2 == nil || len(msg.Sigma2) == 0 {
+	if len(msg.Sigma2) == 0 {
 		m.context.Logger.Warn("received HALT message without σ2", "epoch", msg.ID, "proposer", msg.Proposer)
 		m.context.MVBALock.Unlock()
 		return

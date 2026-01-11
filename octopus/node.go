@@ -112,9 +112,7 @@ func (n *Node) RunLoopBlockEveryHeight() {
 			break
 		}
 		go n.broadcastBlock(currentHeight, n.Index)
-		select {
-		case currentHeight = <-n.nextHeight:
-		}
+		currentHeight = <-n.nextHeight
 	}
 	// wait until every proposer reaches the final height and all heights are filled
 	n.waitUntilAllBlocksCommitted()
