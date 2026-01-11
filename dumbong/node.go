@@ -33,8 +33,8 @@ type Node struct {
 	receivedBlocks       map[uint64]map[uint64]*Block            // Epoch -> proposer -> block
 	broadcastVotes       map[uint64]map[uint64]map[string]bool   // Epoch -> proposer -> voter -> voted
 	broadcastVoteSigs    map[uint64]map[uint64]map[string][]byte // Epoch -> proposer -> voter -> sig share
-	thresholdSigs        map[uint64]map[uint64][]byte            // Epoch -> proposer -> 危_s (aggregated threshold sig)
-	currentCertVector    map[uint64]*CertEntry                   // proposer -> (Epoch, digest, 危)
+	thresholdSigs        map[uint64]map[uint64][]byte            // Epoch -> proposer -> 鍗盻s (aggregated threshold sig)
+	currentCertVector    map[uint64]*CertEntry                   // proposer -> (Epoch, digest, 鍗?
 	readyToBroadcast     bool
 	lastBroadcastedEpoch map[uint64]uint64        // proposer -> last Epoch we saw from them
 	voteReady            map[uint64]chan struct{} // Epoch -> channel to signal votes ready
@@ -103,12 +103,7 @@ func NewNode(conf *config.Config) *Node {
 	}
 
 	// Initialize protocol-specific fields
-	n.ledger = &Ledger{
-		blocks:      make(map[uint64]map[uint64]*Block),
-		blockStatus: make(map[uint64]map[uint64]uint8),
-		h:           0,
-		hList:       make(map[uint64]uint64),
-	}
+	n.ledger = base.NewCommonLedger()
 	n.rounds = conf.Round
 	n.blockCounter = 0
 
@@ -131,15 +126,12 @@ func NewNode(conf *config.Config) *Node {
 	n.smvbaLEInstances = make(map[uint64]map[uint64]*le.LeaderElection)
 
 	n.recovery = &RecoveryState{
-		callHelpSent:  make(map[uint64]bool),
-		helpReceived:  make(map[uint64]map[string]*HELPMsg),
-		missingEpochs: make([]uint64, 0),
+		CallHelpSent:  make(map[uint64]bool),
+		HelpReceived:  make(map[uint64]map[string]interface{}),
+		MissingEpochs: make([]uint64, 0),
 	}
 
-	n.stats = &Statistics{
-		blockLatencies: make([]int64, 0),
-		commitTimes:    make([]int64, 0),
-	}
+	n.stats = base.NewStatistics()
 	n.statisticsFinish = make(chan bool, 1)
 	n.nextEpoch = make(chan uint64, 100)
 	n.epochReady = make(chan uint64, 100)
@@ -151,7 +143,7 @@ func NewNode(conf *config.Config) *Node {
 
 // Start starts both broadcast and agreement processes
 func (n *Node) Start() {
-	n.stats.startTime = time.Now()
+	n.stats.StartTime = time.Now()
 
 	// Start message handling loop
 	go n.HandleMsgLoop()
@@ -164,7 +156,7 @@ func (n *Node) Start() {
 }
 
 // BroadcastProcess runs the continuous broadcast process
-// Sender Part - broadcasts TX_{i,s} with 危_{s-1}, waits for 2f+1 VOTE shares
+// Sender Part - broadcasts TX_{i,s} with 鍗盻{s-1}, waits for 2f+1 VOTE shares
 func (n *Node) BroadcastProcess() {
 	n.Logger.Info("starting broadcast process")
 
@@ -187,7 +179,7 @@ func (n *Node) BroadcastProcess() {
 			return
 		}
 
-		// Get previous threshold signature 危_{s-1} if Epoch > 0
+		// Get previous threshold signature 鍗盻{s-1} if Epoch > 0
 		var prevThresholdSig []byte
 		if Epoch > 0 {
 			n.broadcastLock.RLock()
@@ -197,12 +189,12 @@ func (n *Node) BroadcastProcess() {
 			n.broadcastLock.RUnlock()
 		}
 
-		// Create block for current Epoch with 危_{s-1}
+		// Create block for current Epoch with 鍗盻{s-1}
 		block := n.NewBlockWithSlot(Epoch, prevThresholdSig)
 		n.Logger.Debug("broadcasting block", "Epoch", Epoch, "proposer", n.Name,
 			"hasPrevSig", len(prevThresholdSig) > 0)
 
-		// Broadcast: PROPOSAL(s, TX_{i,s}, 危_{s-1})
+		// Broadcast: PROPOSAL(s, TX_{i,s}, 鍗盻{s-1})
 		if err := n.broadcastProposal(block, prevThresholdSig); err != nil {
 			n.Logger.Error("failed to broadcast proposal", "Epoch", Epoch, "error", err)
 			continue
@@ -273,14 +265,14 @@ func (n *Node) receiveBlock(epoch uint64, block *Block) {
 	n.Lock.Lock()
 	defer n.Lock.Unlock()
 
-	if _, exists := n.ledger.blocks[epoch]; !exists {
-		n.ledger.blocks[epoch] = make(map[uint64]*Block)
-		n.ledger.blockStatus[epoch] = make(map[uint64]uint8)
+	if _, exists := n.ledger.Blocks[epoch]; !exists {
+		n.ledger.Blocks[epoch] = make(map[uint64]*Block)
+		n.ledger.BlockStatus[epoch] = make(map[uint64]uint8)
 	}
 
 	proposerID := n.ClusterIndex[block.Proposer]
-	n.ledger.blocks[epoch][proposerID] = block
-	n.ledger.blockStatus[epoch][proposerID] = BlockStatusReceived
+	n.ledger.Blocks[epoch][proposerID] = block
+	n.ledger.BlockStatus[epoch][proposerID] = BlockStatusReceived
 }
 
 // commitBlock commits a block to the ledger
@@ -288,19 +280,19 @@ func (n *Node) commitBlock(epoch uint64, block *Block) {
 	n.Lock.Lock()
 	defer n.Lock.Unlock()
 
-	if _, exists := n.ledger.blocks[epoch]; !exists {
-		n.ledger.blocks[epoch] = make(map[uint64]*Block)
-		n.ledger.blockStatus[epoch] = make(map[uint64]uint8)
+	if _, exists := n.ledger.Blocks[epoch]; !exists {
+		n.ledger.Blocks[epoch] = make(map[uint64]*Block)
+		n.ledger.BlockStatus[epoch] = make(map[uint64]uint8)
 	}
 
 	proposerID := n.ClusterIndex[block.Proposer]
-	n.ledger.blocks[epoch][proposerID] = block
-	n.ledger.blockStatus[epoch][proposerID] = BlockStatusCommitted
+	n.ledger.Blocks[epoch][proposerID] = block
+	n.ledger.BlockStatus[epoch][proposerID] = BlockStatusCommitted
 
 	// Update statistics
 	latency := time.Now().UnixNano() - block.Timestamp
-	n.stats.blockLatencies = append(n.stats.blockLatencies, latency)
-	n.stats.commitTimes = append(n.stats.commitTimes, time.Now().UnixNano())
+	n.stats.BlockLatencies = append(n.stats.BlockLatencies, latency)
+	n.stats.CommitTimes = append(n.stats.CommitTimes, time.Now().UnixNano())
 
 	n.Logger.Debug("committed block", "epoch", epoch, "proposer", block.Proposer)
 }
@@ -625,20 +617,20 @@ func (n *Node) resetViewState(mvbaInst *MVBAInstance) {
 
 // calculateAndLogStatistics calculates and logs performance metrics
 func (n *Node) calculateAndLogStatistics() {
-	start := n.stats.startTime.UnixNano()
+	start := n.stats.StartTime.UnixNano()
 
 	// Calculate statistics
 	n.Lock.Lock()
-	commitCount := len(n.stats.commitTimes)
-	blockNum := len(n.stats.blockLatencies)
+	commitCount := len(n.stats.CommitTimes)
+	blockNum := len(n.stats.BlockLatencies)
 	if commitCount == 0 || blockNum == 0 {
 		n.Lock.Unlock()
 		n.Logger.Warn("no committed blocks; skipping metrics", "rounds", n.rounds)
 		return
 	}
-	end := n.stats.commitTimes[commitCount-1]
+	end := n.stats.CommitTimes[commitCount-1]
 	totalTime := int64(0)
-	for _, t := range n.stats.blockLatencies {
+	for _, t := range n.stats.BlockLatencies {
 		totalTime += t
 	}
 	n.Lock.Unlock()

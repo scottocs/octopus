@@ -36,9 +36,6 @@ type Node struct {
 	smvbaLEInstances  map[uint64]map[uint64]*le.LeaderElection
 	smvbaLock         sync.RWMutex
 
-	// Recovery
-	recovery *RecoveryState
-
 	// Statistics
 	stats            *Statistics
 	statisticsFinish chan bool
@@ -86,12 +83,7 @@ func NewNode(conf *config.Config) *Node {
 	}
 
 	// Initialize protocol-specific fields
-	n.ledger = &Ledger{
-		blocks:      make(map[uint64]map[uint64]*Block),
-		blockStatus: make(map[uint64]map[uint64]uint8),
-		h:           0,
-		hList:       make(map[uint64]uint64),
-	}
+	n.ledger = base.NewCommonLedger()
 	n.roundNumber = uint64(conf.Round)
 
 	n.mvbaInstances = make(map[uint64]*MVBAInstance)
@@ -100,16 +92,7 @@ func NewNode(conf *config.Config) *Node {
 	n.smvbaPB2Instances = make(map[uint64]map[uint64]*pb.ProvableBroadcaster)
 	n.smvbaLEInstances = make(map[uint64]map[uint64]*le.LeaderElection)
 
-	n.recovery = &RecoveryState{
-		callHelpSent:  make(map[uint64]bool),
-		helpReceived:  make(map[uint64]map[string]*HELPMsg),
-		missingEpochs: make([]uint64, 0),
-	}
-
-	n.stats = &Statistics{
-		blockLatencies: make([]int64, 0),
-		commitTimes:    make([]int64, 0),
-	}
+	n.stats = base.NewStatistics()
 	n.statisticsFinish = make(chan bool, 1)
 	n.nextEpoch = make(chan uint64, 1)
 
@@ -118,8 +101,8 @@ func NewNode(conf *config.Config) *Node {
 
 // RunLoop is the main execution loop
 func (n *Node) RunLoop() {
-	n.stats.startTime = time.Now()
-	start := n.stats.startTime.UnixNano()
+	n.stats.StartTime = time.Now()
+	start := n.stats.StartTime.UnixNano()
 
 	for epoch := uint64(0); epoch <= n.roundNumber; epoch++ {
 		n.Logger.Debug("starting epoch", "epoch", epoch)
@@ -139,16 +122,16 @@ func (n *Node) RunLoop() {
 
 	// Calculate statistics
 	n.Lock.Lock()
-	commitCount := len(n.stats.commitTimes)
-	blockNum := len(n.stats.blockLatencies)
+	commitCount := len(n.stats.CommitTimes)
+	blockNum := len(n.stats.BlockLatencies)
 	if commitCount == 0 || blockNum == 0 {
 		n.Lock.Unlock()
 		n.Logger.Warn("no committed blocks; skipping metrics", "rounds", n.roundNumber)
 		return
 	}
-	end := n.stats.commitTimes[commitCount-1]
+	end := n.stats.CommitTimes[commitCount-1]
 	totalTime := int64(0)
-	for _, t := range n.stats.blockLatencies {
+	for _, t := range n.stats.BlockLatencies {
 		totalTime += t
 	}
 	n.Lock.Unlock()
@@ -226,7 +209,7 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 
 		// Get committed count with lock protection
 		n.Lock.RLock()
-		committed := uint64(len(n.stats.blockLatencies))
+		committed := uint64(len(n.stats.BlockLatencies))
 		n.Lock.RUnlock()
 
 		// Log progress every 5 seconds
@@ -235,11 +218,11 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 			// Check which proposer has incomplete blocks
 			proposerBlockCounts := make(map[uint64]int)
 			for i := uint64(0); i < uint64(n.NodeNum); i++ {
-				if h, ok := n.ledger.hList[i]; ok {
+				if h, ok := n.ledger.HList[i]; ok {
 					// Count how many blocks this proposer has committed
 					count := 0
 					for epoch := uint64(0); epoch <= n.roundNumber; epoch++ {
-						if blocks, ok := n.ledger.blocks[epoch]; ok {
+						if blocks, ok := n.ledger.Blocks[epoch]; ok {
 							if _, ok := blocks[i]; ok {
 								count++
 							}
@@ -273,7 +256,7 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 func (n *Node) haveCommittedAllBlocks(expectedBlocks uint64) bool {
 	n.Lock.RLock()
 	defer n.Lock.RUnlock()
-	return uint64(len(n.stats.blockLatencies)) >= expectedBlocks
+	return uint64(len(n.stats.BlockLatencies)) >= expectedBlocks
 }
 
 // getOrCreatePBInstance returns or creates a PB instance for the given epoch

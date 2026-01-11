@@ -3,10 +3,14 @@ package base
 import (
 	"crypto/ed25519"
 	"reflect"
+	"strconv"
 	"sync"
+	"time"
 
 	"github.com/hashicorp/go-hclog"
+	"github.com/scottocs/octopus/common/utils"
 	"github.com/scottocs/octopus/conn"
+	"github.com/scottocs/octopus/sign"
 	"go.dedis.ch/kyber/v3/share"
 )
 
@@ -109,4 +113,35 @@ func NewBaseNode(
 		BatchSize:            batchSize,
 		Logger:               logger,
 	}
+}
+
+// VerifySigED25519 verifies ED25519 signature from a peer
+func (n *BaseNode) VerifySigED25519(peer string, data interface{}, sig []byte) bool {
+	pubKey, ok := n.PublicKeyMap[peer]
+	if !ok {
+		n.Logger.Error("node is unknown", "node", peer)
+		return false
+	}
+	dataAsBytes, err := utils.Encode(data)
+	if err != nil {
+		n.Logger.Error("fail to encode the data", "error", err)
+		return false
+	}
+	ok, err = sign.VerifySignEd25519(pubKey, dataAsBytes, sig)
+	if err != nil {
+		n.Logger.Error("fail to verify the ED25519 signature", "error", err)
+		return false
+	}
+	return ok
+}
+
+// StartNetwork initializes the network transport
+func (n *BaseNode) StartNetwork() error {
+	trans, err := conn.NewTCPTransport(":"+strconv.Itoa(n.ClusterPort[n.Name]), 30*time.Second,
+		nil, n.MaxPool, n.ReflectedTypesMap)
+	if err != nil {
+		return err
+	}
+	n.Trans = trans
+	return nil
 }

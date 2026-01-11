@@ -13,7 +13,7 @@ type BroadcastProposalMsg struct {
 	Proposer         string
 	Epoch            uint64 // Epoch index s (equivalent to epoch)
 	Block            *Block
-	PrevThresholdSig []byte // 危_{s-1}: threshold signature from previous Epoch
+	PrevThresholdSig []byte // 鍗盻{s-1}: threshold signature from previous Epoch
 }
 
 // BroadcastVoteMsg is sent when a node receives and validates a block
@@ -21,7 +21,7 @@ type BroadcastVoteMsg struct {
 	Proposer   string // voter
 	Epoch      uint64 // Epoch index s (equivalent to epoch)
 	ProposerID uint64 // proposer ID of the block being voted on
-	SigShare   []byte // 蟽_s: threshold signature share on TX_{proposer,s}
+	SigShare   []byte // 锜絖s: threshold signature share on TX_{proposer,s}
 }
 
 // smvba process

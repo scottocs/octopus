@@ -159,7 +159,7 @@ func (n *Node) HandleMsgLoop() {
 		}
 
 		// Centralized signature verification
-		if !n.verifySigED25519(signer, msgWithSig.Msg, msgWithSig.Sig) {
+		if !n.VerifySigED25519(signer, msgWithSig.Msg, msgWithSig.Sig) {
 			if onVerifyFail != nil {
 				onVerifyFail()
 			}
@@ -301,9 +301,9 @@ func (n *Node) processDecidedBlocks(Epoch, ProposerID_start, ProposerID_end uint
 	}
 
 	// Initialize ledger bucket lazily
-	if n.ledger.blocks[Epoch] == nil {
-		n.ledger.blocks[Epoch] = make(map[uint64]*Block)
-		n.ledger.blockStatus[Epoch] = make(map[uint64]uint8)
+	if n.ledger.Blocks[Epoch] == nil {
+		n.ledger.Blocks[Epoch] = make(map[uint64]*Block)
+		n.ledger.BlockStatus[Epoch] = make(map[uint64]uint8)
 	}
 
 	// Process each block in range
@@ -322,13 +322,13 @@ func (n *Node) processDecidedBlocks(Epoch, ProposerID_start, ProposerID_end uint
 		}
 
 		// Add to ledger
-		n.ledger.blocks[Epoch][idx] = block
-		n.ledger.blockStatus[Epoch][idx] = block.BlockStatus
+		n.ledger.Blocks[Epoch][idx] = block
+		n.ledger.BlockStatus[Epoch][idx] = block.BlockStatus
 
 		// Record commit metrics
 		if block.Timestamp > 0 {
 			commitAt := time.Now().UnixNano()
-			n.ledger.hList[idx] = Epoch
+			n.ledger.HList[idx] = Epoch
 			n.evaluation = append(n.evaluation, commitAt-block.Timestamp)
 			n.commitTime = append(n.commitTime, commitAt)
 		}
@@ -344,15 +344,15 @@ func (n *Node) processDecidedBlocks(Epoch, ProposerID_start, ProposerID_end uint
 	}
 
 	// Update ledger height and sliding window
-	n.ledger.h = Epoch + 1
-	windowLimit := min(n.ledger.h+n.producerSpace-1, n.roundNumber)
+	n.ledger.H = Epoch + 1
+	windowLimit := min(n.ledger.H+n.producerSpace-1, n.roundNumber)
 	if windowLimit > n.producerBroadcastMaxHeight {
 		n.producerBroadcastMaxHeight = windowLimit
 	}
 
 	// Notify listeners (non-blocking)
 	select {
-	case n.nextHeight <- n.ledger.h:
+	case n.nextHeight <- n.ledger.H:
 	default:
 	}
 
@@ -365,11 +365,11 @@ func (n *Node) processDecidedBlocks(Epoch, ProposerID_start, ProposerID_end uint
 // handlePullRequest handles incoming pull requests
 // upon pull(i, k):
 //
-//	B 鈫?Ques[i][k].data
-//	if Ques[i][k].state 鈮?RQC and B 鈮?鈯?
+//	B 闁?Ques[i][k].data
+//	if Ques[i][k].state 闁?RQC and B 闁?闁?
 //		then respond with (RQC, B)
-//	else if Ques[i][k].state 鈮?DQC and B 鈮?鈯?
-//		then respond with (DQC, 鈯?
+//	else if Ques[i][k].state 闁?DQC and B 闁?闁?
+//		then respond with (DQC, 闁?
 func (n *Node) handlePullRequest(msg *PullRequestMsg) {
 	n.Lock.RLock()
 	defer n.Lock.RUnlock()
@@ -378,7 +378,7 @@ func (n *Node) handlePullRequest(msg *PullRequestMsg) {
 	i := msg.ProposerID
 
 	// First check the ledger (already committed blocks)
-	if blocks, ok := n.ledger.blocks[k]; ok {
+	if blocks, ok := n.ledger.Blocks[k]; ok {
 		if block, ok := blocks[i]; ok && block != nil {
 			// Block already in ledger - respond with RQC
 			blockData, err := utils.Encode(block)
@@ -420,7 +420,7 @@ func (n *Node) handlePullRequest(msg *PullRequestMsg) {
 				go n.sendPullResponse(&response, msg.Sender)
 				return
 			} else if block.BlockStatus == ResolvedDQC {
-				// Have DQC with no data - respond with (DQC, 鈯?
+				// Have DQC with no data - respond with (DQC, 闁?
 				response := PullResponseMsg{
 					Sender:       n.Name,
 					ProposerID:   i,
@@ -449,7 +449,7 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 	defer n.Lock.Unlock()
 
 	// Skip if already in ledger
-	if blocks, ok := n.ledger.blocks[k]; ok {
+	if blocks, ok := n.ledger.Blocks[k]; ok {
 		if _, ok := blocks[i]; ok {
 			return
 		}

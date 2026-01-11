@@ -149,7 +149,7 @@ func (n *Node) HandleMsgLoop() {
 		}
 
 		// Verify signature
-		if !n.verifySigED25519(signer, msgWithSig.Msg, msgWithSig.Sig) {
+		if !n.VerifySigED25519(signer, msgWithSig.Msg, msgWithSig.Sig) {
 			if onVerifyFail != nil {
 				onVerifyFail()
 			}
@@ -224,37 +224,37 @@ func (n *Node) commitBlock(epoch uint64, block *Block) {
 	defer n.Lock.Unlock()
 
 	// Ensure maps exist for this epoch
-	if _, exists := n.ledger.blocks[epoch]; !exists {
-		n.ledger.blocks[epoch] = make(map[uint64]*Block)
+	if _, exists := n.ledger.Blocks[epoch]; !exists {
+		n.ledger.Blocks[epoch] = make(map[uint64]*Block)
 	}
-	if _, exists := n.ledger.blockStatus[epoch]; !exists {
-		n.ledger.blockStatus[epoch] = make(map[uint64]uint8)
+	if _, exists := n.ledger.BlockStatus[epoch]; !exists {
+		n.ledger.BlockStatus[epoch] = make(map[uint64]uint8)
 	}
 
 	proposerID := block.ProposerID
 
 	// Check if already committed
-	if status, exists := n.ledger.blockStatus[epoch][proposerID]; exists && status == BlockStatusCommitted {
+	if status, exists := n.ledger.BlockStatus[epoch][proposerID]; exists && status == BlockStatusCommitted {
 		return
 	}
 
 	// Store the block
-	n.ledger.blocks[epoch][proposerID] = block
-	n.ledger.blockStatus[epoch][proposerID] = BlockStatusCommitted
+	n.ledger.Blocks[epoch][proposerID] = block
+	n.ledger.BlockStatus[epoch][proposerID] = BlockStatusCommitted
 
 	// Update ledger heights
-	if n.ledger.hList[proposerID] < epoch+1 {
-		n.ledger.hList[proposerID] = epoch + 1
+	if n.ledger.HList[proposerID] < epoch+1 {
+		n.ledger.HList[proposerID] = epoch + 1
 	}
 
 	// Update global height to current epoch
-	if n.ledger.h < epoch+1 {
-		n.ledger.h = epoch + 1
+	if n.ledger.H < epoch+1 {
+		n.ledger.H = epoch + 1
 	}
 
 	latency := time.Now().UnixNano() - block.Timestamp
-	n.stats.blockLatencies = append(n.stats.blockLatencies, latency)
-	n.stats.commitTimes = append(n.stats.commitTimes, time.Now().UnixNano())
+	n.stats.BlockLatencies = append(n.stats.BlockLatencies, latency)
+	n.stats.CommitTimes = append(n.stats.CommitTimes, time.Now().UnixNano())
 
 	n.Logger.Debug("committed block", "epoch", epoch, "proposer", block.Proposer, "proposerID", proposerID)
 }
@@ -265,32 +265,32 @@ func (n *Node) receiveBlock(epoch uint64, block *Block) {
 	defer n.Lock.Unlock()
 
 	// Ensure maps exist for this epoch
-	if _, exists := n.ledger.blocks[epoch]; !exists {
-		n.ledger.blocks[epoch] = make(map[uint64]*Block)
+	if _, exists := n.ledger.Blocks[epoch]; !exists {
+		n.ledger.Blocks[epoch] = make(map[uint64]*Block)
 	}
-	if _, exists := n.ledger.blockStatus[epoch]; !exists {
-		n.ledger.blockStatus[epoch] = make(map[uint64]uint8)
+	if _, exists := n.ledger.BlockStatus[epoch]; !exists {
+		n.ledger.BlockStatus[epoch] = make(map[uint64]uint8)
 	}
 
 	proposerID := block.ProposerID
 
 	// Store as received if not already stored
-	if _, exists := n.ledger.blocks[epoch][proposerID]; !exists {
-		n.ledger.blocks[epoch][proposerID] = block
-		n.ledger.blockStatus[epoch][proposerID] = BlockStatusReceived
+	if _, exists := n.ledger.Blocks[epoch][proposerID]; !exists {
+		n.ledger.Blocks[epoch][proposerID] = block
+		n.ledger.BlockStatus[epoch][proposerID] = BlockStatusReceived
 		//n.Logger.Debug("received block", "epoch", epoch, "proposer", block.Proposer, "proposerID", proposerID)
 	}
 }
 
 // allProposersHaveCommitted checks if all n proposers have committed blocks for the given epoch
 func (n *Node) allProposersHaveCommitted(epoch uint64) bool {
-	if _, exists := n.ledger.blockStatus[epoch]; !exists {
+	if _, exists := n.ledger.BlockStatus[epoch]; !exists {
 		return false
 	}
 
 	committedCount := 0
 	for proposerID := uint64(0); proposerID < uint64(n.NodeNum); proposerID++ {
-		if status, exists := n.ledger.blockStatus[epoch][proposerID]; exists && status == BlockStatusCommitted {
+		if status, exists := n.ledger.BlockStatus[epoch][proposerID]; exists && status == BlockStatusCommitted {
 			committedCount++
 		}
 	}

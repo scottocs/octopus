@@ -143,7 +143,7 @@ func (n *Node) HandleMsgLoop() {
 		}
 
 		// Verify signature
-		if !n.verifySigED25519(signer, msgWithSig.Msg, msgWithSig.Sig) {
+		if !n.VerifySigED25519(signer, msgWithSig.Msg, msgWithSig.Sig) {
 			if onVerifyFail != nil {
 				onVerifyFail()
 			}
@@ -179,7 +179,7 @@ func (n *Node) handleBroadcastProposal(m *BroadcastProposalMsg) {
 	n.lastBroadcastedEpoch[proposerID] = Epoch
 	n.broadcastLock.Unlock()
 
-	// Mark TX_{j,s-1} as "fixed" if we have 危_{j,s-1}
+	// Mark TX_{j,s-1} as "fixed" if we have 鍗盻{j,s-1}
 	if Epoch > 0 && len(m.PrevThresholdSig) > 0 {
 		n.markBlockAsFixed(Epoch-1, proposerID, m.PrevThresholdSig)
 	}
@@ -198,15 +198,15 @@ func (n *Node) handleBroadcastProposal(m *BroadcastProposalMsg) {
 	// Store in ledger as received
 	n.receiveBlock(Epoch, m.Block)
 
-	// Update current-cert vector: (s-1, digest_{j,s-1}, 危_{j,s-1})
+	// Update current-cert vector: (s-1, digest_{j,s-1}, 鍗盻{j,s-1})
 	if Epoch > 0 && len(m.PrevThresholdSig) > 0 {
 		n.updateCertVector(proposerID, Epoch-1, m.PrevThresholdSig)
 	}
 
-	// Compute partial signature 蟽_s on received proposal TX_{j,s}
+	// Compute partial signature 锜絖s on received proposal TX_{j,s}
 	sigShare := n.computePartialSignature(m.Block)
 
-	// Send VOTE message carrying 蟽_s to proposer
+	// Send VOTE message carrying 锜絖s to proposer
 	if err := n.broadcastVote(Epoch, proposerID, sigShare); err != nil {
 		n.Logger.Error("failed to broadcast vote", "Epoch", Epoch, "error", err)
 	}
@@ -233,10 +233,10 @@ func (n *Node) markBlockAsFixed(Epoch uint64, proposerID uint64, thresholdSig []
 	n.Lock.Lock()
 	defer n.Lock.Unlock()
 
-	if n.ledger.blockStatus[Epoch] == nil {
-		n.ledger.blockStatus[Epoch] = make(map[uint64]uint8)
+	if n.ledger.BlockStatus[Epoch] == nil {
+		n.ledger.BlockStatus[Epoch] = make(map[uint64]uint8)
 	}
-	n.ledger.blockStatus[Epoch][proposerID] = BlockStatusFixed
+	n.ledger.BlockStatus[Epoch][proposerID] = BlockStatusFixed
 
 	n.Logger.Debug("marked block as fixed", "Epoch", Epoch, "proposer", proposerID)
 }

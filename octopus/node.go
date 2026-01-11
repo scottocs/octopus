@@ -12,8 +12,6 @@ import (
 	"github.com/scottocs/octopus/common/base"
 	"github.com/scottocs/octopus/common/utils"
 	"github.com/scottocs/octopus/config"
-	"github.com/scottocs/octopus/conn"
-	"github.com/scottocs/octopus/sign"
 )
 
 type Node struct {
@@ -89,12 +87,7 @@ func NewNode(conf *config.Config) *Node {
 	}
 
 	// Initialize protocol-specific fields
-	n.ledger = &Ledger{
-		blocks:      make(map[uint64]map[uint64]*Block),
-		blockStatus: make(map[uint64]map[uint64]uint8),
-		h:           0,
-		hList:       make(map[uint64]uint64),
-	}
+	n.ledger = base.NewCommonLedger()
 	n.pendingBlocks = make(map[uint64]map[uint64]*Block)
 	n.blockSend = make(map[uint64]map[uint64]bool)
 	// FIXME - avoid magic number and make it configurable
@@ -265,12 +258,12 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 			// Check which proposer has incomplete blocks
 			proposerBlockCounts := make(map[uint64]int)
 			for i := uint64(0); i < uint64(n.NodeNum); i++ {
-				if _, ok := n.ledger.hList[i]; ok {
+				if _, ok := n.ledger.HList[i]; ok {
 					// Count how many blocks this proposer has committed
 					count := 0
 					missBlockHeight := make([]uint64, 0)
 					for k := uint64(0); k <= n.roundNumber; k++ {
-						if blocks, ok := n.ledger.blocks[k]; ok {
+						if blocks, ok := n.ledger.Blocks[k]; ok {
 							if _, ok := blocks[i]; ok {
 								count++
 							}
@@ -419,38 +412,17 @@ func (n *Node) NewBlock(k uint64, i uint64) *Block {
 	}
 }
 
-func (n *Node) verifySigED25519(peer string, data interface{}, sig []byte) bool {
-	pubKey, ok := n.PublicKeyMap[peer]
-	if !ok {
-		n.Logger.Error("node is unknown", "node", peer)
-		return false
-	}
-	dataAsBytes, err := utils.Encode(data)
-	if err != nil {
-		n.Logger.Error("fail to encode the data", "error", err)
-		return false
-	}
-	ok, err = sign.VerifySignEd25519(pubKey, dataAsBytes, sig)
-	if err != nil {
-		n.Logger.Error("fail to verify the ED25519 signature", "error", err)
-		return false
-	}
-	return ok
-}
+// verifySigED25519 is now provided by BaseNode
+// Use n.VerifySigED25519() instead
 
 func (n *Node) IsFaultyNode() bool {
 	return n.IsFaulty
 }
 
 // StartP2PListen starts the node to listen for P2P connections
+// Now uses BaseNode.StartNetwork()
 func (n *Node) StartP2PListen() error {
-	var err error
-	n.Trans, err = conn.NewTCPTransport(":"+strconv.Itoa(n.ClusterPort[n.Name]), 30*time.Second,
-		nil, n.MaxPool, n.ReflectedTypesMap)
-	if err != nil {
-		return err
-	}
-	return nil
+	return n.StartNetwork()
 }
 
 // EstablishP2PConns establishes P2P connections with other nodes

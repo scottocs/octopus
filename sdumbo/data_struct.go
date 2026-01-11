@@ -1,42 +1,21 @@
 package sdumbo
 
-import (
-	"time"
+import "github.com/scottocs/octopus/common/base"
 
-	"github.com/scottocs/octopus/common/utils"
-)
+// Block is an alias for base.Block
+type Block = base.Block
 
-// Block represents a transaction block in sDumbo
-type Block struct {
-	Proposer     string
-	Transactions [][]byte
-	Timestamp    int64
-	Epoch        uint64 // epoch/round number
-	ProposerID   uint64 // proposer index
-}
+// Ledger is an alias for base.CommonLedger
+type Ledger = base.CommonLedger
 
-// GetHash returns the SHA256 hash of a block
-func (b *Block) GetHash() ([]byte, error) {
-	encodedBlock, err := utils.Encode(b)
-	if err != nil {
-		return nil, err
-	}
-	return utils.GenMsgHashSum(encodedBlock)
-}
-
-// Ledger tracks committed blocks
-type Ledger struct {
-	blocks      map[uint64]map[uint64]*Block // map from epoch k to proposer i to block
-	blockStatus map[uint64]map[uint64]uint8  // map from epoch k to proposer i to block status
-	h           uint64                       // current ledger height (number of committed epochs)
-	hList       map[uint64]uint64            // map from proposer i to its ledger height
-}
+// Statistics is an alias for base.Statistics
+type Statistics = base.Statistics
 
 // Block status constants
 const (
-	BlockStatusUnknown   uint8 = iota // unknown status
-	BlockStatusReceived               // block received via PB
-	BlockStatusCommitted              // block committed via SMVBA
+	BlockStatusUnknown   = base.BlockStatusUnknown
+	BlockStatusReceived  = base.BlockStatusReceived
+	BlockStatusCommitted = base.BlockStatusCommitted
 )
 
 // MVBAInstance represents state for one SMVBA instance (one epoch)
@@ -75,7 +54,7 @@ type MVBAInstance struct {
 	voteReceived map[string]*VOTEMsg
 	voteYesCount int
 	voteNoCount  int
-	stage2Shares map[string][]byte // Store Stage2Share from Vote-Yes messages for aggregating 蟽_2
+	stage2Shares map[string][]byte // Store Stage2Share from Vote-Yes messages for aggregating 锜絖2
 
 	// Halt state (current view)
 	haltReceived map[string]*HALTMsg
@@ -97,17 +76,3 @@ const (
 	MVBAStatusHalt
 	MVBAStatusDecided
 )
-
-// RecoveryState tracks help requests and responses
-type RecoveryState struct {
-	callHelpSent  map[uint64]bool
-	helpReceived  map[uint64]map[string]*HELPMsg
-	missingEpochs []uint64
-}
-
-// Statistics for performance measurement
-type Statistics struct {
-	blockLatencies []int64
-	commitTimes    []int64
-	startTime      time.Time
-}

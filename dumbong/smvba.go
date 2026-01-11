@@ -99,7 +99,7 @@ func (n *Node) onSMVBAPB1LockReceived(epoch uint64, lock pb.LockOutput) {
 	currentView := mvbaInst.view
 	n.mvbaLock.Unlock()
 
-	// Start PB2 with (vs, 蟽1) as input
+	// Start PB2 with (vs, 锜?) as input
 	if !alreadyStartedPB2 {
 		go n.startSMVBAPB2(epoch, currentView, lock.Proposer, lock.ValueHash, lock.LockSig)
 	}
@@ -123,7 +123,7 @@ func (n *Node) onSMVBAPB1ValueReceived(epoch uint64, value pb.ValueOutput) {
 }
 
 // ============================================================================
-// SPB Phase 2 (PB2) - Broadcast Value Hash with 蟽1
+// SPB Phase 2 (PB2) - Broadcast Value Hash with 锜?
 // ============================================================================
 
 // startSMVBAPB2 starts the second phase of SPB
@@ -143,7 +143,7 @@ func (n *Node) startSMVBAPB2(epoch uint64, view uint64, proposer string, valueHa
 	// Start listener for PB2 outputs (before broadcasting)
 	go n.listenSMVBAPB2Outputs(epoch, pb2Inst, proposer)
 
-	// Input (vs, 蟽1) to PB2
+	// Input (vs, 锜?) to PB2
 	dataSN := epoch*uint64(n.NodeNum) + n.Index
 
 	if err := pb2Inst.BroadcastVALMsg(n.PrivateKey, dataSN, valueHash, sigma1); err != nil {
@@ -567,14 +567,14 @@ func (n *Node) sendVoteNo(epoch uint64, leader uint64, noShare []byte) {
 		}
 		noDigestBytes, err := utils.Encode(noDigestData)
 		if err != nil {
-			n.Logger.Error("failed to encode digest for 蟽_PN aggregation", "epoch", epoch, "error", err)
+			n.Logger.Error("failed to encode digest for 锜絖PN aggregation", "epoch", epoch, "error", err)
 			return
 		}
 
 		sigmaPN = sign.AssembleIntactTSPartial(preVoteNoShares, n.TsPublicKey, noDigestBytes, n.QuorumNum, n.NodeNum)
-		n.Logger.Debug("successfully aggregated 蟽_PN from PreVote-No shares", "epoch", epoch)
+		n.Logger.Debug("successfully aggregated 锜絖PN from PreVote-No shares", "epoch", epoch)
 	} else {
-		n.Logger.Warn("insufficient PreVote-No shares for 蟽_PN aggregation", "epoch", epoch, "have", len(preVoteNoShares), "need", n.QuorumNum)
+		n.Logger.Warn("insufficient PreVote-No shares for 锜絖PN aggregation", "epoch", epoch, "have", len(preVoteNoShares), "need", n.QuorumNum)
 		sigmaPN = []byte{}
 	}
 
@@ -655,7 +655,7 @@ func (n *Node) handleVoteMsg(m *VOTEMsg) {
 	n.mvbaLock.Unlock()
 
 	if yesCount >= threshold && !alreadyHalted {
-		n.Logger.Debug("received 2f+1 Vote-Yes, aggregating 蟽_2", "epoch", m.ID, "shareCount", len(stage2ShareList))
+		n.Logger.Debug("received 2f+1 Vote-Yes, aggregating 锜絖2", "epoch", m.ID, "shareCount", len(stage2ShareList))
 		go n.sendHaltWithAggregation(m.ID, m.Leader, decidedValue, stage2ShareList)
 	} else if noCount >= threshold && !alreadyHalted {
 		n.Logger.Debug("received 2f+1 Vote-No, initiating view change", "epoch", m.ID, "currentView", m.View)
@@ -663,7 +663,7 @@ func (n *Node) handleVoteMsg(m *VOTEMsg) {
 	}
 }
 
-// sendHaltWithAggregation aggregates 蟽_2 and sends HALT
+// sendHaltWithAggregation aggregates 锜絖2 and sends HALT
 func (n *Node) sendHaltWithAggregation(epoch uint64, leader uint64, v []byte, stage2Shares [][]byte) {
 	mvbaInst := n.getOrCreateMVBAInstance(epoch)
 
@@ -696,7 +696,7 @@ func (n *Node) sendHaltWithAggregation(epoch uint64, leader uint64, v []byte, st
 		}
 		digestBytes, err := utils.Encode(digestData)
 		if err != nil {
-			n.Logger.Error("failed to encode digest for 蟽_2 aggregation", "epoch", epoch, "error", err)
+			n.Logger.Error("failed to encode digest for 锜絖2 aggregation", "epoch", epoch, "error", err)
 			return
 		}
 
@@ -706,7 +706,7 @@ func (n *Node) sendHaltWithAggregation(epoch uint64, leader uint64, v []byte, st
 		return
 	}
 
-	n.Logger.Debug("aggregated 蟽_2, sending HALT and decide", "epoch", epoch)
+	n.Logger.Debug("aggregated 锜絖2, sending HALT and decide", "epoch", epoch)
 
 	haltMsg := HALTMsg{
 		Proposer: n.Name,
@@ -772,14 +772,14 @@ func (n *Node) handleViewChange(epoch uint64, currentView uint64, leader uint64)
 		}
 		unlockedDigestBytes, err := utils.Encode(unlockedDigestData)
 		if err != nil {
-			n.Logger.Error("failed to encode digest for 蟽_VN aggregation", "epoch", epoch, "error", err)
+			n.Logger.Error("failed to encode digest for 锜絖VN aggregation", "epoch", epoch, "error", err)
 			return
 		}
 
 		sigmaVN = sign.AssembleIntactTSPartial(voteNoShares, n.TsPublicKey, unlockedDigestBytes, n.QuorumNum, n.NodeNum)
-		n.Logger.Debug("aggregated 蟽_VN from Vote-No shares", "epoch", epoch, "view", currentView)
+		n.Logger.Debug("aggregated 锜絖VN from Vote-No shares", "epoch", epoch, "view", currentView)
 	} else {
-		n.Logger.Warn("insufficient Vote-No shares for 蟽_VN aggregation", "epoch", epoch, "have", len(voteNoShares), "need", n.QuorumNum)
+		n.Logger.Warn("insufficient Vote-No shares for 锜絖VN aggregation", "epoch", epoch, "have", len(voteNoShares), "need", n.QuorumNum)
 		return
 	}
 
@@ -836,7 +836,7 @@ func (n *Node) handleHaltMsg(m *HALTMsg) {
 	}
 
 	if m.Sigma2 == nil || len(m.Sigma2) == 0 {
-		n.Logger.Warn("received HALT message without 蟽_2", "epoch", m.ID, "proposer", m.Proposer)
+		n.Logger.Warn("received HALT message without 锜絖2", "epoch", m.ID, "proposer", m.Proposer)
 		n.mvbaLock.Unlock()
 		return
 	}
@@ -852,14 +852,14 @@ func (n *Node) handleHaltMsg(m *HALTMsg) {
 	}
 	digestBytes, err := utils.Encode(echoDigest)
 	if err != nil {
-		n.Logger.Error("failed to encode PB Echo digest for 蟽_2 verification", "epoch", m.ID, "error", err)
+		n.Logger.Error("failed to encode PB Echo digest for 锜絖2 verification", "epoch", m.ID, "error", err)
 		n.mvbaLock.Unlock()
 		return
 	}
 
 	ok, verifyErr := sign.VerifyTS(n.TsPublicKey, digestBytes, m.Sigma2)
 	if verifyErr != nil || !ok {
-		n.Logger.Warn("invalid PB Lock signature 蟽_2 in HALT message",
+		n.Logger.Warn("invalid PB Lock signature 锜絖2 in HALT message",
 			"epoch", m.ID,
 			"proposer", m.Proposer,
 			"leader", m.Leader,
