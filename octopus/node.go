@@ -107,7 +107,6 @@ func NewNode(conf *config.Config) *Node {
 func (n *Node) RunLoopBlockEveryHeight() {
 	var currentHeight uint64
 	currentHeight = 0
-	start := time.Now().UnixNano()
 	for {
 		if currentHeight > n.roundNumber {
 			break
@@ -120,30 +119,28 @@ func (n *Node) RunLoopBlockEveryHeight() {
 	// wait until every proposer reaches the final height and all heights are filled
 	n.waitUntilAllBlocksCommitted()
 
+	// Calculate statistics using common method
 	n.Lock.Lock()
-	commitCount := len(n.commitTime)
-	blockNum := len(n.evaluation)
-	if commitCount == 0 || blockNum == 0 {
-		n.Lock.Unlock()
+	var metricsStart int64
+	if len(n.evaluation) > 0 && len(n.commitTime) > 0 {
+		metricsStart = n.commitTime[0] - n.evaluation[0]
+	}
+	// Create a temporary Statistics struct for octopus
+	tempStats := &base.Statistics{
+		BlockLatencies: n.evaluation,
+		CommitTimes:    n.commitTime,
+		StartTime:      time.Unix(0, metricsStart),
+	}
+	metrics := tempStats.CalculateMetrics(n.BatchSize)
+	n.Lock.Unlock()
+
+	if metrics.BlockNum == 0 {
 		n.Logger.Warn("no committed blocks; skipping metrics", "rounds", n.roundNumber)
 		return
 	}
-	end := n.commitTime[commitCount-1]
-	totalTime := int64(0)
-	for _, t := range n.evaluation {
-		totalTime += t
-	}
-	n.Lock.Unlock()
 
-	pastTime := float64(end-start) / 1e9
-	if pastTime <= 0 {
-		pastTime = 1
-	}
-	throughPut := float64(blockNum*n.BatchSize) / pastTime
-	latency := float64(totalTime) / 1e9 / float64(blockNum)
-
-	n.Logger.Info("the average", "latency", latency, "throughput", throughPut)
-	n.Logger.Info("the total commit", "block number", blockNum, "time", pastTime)
+	n.Logger.Info("the average", "latency", metrics.Latency, "throughput", metrics.Throughput)
+	n.Logger.Info("the total commit", "block number", metrics.BlockNum, "time", metrics.PastTime)
 
 	// Log ABA decide statistics
 	if n.abaDecideTotal > 0 {
@@ -155,7 +152,6 @@ func (n *Node) RunLoopBlockEveryHeight() {
 
 // NOTE - Producer are blocked only when space is full
 func (n *Node) RunLoop() {
-	start := time.Now().UnixNano()
 	// Producer goroutine: continuously tries to broadcast blocks
 	producerDone := make(chan bool, 1)
 	go func() {
@@ -194,30 +190,28 @@ func (n *Node) RunLoop() {
 	n.waitUntilAllBlocksCommitted()
 	n.statisticsFinish <- true
 
+	// Calculate statistics using common method
 	n.Lock.Lock()
-	commitCount := len(n.commitTime)
-	blockNum := len(n.evaluation)
-	if commitCount == 0 || blockNum == 0 {
-		n.Lock.Unlock()
+	var metricsStart int64
+	if len(n.evaluation) > 0 && len(n.commitTime) > 0 {
+		metricsStart = n.commitTime[0] - n.evaluation[0]
+	}
+	// Create a temporary Statistics struct for octopus
+	tempStats := &base.Statistics{
+		BlockLatencies: n.evaluation,
+		CommitTimes:    n.commitTime,
+		StartTime:      time.Unix(0, metricsStart),
+	}
+	metrics := tempStats.CalculateMetrics(n.BatchSize)
+	n.Lock.Unlock()
+
+	if metrics.BlockNum == 0 {
 		n.Logger.Warn("no committed blocks; skipping metrics", "rounds", n.roundNumber)
 		return
 	}
-	end := n.commitTime[commitCount-1]
-	totalTime := int64(0)
-	for _, t := range n.evaluation {
-		totalTime += t
-	}
-	n.Lock.Unlock()
 
-	pastTime := float64(end-start) / 1e9
-	if pastTime <= 0 {
-		pastTime = 1
-	}
-	throughPut := float64(blockNum*n.BatchSize) / pastTime
-	latency := float64(totalTime) / 1e9 / float64(blockNum)
-
-	n.Logger.Info("the average", "latency", latency, "throughput", throughPut)
-	n.Logger.Info("the total commit", "block number", blockNum, "time", pastTime)
+	n.Logger.Info("the average", "latency", metrics.Latency, "throughput", metrics.Throughput)
+	n.Logger.Info("the total commit", "block number", metrics.BlockNum, "time", metrics.PastTime)
 
 	// Log ABA decide statistics
 	if n.abaDecideTotal > 0 {
@@ -309,7 +303,7 @@ func (n *Node) getOrCreateCBCInstance(height uint64) *cbc.ConsistentBroadcaster 
 
 	// Compute f, t parameters
 	nVal := n.NodeNum
-	f := nVal - n.QuorumNum
+	f := n.GetFaultyNum()
 	t := n.QuorumNum // equals n - f
 
 	// Build local addr:port
@@ -352,7 +346,7 @@ func (n *Node) getOrCreateABAInstance(height uint64) *aba.AsynchronousBinaryAgre
 
 	// Compute f, t parameters
 	nVal := n.NodeNum
-	f := nVal - n.QuorumNum
+	f := n.GetFaultyNum()
 	t := n.QuorumNum
 
 	// Build local addr:port
@@ -403,8 +397,3 @@ func (n *Node) NewBlock(k uint64, i uint64) *Block {
 		DQC:         nil,
 	}
 }
-
-// verifySigED25519 is now provided by BaseNode
-// Use n.VerifySigED25519() instead
-
-// IsFaultyNode, StartP2PListen, EstablishP2PConns are now inherited from BaseNode

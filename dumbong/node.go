@@ -2,15 +2,16 @@ package dumbong
 
 import (
 	"fmt"
-	"strconv"
 	"sync"
 	"time"
 
 	"github.com/scottocs/octopus/broadcast_primitive/le"
 	"github.com/scottocs/octopus/broadcast_primitive/pb"
 	"github.com/scottocs/octopus/common/base"
+	"github.com/scottocs/octopus/common/smvba"
 	"github.com/scottocs/octopus/common/utils"
 	"github.com/scottocs/octopus/config"
+	"github.com/scottocs/octopus/conn"
 )
 
 // Node represents a Dumbo-NG node
@@ -47,6 +48,9 @@ type Node struct {
 	smvbaPB2Instances map[uint64]map[uint64]*pb.ProvableBroadcaster
 	smvbaLEInstances  map[uint64]map[uint64]*le.LeaderElection
 	smvbaLock         sync.RWMutex
+
+	// SMVBA component factory for managing PB1/PB2/LE instances
+	smvbaFactory *smvba.SMVBAComponentFactory
 
 	// Recovery
 	recovery *RecoveryState
@@ -124,6 +128,22 @@ func NewNode(conf *config.Config) *Node {
 	n.smvbaPB1Instances = make(map[uint64]map[uint64]*pb.ProvableBroadcaster)
 	n.smvbaPB2Instances = make(map[uint64]map[uint64]*pb.ProvableBroadcaster)
 	n.smvbaLEInstances = make(map[uint64]map[uint64]*le.LeaderElection)
+
+	// Initialize SMVBA component factory
+	smvbaConfig := &smvba.ComponentConfig{
+		NodeName:             conf.Name,
+		ProtocolName:         "DumboNG",
+		ClusterAddr:          conf.ClusterAddr,
+		ClusterPort:          conf.ClusterPort,
+		ClusterAddrWithPorts: conf.ClusterAddrWithPorts,
+		GetTransport:         func() *conn.NetworkTransport { return n.Trans },
+		NodeNum:              nodeNum,
+		QuorumNum:            quorumNum,
+		LogLevel:             int(n.Logger.GetLevel()),
+		TsPublicKey:          conf.TsPublicKey,
+		TsPrivateKey:         conf.TsPrivateKey,
+	}
+	n.smvbaFactory = smvba.NewSMVBAComponentFactory(smvbaConfig, smvbaPb1MsgType, smvbaPb2MsgType, smvbaLeMsgType)
 
 	n.recovery = &RecoveryState{
 		CallHelpSent:  make(map[uint64]bool),
@@ -345,111 +365,19 @@ func (n *Node) getOrCreateMVBAInstance(epoch uint64) *MVBAInstance {
 	return inst
 }
 
-// buildSMVBAInstanceName constructs the instance name for SMVBA components
-func (n *Node) buildSMVBAInstanceName(epoch, view uint64, component string) string {
-	return fmt.Sprintf("DumboNG-r%d-v%d-smvba-%s-%s", epoch, view, component, n.Name)
-}
-
 // getOrCreateSMVBAPB1 returns or creates a PB1 instance for SMVBA (epoch, view)
 func (n *Node) getOrCreateSMVBAPB1(epoch uint64, view uint64) *pb.ProvableBroadcaster {
-	n.smvbaLock.Lock()
-	defer n.smvbaLock.Unlock()
-
-	if _, exists := n.smvbaPB1Instances[epoch]; !exists {
-		n.smvbaPB1Instances[epoch] = make(map[uint64]*pb.ProvableBroadcaster)
-	}
-
-	if inst, exists := n.smvbaPB1Instances[epoch][view]; exists {
-		return inst
-	}
-
-	f := n.NodeNum - n.QuorumNum
-	local := n.ClusterAddr[n.Name] + ":" + strconv.Itoa(n.ClusterPort[n.Name])
-
-	inst := pb.NewPBer(
-		n.Name,
-		n.buildSMVBAInstanceName(epoch, view, "pb1"),
-		local,
-		n.ClusterAddr,
-		n.ClusterPort,
-		n.ClusterAddrWithPorts,
-		smvbaPb1MsgType,
-		n.Trans,
-		f, n.NodeNum, int(n.Logger.GetLevel()),
-		n.TsPublicKey,
-		n.TsPrivateKey,
-	)
-
-	n.smvbaPB1Instances[epoch][view] = inst
-	return inst
+	return n.smvbaFactory.GetOrCreatePB1(epoch, view)
 }
 
 // getOrCreateSMVBAPB2 returns or creates a PB2 instance for SMVBA (epoch, view)
 func (n *Node) getOrCreateSMVBAPB2(epoch uint64, view uint64) *pb.ProvableBroadcaster {
-	n.smvbaLock.Lock()
-	defer n.smvbaLock.Unlock()
-
-	if _, exists := n.smvbaPB2Instances[epoch]; !exists {
-		n.smvbaPB2Instances[epoch] = make(map[uint64]*pb.ProvableBroadcaster)
-	}
-
-	if inst, exists := n.smvbaPB2Instances[epoch][view]; exists {
-		return inst
-	}
-
-	f := n.NodeNum - n.QuorumNum
-	local := n.ClusterAddr[n.Name] + ":" + strconv.Itoa(n.ClusterPort[n.Name])
-
-	inst := pb.NewPBer(
-		n.Name,
-		n.buildSMVBAInstanceName(epoch, view, "pb2"),
-		local,
-		n.ClusterAddr,
-		n.ClusterPort,
-		n.ClusterAddrWithPorts,
-		smvbaPb2MsgType,
-		n.Trans,
-		f, n.NodeNum, int(n.Logger.GetLevel()),
-		n.TsPublicKey,
-		n.TsPrivateKey,
-	)
-
-	n.smvbaPB2Instances[epoch][view] = inst
-	return inst
+	return n.smvbaFactory.GetOrCreatePB2(epoch, view)
 }
 
 // getOrCreateSMVBALE returns or creates a leader election instance for SMVBA (epoch, view)
 func (n *Node) getOrCreateSMVBALE(epoch uint64, view uint64) *le.LeaderElection {
-	n.smvbaLock.Lock()
-	defer n.smvbaLock.Unlock()
-
-	if _, exists := n.smvbaLEInstances[epoch]; !exists {
-		n.smvbaLEInstances[epoch] = make(map[uint64]*le.LeaderElection)
-	}
-
-	if inst, exists := n.smvbaLEInstances[epoch][view]; exists {
-		return inst
-	}
-
-	f := n.NodeNum - n.QuorumNum
-	local := n.ClusterAddr[n.Name] + ":" + strconv.Itoa(n.ClusterPort[n.Name])
-
-	inst := le.NewLeaderElection(
-		n.Name,
-		n.buildSMVBAInstanceName(epoch, view, "le"),
-		local,
-		n.ClusterAddr,
-		n.ClusterPort,
-		n.ClusterAddrWithPorts,
-		smvbaLeMsgType,
-		n.Trans,
-		f, n.NodeNum, int(n.Logger.GetLevel()),
-		n.TsPublicKey,
-		n.TsPrivateKey,
-	)
-
-	n.smvbaLEInstances[epoch][view] = inst
-	return inst
+	return n.smvbaFactory.GetOrCreateLE(epoch, view)
 }
 
 // NewBlock creates a new block for the given epoch
@@ -535,114 +463,31 @@ func (n *Node) aggregateThresholdSigLocked(Epoch uint64, proposerID uint64) {
 		"sigLen", len(thresholdSig))
 }
 
-// extractEpochViewFromPBName extracts epoch and view from PB name
-func extractEpochViewFromPBName(pbname string) (epoch uint64, view uint64, err error) {
-	const prefix = "DumboNG-r"
-	idx := 0
-	for idx <= len(pbname)-len(prefix) {
-		if pbname[idx:idx+len(prefix)] == prefix {
-			break
-		}
-		idx++
-	}
-
-	if idx > len(pbname)-len(prefix) {
-		return 0, 0, fmt.Errorf("invalid PB name format: %s", pbname)
-	}
-
-	if _, err := fmt.Sscanf(pbname[idx+len(prefix):], "%d-v%d", &epoch, &view); err != nil {
-		return 0, 0, fmt.Errorf("failed to parse epoch and view from PB name %s: %v", pbname, err)
-	}
-
-	return epoch, view, nil
-}
-
-// extractEpochViewFromLEName extracts epoch and view from LE name
-func extractEpochViewFromLEName(lename string) (epoch uint64, view uint64, err error) {
-	const prefix = "DumboNG-r"
-	idx := 0
-	for idx <= len(lename)-len(prefix) {
-		if lename[idx:idx+len(prefix)] == prefix {
-			break
-		}
-		idx++
-	}
-
-	if idx > len(lename)-len(prefix) {
-		return 0, 0, fmt.Errorf("invalid LE name format: %s", lename)
-	}
-
-	if _, err := fmt.Sscanf(lename[idx+len(prefix):], "%d-v%d", &epoch, &view); err != nil {
-		return 0, 0, fmt.Errorf("failed to parse epoch and view from LE name %s: %v", lename, err)
-	}
-
-	return epoch, view, nil
-}
-
 // resetViewState resets the view-specific state when entering a new view
 func (n *Node) resetViewState(mvbaInst *MVBAInstance) {
-	mvbaInst.PB1ValueReceived = make(map[string]bool)
+	// Use common reset logic from BaseMVBAInstance
+	mvbaInst.BaseMVBAInstance.ResetViewState()
+
+	// Reset protocol-specific fields
 	mvbaInst.pb1LockReceived = make(map[string]*BroadcastVoteMsg)
-	mvbaInst.PB1Values = make(map[string][]byte)
-	mvbaInst.PB2ValueReceived = make(map[string]*FINISHMsg)
-	mvbaInst.PB2LockReceived = make(map[string]bool)
-
-	mvbaInst.LockedValue = nil
-	mvbaInst.LockedSigma1 = nil
-
-	mvbaInst.DoneReceived = make(map[string]bool)
-	mvbaInst.LeaderDecided = false
-	mvbaInst.ElectedLeader = 0
-
-	mvbaInst.PrevoteReceived = make(map[string]*PREVOTEMsg)
-	mvbaInst.PrevoteYesCount = 0
-	mvbaInst.PrevoteNoCount = 0
-
-	mvbaInst.VoteReceived = make(map[string]*VOTEMsg)
-	mvbaInst.VoteYesCount = 0
-	mvbaInst.VoteNoCount = 0
-	mvbaInst.Stage2Shares = make(map[string][]byte)
-
-	mvbaInst.HaltReceived = make(map[string]*HALTMsg)
-	mvbaInst.Halted = false
-	mvbaInst.HaltSent = false
-
-	mvbaInst.Status = MVBAStatusFinish
 
 	n.Logger.Debug("reset view state for new view", "epoch", mvbaInst.ID, "newView", mvbaInst.View)
 }
 
 // calculateAndLogStatistics calculates and logs performance metrics
 func (n *Node) calculateAndLogStatistics() {
-	start := n.stats.StartTime.UnixNano()
-
-	// Calculate statistics
+	// Calculate statistics using common method
 	n.Lock.Lock()
-	commitCount := len(n.stats.CommitTimes)
-	blockNum := len(n.stats.BlockLatencies)
-	if commitCount == 0 || blockNum == 0 {
-		n.Lock.Unlock()
+	metrics := n.stats.CalculateMetrics(n.BatchSize)
+	n.Lock.Unlock()
+
+	if metrics.BlockNum == 0 {
 		n.Logger.Warn("no committed blocks; skipping metrics", "rounds", n.rounds)
 		return
 	}
-	end := n.stats.CommitTimes[commitCount-1]
-	totalTime := int64(0)
-	for _, t := range n.stats.BlockLatencies {
-		totalTime += t
-	}
-	n.Lock.Unlock()
 
-	pastTime := float64(end-start) / 1e9
-	if pastTime <= 0 {
-		pastTime = 1
-	}
-	throughput := float64(blockNum*n.BatchSize) / pastTime
-	latency := float64(totalTime) / 1e9 / float64(blockNum)
-
-	n.Logger.Info("the average", "latency", latency, "throughput", throughput)
-	n.Logger.Info("the total commit", "block number", blockNum, "time", pastTime)
+	n.Logger.Info("the average", "latency", metrics.Latency, "throughput", metrics.Throughput)
+	n.Logger.Info("the total commit", "block number", metrics.BlockNum, "time", metrics.PastTime)
 
 	n.statisticsFinish <- true
 }
-
-// verifySigED25519, IsFaultyNode, StartP2PListen, EstablishP2PConns are now inherited from BaseNode

@@ -195,7 +195,7 @@ func (n *Node) getBlockToCommit(proposerID, slot uint64) *Block {
 // HandleSMVBAPB1Val handles SMVBA PB1 VAL messages (called from msg_handle.go)
 func (n *Node) HandleSMVBAPB1Val(m *pb.VALMsg) {
 	// Extract epoch and view from pbname
-	epoch, view, err := smvba.ExtractEpochViewFromPBName(m.Pbname)
+	epoch, view, err := smvba.ExtractEpochViewFromPBName(m.Pbname, "DumboNG-r")
 	if err != nil {
 		n.Logger.Error("failed to extract epoch and view from PB name", "pbname", m.Pbname, "error", err)
 		return
@@ -207,7 +207,7 @@ func (n *Node) HandleSMVBAPB1Val(m *pb.VALMsg) {
 // HandleSMVBAPB1Echo handles SMVBA PB1 ECHO messages (called from msg_handle.go)
 func (n *Node) HandleSMVBAPB1Echo(m *pb.ECHOMsg) {
 	// Extract epoch and view from pbname
-	epoch, view, err := smvba.ExtractEpochViewFromPBName(m.Pbname)
+	epoch, view, err := smvba.ExtractEpochViewFromPBName(m.Pbname, "DumboNG-r")
 	if err != nil {
 		n.Logger.Error("failed to extract epoch and view from PB name", "pbname", m.Pbname, "error", err)
 		return
@@ -219,7 +219,7 @@ func (n *Node) HandleSMVBAPB1Echo(m *pb.ECHOMsg) {
 // HandleSMVBAPB2Val handles SMVBA PB2 VAL messages (called from msg_handle.go)
 func (n *Node) HandleSMVBAPB2Val(m *pb.VALMsg) {
 	// Extract epoch and view from pbname
-	epoch, view, err := smvba.ExtractEpochViewFromPBName(m.Pbname)
+	epoch, view, err := smvba.ExtractEpochViewFromPBName(m.Pbname, "DumboNG-r")
 	if err != nil {
 		n.Logger.Error("failed to extract epoch and view from PB name", "pbname", m.Pbname, "error", err)
 		return
@@ -231,7 +231,7 @@ func (n *Node) HandleSMVBAPB2Val(m *pb.VALMsg) {
 // HandleSMVBAPB2Echo handles SMVBA PB2 ECHO messages (called from msg_handle.go)
 func (n *Node) HandleSMVBAPB2Echo(m *pb.ECHOMsg) {
 	// Extract epoch and view from pbname
-	epoch, view, err := smvba.ExtractEpochViewFromPBName(m.Pbname)
+	epoch, view, err := smvba.ExtractEpochViewFromPBName(m.Pbname, "DumboNG-r")
 	if err != nil {
 		n.Logger.Error("failed to extract epoch and view from PB name", "pbname", m.Pbname, "error", err)
 		return
@@ -243,7 +243,7 @@ func (n *Node) HandleSMVBAPB2Echo(m *pb.ECHOMsg) {
 // HandleLEShareMsg handles leader election SHARE messages (called from msg_handle.go)
 func (n *Node) HandleLEShareMsg(m *le.SHAREMsg) {
 	// Extract epoch and view from LE name
-	epoch, view, err := smvba.ExtractEpochViewFromLEName(m.Lename)
+	epoch, view, err := smvba.ExtractEpochViewFromLEName(m.Lename, "DumboNG-r")
 	if err != nil {
 		n.Logger.Error("failed to extract epoch and view from LE name", "lename", m.Lename, "error", err)
 		return

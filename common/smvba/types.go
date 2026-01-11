@@ -333,15 +333,37 @@ func (b *BaseMVBAInstance) GetHaltSent() bool                      { return b.Ha
 func (b *BaseMVBAInstance) SetHaltSent(s bool)                     { b.HaltSent = s }
 
 func (b *BaseMVBAInstance) ResetViewState() {
+	// Reset PB state
 	b.PB1ValueReceived = make(map[string]bool)
+	b.PB1Values = make(map[string][]byte)
 	b.PB2ValueReceived = make(map[string]*FINISHMsg)
+	b.PB2LockReceived = make(map[string]bool)
+
+	// Reset locked value for new view (will be set based on new view's input)
+	b.LockedValue = nil
+	b.LockedSigma1 = nil
+
+	// Reset leader election state (each view needs new election)
+	b.DoneReceived = make(map[string]bool)
+	b.LeaderDecided = false
+	b.ElectedLeader = 0
+
+	// Reset PreVote state
 	b.PrevoteReceived = make(map[string]*PREVOTEMsg)
 	b.PrevoteYesCount = 0
 	b.PrevoteNoCount = 0
+
+	// Reset Vote state
 	b.VoteReceived = make(map[string]*VOTEMsg)
 	b.VoteYesCount = 0
 	b.VoteNoCount = 0
 	b.Stage2Shares = make(map[string][]byte)
+
+	// Reset Halt state
 	b.HaltReceived = make(map[string]*HALTMsg)
+	b.Halted = false
 	b.HaltSent = false
+
+	// Reset status to Finish (waiting for n-f FINISH messages)
+	b.Status = MVBAStatusFinish
 }

@@ -86,6 +86,50 @@ func NewStatistics() *Statistics {
 	}
 }
 
+// MetricsResult holds the calculated performance metrics
+type MetricsResult struct {
+	Throughput  float64 // transactions per second
+	Latency     float64 // average latency in seconds
+	PastTime    float64 // total elapsed time in seconds
+	BlockNum    int     // number of committed blocks
+	CommitCount int     // number of commit events
+}
+
+// CalculateMetrics calculates performance metrics from collected statistics
+// batchSize: number of transactions per block
+// Returns MetricsResult with throughput, latency, and other metrics
+func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
+	startTime := s.StartTime.UnixNano()
+	commitCount := len(s.CommitTimes)
+	blockNum := len(s.BlockLatencies)
+
+	result := &MetricsResult{
+		CommitCount: commitCount,
+		BlockNum:    blockNum,
+	}
+
+	if commitCount == 0 || blockNum == 0 {
+		return result
+	}
+
+	end := s.CommitTimes[commitCount-1]
+	totalTime := int64(0)
+	for _, t := range s.BlockLatencies {
+		totalTime += t
+	}
+
+	pastTime := float64(end-startTime) / 1e9
+	if pastTime <= 0 {
+		pastTime = 1
+	}
+
+	result.PastTime = pastTime
+	result.Throughput = float64(blockNum*batchSize) / pastTime
+	result.Latency = float64(totalTime) / 1e9 / float64(blockNum)
+
+	return result
+}
+
 // RecoveryState tracks recovery information (used by dumbong and sdumbo)
 type RecoveryState struct {
 	CallHelpSent  map[uint64]bool

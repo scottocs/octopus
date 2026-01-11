@@ -2,37 +2,30 @@ package smvba
 
 import (
 	"fmt"
-	"strconv"
-	"strings"
 )
 
-// extractEpochViewFromName is the common implementation for extracting epoch and view
-// Expected format: "protocol-r{epoch}-v{view}-smvba-{type}-{nodeName}"
-func extractEpochViewFromName(name string) (uint64, uint64, error) {
-	parts := strings.Split(name, "-")
-
-	var epochStr, viewStr string
-	for _, part := range parts {
-		if strings.HasPrefix(part, "r") && len(part) > 1 {
-			epochStr = part[1:]
+// ExtractEpochViewFromName extracts epoch and view from instance name
+// Supports formats like:
+// - "protocol-r{epoch}-v{view}-smvba-{type}-{nodeName}"
+// - "DumboNG-r{epoch}-v{view}-smvba-{type}-{nodeName}"
+// - "sDumbo-r{epoch}-v{view}-smvba-{type}-{nodeName}"
+func ExtractEpochViewFromName(name string, protocolPrefix string) (epoch uint64, view uint64, err error) {
+	// Find the prefix position
+	idx := 0
+	for idx <= len(name)-len(protocolPrefix) {
+		if name[idx:idx+len(protocolPrefix)] == protocolPrefix {
+			break
 		}
-		if strings.HasPrefix(part, "v") && len(part) > 1 {
-			viewStr = part[1:]
-		}
+		idx++
 	}
 
-	if epochStr == "" || viewStr == "" {
-		return 0, 0, fmt.Errorf("invalid name format: %s", name)
+	if idx > len(name)-len(protocolPrefix) {
+		return 0, 0, fmt.Errorf("invalid name format (prefix not found): %s", name)
 	}
 
-	epoch, err := strconv.ParseUint(epochStr, 10, 64)
-	if err != nil {
-		return 0, 0, fmt.Errorf("failed to parse epoch: %w", err)
-	}
-
-	view, err := strconv.ParseUint(viewStr, 10, 64)
-	if err != nil {
-		return 0, 0, fmt.Errorf("failed to parse view: %w", err)
+	// Parse "r{epoch}-v{view}" pattern
+	if _, err := fmt.Sscanf(name[idx+len(protocolPrefix):], "%d-v%d", &epoch, &view); err != nil {
+		return 0, 0, fmt.Errorf("failed to parse epoch and view from name %s: %v", name, err)
 	}
 
 	return epoch, view, nil
@@ -40,12 +33,12 @@ func extractEpochViewFromName(name string) (uint64, uint64, error) {
 
 // ExtractEpochViewFromPBName extracts epoch and view from PB instance name
 // Expected format: "protocol-r{epoch}-v{view}-smvba-pb{1|2}-{nodeName}"
-func ExtractEpochViewFromPBName(pbname string) (uint64, uint64, error) {
-	return extractEpochViewFromName(pbname)
+func ExtractEpochViewFromPBName(pbname string, protocolPrefix string) (uint64, uint64, error) {
+	return ExtractEpochViewFromName(pbname, protocolPrefix)
 }
 
 // ExtractEpochViewFromLEName extracts epoch and view from LE instance name
 // Expected format: "protocol-r{epoch}-v{view}-smvba-le-{nodeName}"
-func ExtractEpochViewFromLEName(lename string) (uint64, uint64, error) {
-	return extractEpochViewFromName(lename)
+func ExtractEpochViewFromLEName(lename string, protocolPrefix string) (uint64, uint64, error) {
+	return ExtractEpochViewFromName(lename, protocolPrefix)
 }
