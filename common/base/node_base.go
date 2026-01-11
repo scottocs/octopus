@@ -200,3 +200,40 @@ func (n *BaseNode) EstablishP2PConns() error {
 func (n *BaseNode) IsFaultyNode() bool {
 	return n.IsFaulty
 }
+
+// WaitUntilCondition waits until a condition is met, checking periodically
+// conditionFn: function that checks if the condition is met
+// logProgressFn: optional function called periodically to log progress (can be nil)
+// checkInterval: how often to check the condition (default 100ms)
+// logInterval: how often to log progress (default 5s)
+func (n *BaseNode) WaitUntilCondition(
+	conditionFn func() bool,
+	logProgressFn func(),
+	checkInterval time.Duration,
+	logInterval time.Duration,
+) {
+	if checkInterval == 0 {
+		checkInterval = 100 * time.Millisecond
+	}
+	if logInterval == 0 {
+		logInterval = 5 * time.Second
+	}
+
+	ticker := time.NewTicker(checkInterval)
+	defer ticker.Stop()
+
+	lastLog := time.Now()
+	for {
+		if conditionFn() {
+			return
+		}
+
+		// Log progress if a log function is provided
+		if logProgressFn != nil && time.Since(lastLog) > logInterval {
+			logProgressFn()
+			lastLog = time.Now()
+		}
+
+		<-ticker.C
+	}
+}

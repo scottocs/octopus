@@ -147,84 +147,36 @@ func (n *Node) RunLoop() {
 
 // verifySigED25519, IsFaultyNode, StartP2PListen, EstablishP2PConns are now inherited from BaseNode
 
+// waitUntilAllBlocksCommitted waits until all expected blocks are committed
+// For sDumbo, we wait for all epochs to be decided (each epoch commits leader's block)
 func (n *Node) waitUntilAllBlocksCommitted() {
 	if n.NodeNum == 0 {
 		return
 	}
-	// Note: We no longer wait for all blocks since only leader's Wi blocks are committed
-	// Wait for all epochs to decide instead
-	expectedEpochs := n.roundNumber + 1
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
 
-	lastLog := time.Now()
-	for {
-		// Check if all epochs have been decided
-		n.mvbaLock.RLock()
-		decidedCount := uint64(0)
-		for epoch := uint64(0); epoch < expectedEpochs; epoch++ {
-			if mvba, exists := n.mvbaInstances[epoch]; exists {
-				if mvba.Status == MVBAStatusDecided {
-					decidedCount++
-				}
-			}
-		}
-		n.mvbaLock.RUnlock()
+	expectedEpochs := int(n.roundNumber + 1)
 
-		if decidedCount >= expectedEpochs {
-			return
-		}
-
-		// Get committed count with lock protection
+	// Condition check function - check committed blocks count
+	conditionFn := func() bool {
 		n.Lock.RLock()
-		committed := uint64(len(n.stats.BlockLatencies))
+		defer n.Lock.RUnlock()
+		return n.stats.HasReachedExpectedBlocks(expectedEpochs)
+	}
+
+	// Progress logging function
+	logProgressFn := func() {
+		n.Lock.RLock()
+		committed := n.stats.CommittedBlockCount()
 		n.Lock.RUnlock()
 
-		// Log progress every 5 seconds
-		if time.Since(lastLog) > 5*time.Second {
-			n.Lock.Lock()
-			// Check which proposer has incomplete blocks
-			proposerBlockCounts := make(map[uint64]int)
-			for i := uint64(0); i < uint64(n.NodeNum); i++ {
-				if h, ok := n.ledger.HList[i]; ok {
-					// Count how many blocks this proposer has committed
-					count := 0
-					for epoch := uint64(0); epoch <= n.roundNumber; epoch++ {
-						if blocks, ok := n.ledger.Blocks[epoch]; ok {
-							if _, ok := blocks[i]; ok {
-								count++
-							}
-						}
-					}
-					proposerBlockCounts[i] = count
-					if count < int(n.roundNumber+1) {
-						n.Logger.Info("incomplete proposer blocks",
-							"proposer", i,
-							"lastEpoch", h,
-							"count", count,
-							"expected", n.roundNumber+1)
-					}
-				} else {
-					proposerBlockCounts[i] = 0
-				}
-			}
-			n.Lock.Unlock()
-			n.Logger.Info("waiting for epochs to decide",
-				"decidedEpochs", decidedCount,
-				"expectedEpochs", expectedEpochs,
-				"committed", committed,
-				"node", n.Name,
-				"perProposer", proposerBlockCounts)
-			lastLog = time.Now()
-		}
-		<-ticker.C
+		n.Logger.Info("waiting for blocks to commit",
+			"committed", committed,
+			"expected", expectedEpochs,
+			"node", n.Name)
 	}
-}
 
-func (n *Node) haveCommittedAllBlocks(expectedBlocks uint64) bool {
-	n.Lock.RLock()
-	defer n.Lock.RUnlock()
-	return uint64(len(n.stats.BlockLatencies)) >= expectedBlocks
+	// Use common wait logic
+	n.WaitUntilCondition(conditionFn, logProgressFn, 100*time.Millisecond, 5*time.Second)
 }
 
 // getOrCreateMVBAInstance returns or creates an MVBA instance for the given epoch

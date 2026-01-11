@@ -86,6 +86,16 @@ func NewStatistics() *Statistics {
 	}
 }
 
+// CommittedBlockCount returns the number of committed blocks
+func (s *Statistics) CommittedBlockCount() int {
+	return len(s.BlockLatencies)
+}
+
+// HasReachedExpectedBlocks checks if committed blocks have reached the expected count
+func (s *Statistics) HasReachedExpectedBlocks(expected int) bool {
+	return len(s.BlockLatencies) >= expected
+}
+
 // MetricsResult holds the calculated performance metrics
 type MetricsResult struct {
 	Throughput  float64 // transactions per second

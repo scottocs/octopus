@@ -220,69 +220,34 @@ func (n *Node) RunLoop() {
 	}
 }
 
+// waitUntilAllBlocksCommitted waits until all expected blocks are committed
+// For Octopus, we expect (roundNumber + 1) * NodeNum blocks
 func (n *Node) waitUntilAllBlocksCommitted() {
 	if n.NodeNum == 0 {
 		return
 	}
-	expectedBlocks := (n.roundNumber + 1) * uint64(n.NodeNum)
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
+	expectedBlocks := int((n.roundNumber + 1) * uint64(n.NodeNum))
 
-	lastLog := time.Now()
-	for {
+	// Condition check function
+	conditionFn := func() bool {
 		n.Lock.RLock()
-		committed := uint64(len(n.evaluation))
-		if n.haveCommittedAllBlocks(expectedBlocks) {
-			n.Lock.RUnlock()
-			return
-		}
+		defer n.Lock.RUnlock()
+		return len(n.evaluation) >= expectedBlocks
+	}
+
+	// Progress logging function
+	logProgressFn := func() {
+		n.Lock.RLock()
+		committed := len(n.evaluation)
 		n.Lock.RUnlock()
 
-		// Log progress every 5 seconds
-		if time.Since(lastLog) > 5*time.Second {
-			n.Lock.Lock()
-			// Check which proposer has incomplete blocks
-			proposerBlockCounts := make(map[uint64]int)
-			for i := uint64(0); i < uint64(n.NodeNum); i++ {
-				if _, ok := n.ledger.HList[i]; ok {
-					// Count how many blocks this proposer has committed
-					count := 0
-					missBlockHeight := make([]uint64, 0)
-					for k := uint64(0); k <= n.roundNumber; k++ {
-						if blocks, ok := n.ledger.Blocks[k]; ok {
-							if _, ok := blocks[i]; ok {
-								count++
-							}
-						} else {
-							missBlockHeight = append(missBlockHeight, k)
-						}
-					}
-					proposerBlockCounts[i] = count
-					if count < int(n.roundNumber+1) {
-						n.Logger.Info("incomplete blocks",
-							"committed", count,
-							"proposer", i,
-							"missBlockHeight", missBlockHeight,
-						)
-					}
-				} else {
-					proposerBlockCounts[i] = 0
-				}
-			}
-			n.Lock.Unlock()
-			n.Logger.Info("waiting for blocks to commit",
-				"committed", committed,
-				"expected", expectedBlocks)
-			lastLog = time.Now()
-		}
-		<-ticker.C
+		n.Logger.Info("waiting for blocks to commit",
+			"committed", committed,
+			"expected", expectedBlocks)
 	}
-}
 
-func (n *Node) haveCommittedAllBlocks(expectedBlocks uint64) bool {
-	n.Lock.RLock()
-	defer n.Lock.RUnlock()
-	return uint64(len(n.evaluation)) == expectedBlocks
+	// Use common wait logic
+	n.WaitUntilCondition(conditionFn, logProgressFn, 100*time.Millisecond, 5*time.Second)
 }
 
 // getOrCreateCBCInstance returns or creates a CBC instance for the given block height

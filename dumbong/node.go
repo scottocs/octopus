@@ -260,7 +260,7 @@ func (n *Node) AgreementProcess() {
 
 			// Check if all transactions have been ordered
 			// When rounds limit is set, finish if we've ordered all expected transactions
-			if n.shouldFinishAgreement() {
+			if n.hasCommittedAllBlocks() {
 				n.calculateAndLogStatistics()
 				return
 			}
@@ -271,32 +271,19 @@ func (n *Node) AgreementProcess() {
 	}
 }
 
-// shouldFinishAgreement checks if agreement process should finish
-// Returns true when all nodes have ordered all their broadcast transactions
-func (n *Node) shouldFinishAgreement() bool {
+// hasCommittedAllBlocks checks if all expected blocks have been committed
+// For Dumbo-NG, we expect (rounds + 1) * NodeNum blocks total
+func (n *Node) hasCommittedAllBlocks() bool {
 	// If no rounds limit, never finish automatically
 	if n.rounds < 0 {
 		return false
 	}
 
-	n.broadcastLock.RLock()
-	defer n.broadcastLock.RUnlock()
+	expectedBlocks := (n.rounds + 1) * n.NodeNum
 
-	// Check if all nodes have ordered up to the rounds limit
-	// Each node broadcasts slot 0 to rounds (inclusive)
-	expectedMaxSlot := uint64(n.rounds)
-
-	for nodeID := 0; nodeID < n.NodeNum; nodeID++ {
-		ordered := n.orderedIndices[uint64(nodeID)]
-		if ordered < expectedMaxSlot {
-			n.Logger.Debug("node still has unordered transactions",
-				"nodeID", nodeID, "ordered", ordered, "expected", expectedMaxSlot)
-			return false
-		}
-	}
-
-	n.Logger.Debug("all nodes have ordered all transactions", "expectedMaxSlot", expectedMaxSlot)
-	return true
+	n.Lock.RLock()
+	defer n.Lock.RUnlock()
+	return n.stats.HasReachedExpectedBlocks(expectedBlocks)
 }
 
 // Stop stops both processes
