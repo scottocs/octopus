@@ -2,6 +2,8 @@ package base
 
 import (
 	"crypto/ed25519"
+	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"sync"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/hashicorp/go-hclog"
 	"github.com/scottocs/octopus/common/utils"
+	"github.com/scottocs/octopus/config"
 	"github.com/scottocs/octopus/conn"
 	"github.com/scottocs/octopus/sign"
 	"go.dedis.ch/kyber/v3/share"
@@ -59,6 +62,29 @@ func (n *BaseNode) GetNodeNum() int {
 // GetFaultyNum returns the maximum number of faulty nodes
 func (n *BaseNode) GetFaultyNum() int {
 	return (n.NodeNum - 1) / 3
+}
+
+// PrepareBaseNodeParams prepares common parameters for BaseNode creation from config
+func PrepareBaseNodeParams(conf *config.Config) (
+	newClusterIndex map[string]uint64,
+	nodeNum int,
+	quorumNum int,
+	index uint64,
+) {
+	// Convert cluster index to uint64
+	newClusterIndex = make(map[string]uint64)
+	for k, v := range conf.ClusterIndex {
+		newClusterIndex[k] = uint64(v)
+	}
+
+	// Calculate nodeNum and quorumNum
+	nodeNum = len(conf.ClusterAddr)
+	quorumNum = int(math.Ceil(float64(2*nodeNum) / 3.0))
+
+	// Get this node's index
+	index = newClusterIndex[conf.Name]
+
+	return
 }
 
 // NewBaseNode creates and initializes a BaseNode with common fields
@@ -144,4 +170,33 @@ func (n *BaseNode) StartNetwork() error {
 	}
 	n.Trans = trans
 	return nil
+}
+
+// StartP2PListen starts the node to listen for P2P connections
+func (n *BaseNode) StartP2PListen() error {
+	return n.StartNetwork()
+}
+
+// EstablishP2PConns establishes P2P connections with other nodes
+func (n *BaseNode) EstablishP2PConns() error {
+	if n.Trans == nil {
+		return fmt.Errorf("networkTransport has not been created")
+	}
+	for addrWithPort := range n.ClusterAddrWithPorts {
+		connect, err := n.Trans.GetConn(addrWithPort)
+		if err != nil {
+			return err
+		}
+		err = n.Trans.ReturnConn(connect)
+		if err != nil {
+			return err
+		}
+		n.Logger.Debug("connection has been established", "sender", n.Name, "receiver", addrWithPort)
+	}
+	return nil
+}
+
+// IsFaultyNode returns whether this node is configured as faulty
+func (n *BaseNode) IsFaultyNode() bool {
+	return n.IsFaulty
 }

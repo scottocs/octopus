@@ -2,7 +2,6 @@ package octopus
 
 import (
 	"fmt"
-	"math"
 	"strconv"
 	"sync"
 	"time"
@@ -49,20 +48,13 @@ type Node struct {
 }
 
 func NewNode(conf *config.Config) *Node {
-	// Convert cluster index to uint64
-	newClusterIndex := make(map[string]uint64)
-	for k, v := range conf.ClusterIndex {
-		newClusterIndex[k] = uint64(v)
-	}
-
-	// Calculate nodeNum and quorumNum
-	nodeNum := len(conf.ClusterAddr)
-	quorumNum := int(math.Ceil(float64(2*nodeNum) / 3.0))
+	// Prepare common BaseNode parameters
+	newClusterIndex, nodeNum, quorumNum, index := base.PrepareBaseNodeParams(conf)
 
 	// Initialize BaseNode
 	baseNode := base.NewBaseNode(
 		conf.Name,
-		newClusterIndex[conf.Name],
+		index,
 		nodeNum,
 		quorumNum,
 		newClusterIndex,
@@ -415,31 +407,4 @@ func (n *Node) NewBlock(k uint64, i uint64) *Block {
 // verifySigED25519 is now provided by BaseNode
 // Use n.VerifySigED25519() instead
 
-func (n *Node) IsFaultyNode() bool {
-	return n.IsFaulty
-}
-
-// StartP2PListen starts the node to listen for P2P connections
-// Now uses BaseNode.StartNetwork()
-func (n *Node) StartP2PListen() error {
-	return n.StartNetwork()
-}
-
-// EstablishP2PConns establishes P2P connections with other nodes
-func (n *Node) EstablishP2PConns() error {
-	if n.Trans == nil {
-		return fmt.Errorf("networkTransport has not been created")
-	}
-	for addrWithPort := range n.ClusterAddrWithPorts {
-		connect, err := n.Trans.GetConn(addrWithPort)
-		if err != nil {
-			return err
-		}
-		err = n.Trans.ReturnConn(connect)
-		if err != nil {
-			return err
-		}
-		n.Logger.Debug("connection has been established", "sender", n.Name, "receiver", addrWithPort)
-	}
-	return nil
-}
+// IsFaultyNode, StartP2PListen, EstablishP2PConns are now inherited from BaseNode

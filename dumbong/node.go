@@ -2,7 +2,6 @@ package dumbong
 
 import (
 	"fmt"
-	"math"
 	"strconv"
 	"sync"
 	"time"
@@ -12,8 +11,6 @@ import (
 	"github.com/scottocs/octopus/common/base"
 	"github.com/scottocs/octopus/common/utils"
 	"github.com/scottocs/octopus/config"
-	"github.com/scottocs/octopus/conn"
-	"github.com/scottocs/octopus/sign"
 )
 
 // Node represents a Dumbo-NG node
@@ -65,20 +62,13 @@ type Node struct {
 
 // NewNode creates a new Dumbo-NG node
 func NewNode(conf *config.Config) *Node {
-	// Convert cluster index to uint64
-	newClusterIndex := make(map[string]uint64)
-	for k, v := range conf.ClusterIndex {
-		newClusterIndex[k] = uint64(v)
-	}
-
-	// Calculate nodeNum and quorumNum
-	nodeNum := len(conf.ClusterAddr)
-	quorumNum := int(math.Ceil(float64(2*nodeNum) / 3.0))
+	// Prepare common BaseNode parameters
+	newClusterIndex, nodeNum, quorumNum, index := base.PrepareBaseNodeParams(conf)
 
 	// Initialize BaseNode
 	baseNode := base.NewBaseNode(
 		conf.Name,
-		newClusterIndex[conf.Name],
+		index,
 		nodeNum,
 		quorumNum,
 		newClusterIndex,
@@ -513,31 +503,6 @@ func (n *Node) aggregateThresholdSigLocked(Epoch uint64, proposerID uint64) {
 		"sigLen", len(thresholdSig))
 }
 
-// verifySigED25519 verifies an ED25519 signature
-func (n *Node) verifySigED25519(peer string, data interface{}, sig []byte) bool {
-	pubKey, ok := n.PublicKeyMap[peer]
-	if !ok {
-		n.Logger.Error("node is unknown", "node", peer)
-		return false
-	}
-	dataAsBytes, err := utils.Encode(data)
-	if err != nil {
-		n.Logger.Error("fail to encode the data", "error", err)
-		return false
-	}
-	ok, err = sign.VerifySignEd25519(pubKey, dataAsBytes, sig)
-	if err != nil {
-		n.Logger.Error("fail to verify the ED25519 signature", "error", err)
-		return false
-	}
-	return ok
-}
-
-// IsFaultyNode returns whether this node is faulty
-func (n *Node) IsFaultyNode() bool {
-	return n.IsFaulty
-}
-
 // extractEpochViewFromPBName extracts epoch and view from PB name
 func extractEpochViewFromPBName(pbname string) (epoch uint64, view uint64, err error) {
 	const prefix = "DumboNG-r"
@@ -648,32 +613,4 @@ func (n *Node) calculateAndLogStatistics() {
 	n.statisticsFinish <- true
 }
 
-// StartP2PListen starts the node to listen for P2P connections
-func (n *Node) StartP2PListen() error {
-	var err error
-	n.Trans, err = conn.NewTCPTransport(":"+strconv.Itoa(n.ClusterPort[n.Name]), 30*time.Second,
-		nil, n.MaxPool, n.ReflectedTypesMap)
-	if err != nil {
-		return err
-	}
-	return nil
-}
-
-// EstablishP2PConns establishes P2P connections with other nodes
-func (n *Node) EstablishP2PConns() error {
-	if n.Trans == nil {
-		return fmt.Errorf("networkTransport has not been created")
-	}
-	for addrWithPort := range n.ClusterAddrWithPorts {
-		connect, err := n.Trans.GetConn(addrWithPort)
-		if err != nil {
-			return err
-		}
-		err = n.Trans.ReturnConn(connect)
-		if err != nil {
-			return err
-		}
-		n.Logger.Debug("connection has been established", "sender", n.Name, "receiver", addrWithPort)
-	}
-	return nil
-}
+// verifySigED25519, IsFaultyNode, StartP2PListen, EstablishP2PConns are now inherited from BaseNode
