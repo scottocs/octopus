@@ -11,17 +11,17 @@ import (
 // BroadcastProposalMsg contains a proposed block
 type BroadcastProposalMsg struct {
 	Proposer         string
-	Slot             uint64 // slot index s (equivalent to epoch)
+	Epoch            uint64 // Epoch index s (equivalent to epoch)
 	Block            *Block
-	PrevThresholdSig []byte // Σ_{s-1}: threshold signature from previous slot
+	PrevThresholdSig []byte // Σ_{s-1}: threshold signature from previous Epoch
 }
 
 // BroadcastVoteMsg is sent when a node receives and validates a block
 type BroadcastVoteMsg struct {
-	Proposer string // voter
-	Slot     uint64 // slot index s (equivalent to epoch)
-	ProposerID  uint64 // proposer ID of the block being voted on
-	SigShare []byte // σ_s: threshold signature share on TX_{proposer,s}
+	Proposer   string // voter
+	Epoch      uint64 // Epoch index s (equivalent to epoch)
+	ProposerID uint64 // proposer ID of the block being voted on
+	SigShare   []byte // σ_s: threshold signature share on TX_{proposer,s}
 }
 
 // smvba process
@@ -47,11 +47,11 @@ type PREVOTEMsg struct {
 	Leader   uint64 // elected l
 	Yes      bool
 
-	// Yes 分支：证明自己已拿到 Lock := (V, sigma1) 来自 leader 的 SPB
+	// Yes branch: proof of Lock := (V, sigma1) from leader SPB
 	V     []byte
 	Sigma []byte // sigma1: threshold sig on H(V) bound to stage=1
 
-	// No 分支：对 "No,(ID,View,Leader)" 的阈签 share
+	// No branch: threshold share on "No,(ID,View,Leader)"
 	NoShare []byte
 }
 
@@ -62,12 +62,12 @@ type VOTEMsg struct {
 	Leader   uint64
 	Yes      bool
 
-	// Yes 分支：携带 (V,sigma1) 以及对 stage=2 的 share（用于聚合 sigma2）
+	// Yes branch: carries (V,sigma1) and stage=2 share (for aggregating sigma2)
 	V           []byte
 	Sigma1      []byte
 	Stage2Share []byte
 
-	// No 分支：携带 sigmaPN(=Combine PreVote-No) + 对 "UnLocked,(ID,View,Leader)" 的 share
+	// No branch: carries sigmaPN(=Combine PreVote-No) + share on "UnLocked,(ID,View,Leader)"
 	SigmaPN       []byte
 	UnlockedShare []byte
 }

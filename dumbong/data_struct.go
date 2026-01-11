@@ -1,21 +1,34 @@
 package dumbong
 
-import "time"
+import (
+	"time"
+
+	"github.com/scottocs/octopus/common/utils"
+)
 
 // Block represents a transaction block in Dumbo-NG
 type Block struct {
 	Proposer         string
 	Transactions     [][]byte
 	Timestamp        int64
-	Slot             uint64 // slot number (s), equivalent to epoch
+	Epoch            uint64 // epoch number (renamed from Slot)
 	ProposerID       uint64 // proposer index
-	PrevThresholdSig []byte // Σ_{s-1}: threshold signature from previous slot
+	PrevThresholdSig []byte // Σ_{s-1}: threshold signature from previous epoch
+}
+
+// GetHash returns the SHA256 hash of a block
+func (b *Block) GetHash() ([]byte, error) {
+	encodedBlock, err := utils.Encode(b)
+	if err != nil {
+		return nil, err
+	}
+	return utils.GenMsgHashSum(encodedBlock)
 }
 
 // Ledger tracks committed blocks
 type Ledger struct {
-	blocks      map[uint64]map[uint64]*Block // map from slot s to proposer i to block
-	blockStatus map[uint64]map[uint64]uint8  // map from slot s to proposer i to block status
+	blocks      map[uint64]map[uint64]*Block // map from Epoch s to proposer i to block
+	blockStatus map[uint64]map[uint64]uint8  // map from Epoch s to proposer i to block status
 	h           uint64                       // current ledger height (number of committed slots/epochs)
 	hList       map[uint64]uint64            // map from proposer i to its ledger height
 }
@@ -102,9 +115,9 @@ type Statistics struct {
 }
 
 // CertEntry represents a certificate entry in current-cert vector
-// Corresponds to (slot, digest, Σ) in the PDF
+// Corresponds to (Epoch, digest, Σ) in the PDF
 type CertEntry struct {
-	Slot         uint64 // slot index (s-1)
+	Epoch        uint64 // Epoch index (s-1)
 	Digest       []byte // hash of TX_{j,s-1}
 	ThresholdSig []byte // Σ_{s-1}: threshold signature
 }

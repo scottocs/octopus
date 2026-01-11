@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/go-hclog"
 	"github.com/scottocs/octopus/broadcast_primitive/le"
 	"github.com/scottocs/octopus/broadcast_primitive/pb"
+	"github.com/scottocs/octopus/common/utils"
 	"github.com/scottocs/octopus/config"
 	"github.com/scottocs/octopus/conn"
 	"github.com/scottocs/octopus/sign"
@@ -54,17 +55,17 @@ type Node struct {
 	reflectedTypesMap map[uint8]reflect.Type
 
 	// Broadcast Process State
-	broadcastLock       sync.RWMutex
-	broadcastQueue      chan *Block                             // queue for blocks to broadcast
-	currentSlot         uint64                                  // current slot index for this node
-	receivedBlocks      map[uint64]map[uint64]*Block            // slot -> proposer -> block
-	broadcastVotes      map[uint64]map[uint64]map[string]bool   // slot -> proposer -> voter -> voted
-	broadcastVoteSigs   map[uint64]map[uint64]map[string][]byte // slot -> proposer -> voter -> sig share
-	thresholdSigs       map[uint64]map[uint64][]byte            // slot -> proposer -> Σ_s (aggregated threshold sig)
-	currentCertVector   map[uint64]*CertEntry                   // proposer -> (slot, digest, Σ)
-	readyToBroadcast    bool
-	lastBroadcastedSlot map[uint64]uint64        // proposer -> last slot we saw from them
-	voteReady           map[uint64]chan struct{} // slot -> channel to signal votes ready
+	broadcastLock        sync.RWMutex
+	broadcastQueue       chan *Block                             // queue for blocks to broadcast
+	currentEpoch         uint64                                  // current Epoch index for this node
+	receivedBlocks       map[uint64]map[uint64]*Block            // Epoch -> proposer -> block
+	broadcastVotes       map[uint64]map[uint64]map[string]bool   // Epoch -> proposer -> voter -> voted
+	broadcastVoteSigs    map[uint64]map[uint64]map[string][]byte // Epoch -> proposer -> voter -> sig share
+	thresholdSigs        map[uint64]map[uint64][]byte            // Epoch -> proposer -> Σ_s (aggregated threshold sig)
+	currentCertVector    map[uint64]*CertEntry                   // proposer -> (Epoch, digest, Σ)
+	readyToBroadcast     bool
+	lastBroadcastedEpoch map[uint64]uint64        // proposer -> last Epoch we saw from them
+	voteReady            map[uint64]chan struct{} // Epoch -> channel to signal votes ready
 
 	// Agreement Process State (SMVBA instances)
 	mvbaInstances map[uint64]*MVBAInstance
@@ -138,13 +139,13 @@ func NewNode(conf *config.Config) *Node {
 
 	// Initialize broadcast process state
 	n.broadcastQueue = make(chan *Block, 100)
-	n.currentSlot = 0
+	n.currentEpoch = 0
 	n.receivedBlocks = make(map[uint64]map[uint64]*Block)
 	n.broadcastVotes = make(map[uint64]map[uint64]map[string]bool)
 	n.broadcastVoteSigs = make(map[uint64]map[uint64]map[string][]byte)
 	n.thresholdSigs = make(map[uint64]map[uint64][]byte)
 	n.currentCertVector = make(map[uint64]*CertEntry)
-	n.lastBroadcastedSlot = make(map[uint64]uint64)
+	n.lastBroadcastedEpoch = make(map[uint64]uint64)
 	n.voteReady = make(map[uint64]chan struct{})
 	n.readyToBroadcast = false
 
@@ -199,7 +200,7 @@ func (n *Node) BroadcastProcess() {
 	n.broadcastLock.Unlock()
 
 	// Broadcast slots in sequence
-	for slot := uint64(0); ; slot++ {
+	for Epoch := uint64(0); ; Epoch++ {
 		select {
 		case <-n.stopChan:
 			return
@@ -207,39 +208,39 @@ func (n *Node) BroadcastProcess() {
 		}
 
 		// Check if we've produced enough blocks (rounds limit)
-		if n.rounds >= 0 && slot > uint64(n.rounds) {
+		if n.rounds >= 0 && Epoch > uint64(n.rounds) {
 			return
 		}
 
-		// Get previous threshold signature Σ_{s-1} if slot > 0
+		// Get previous threshold signature Σ_{s-1} if Epoch > 0
 		var prevThresholdSig []byte
-		if slot > 0 {
+		if Epoch > 0 {
 			n.broadcastLock.RLock()
-			if n.thresholdSigs[slot-1] != nil {
-				prevThresholdSig = n.thresholdSigs[slot-1][n.index]
+			if n.thresholdSigs[Epoch-1] != nil {
+				prevThresholdSig = n.thresholdSigs[Epoch-1][n.index]
 			}
 			n.broadcastLock.RUnlock()
 		}
 
-		// Create block for current slot with Σ_{s-1}
-		block := n.NewBlockWithSlot(slot, prevThresholdSig)
-		n.logger.Debug("broadcasting block", "slot", slot, "proposer", n.name,
+		// Create block for current Epoch with Σ_{s-1}
+		block := n.NewBlockWithSlot(Epoch, prevThresholdSig)
+		n.logger.Debug("broadcasting block", "Epoch", Epoch, "proposer", n.name,
 			"hasPrevSig", len(prevThresholdSig) > 0)
 
 		// Broadcast: PROPOSAL(s, TX_{i,s}, Σ_{s-1})
 		if err := n.broadcastProposal(block, prevThresholdSig); err != nil {
-			n.logger.Error("failed to broadcast proposal", "slot", slot, "error", err)
+			n.logger.Error("failed to broadcast proposal", "Epoch", Epoch, "error", err)
 			continue
 		}
 
 		// Wait for 2f+1 VOTE messages (threshold signature shares) - event driven
-		n.waitForVoteShares(slot)
+		n.waitForVoteShares(Epoch)
 	}
 }
 
 // AgreementProcess runs the SMVBA agreement process for each epoch
 // This runs independently from the broadcast process
-// Note: epoch in agreement process corresponds to slot in broadcast process
+// Note: epoch in agreement process corresponds to Epoch in broadcast process
 func (n *Node) AgreementProcess() {
 	n.logger.Info("starting agreement process")
 
@@ -474,15 +475,15 @@ func (n *Node) NewBlock(epoch uint64) *Block {
 		Proposer:     n.name,
 		Transactions: batch,
 		Timestamp:    timestamp,
-		Slot:         epoch,
+		Epoch:        epoch,
 		ProposerID:   n.index,
 	}
 }
 
-// NewBlockWithSlot creates a new block for the given slot with previous threshold signature
-func (n *Node) NewBlockWithSlot(slot uint64, prevThresholdSig []byte) *Block {
+// NewBlockWithSlot creates a new block for the given Epoch with previous threshold signature
+func (n *Node) NewBlockWithSlot(Epoch uint64, prevThresholdSig []byte) *Block {
 	var batch [][]byte
-	tx := generateTX(20)
+	tx := utils.GenerateTX(20)
 	for i := 0; i < n.batchSize; i++ {
 		batch = append(batch, tx)
 	}
@@ -491,39 +492,39 @@ func (n *Node) NewBlockWithSlot(slot uint64, prevThresholdSig []byte) *Block {
 		Proposer:         n.name,
 		Transactions:     batch,
 		Timestamp:        timestamp,
-		Slot:             slot,
+		Epoch:            Epoch,
 		ProposerID:       n.index,
 		PrevThresholdSig: prevThresholdSig,
 	}
 }
 
 // waitForVoteShares waits for 2f+1 VOTE messages using channel notification
-func (n *Node) waitForVoteShares(slot uint64) {
-	// Create channel for this slot
+func (n *Node) waitForVoteShares(Epoch uint64) {
+	// Create channel for this Epoch
 	n.broadcastLock.Lock()
-	if n.voteReady[slot] == nil {
-		n.voteReady[slot] = make(chan struct{}, 1)
+	if n.voteReady[Epoch] == nil {
+		n.voteReady[Epoch] = make(chan struct{}, 1)
 	}
-	voteChan := n.voteReady[slot]
+	voteChan := n.voteReady[Epoch]
 	n.broadcastLock.Unlock()
 
 	// Wait for notification or timeout
 	timeout := time.After(5 * time.Second)
 	select {
 	case <-voteChan:
-		n.logger.Debug("received vote ready signal", "slot", slot)
+		n.logger.Debug("received vote ready signal", "Epoch", Epoch)
 	case <-timeout:
-		n.logger.Warn("timeout waiting for vote shares", "slot", slot)
+		n.logger.Warn("timeout waiting for vote shares", "Epoch", Epoch)
 	}
 }
 
 // aggregateThresholdSigLocked aggregates threshold signature shares (caller must hold lock)
-func (n *Node) aggregateThresholdSigLocked(slot uint64, proposerID uint64) {
-	if n.broadcastVoteSigs[slot] == nil || n.broadcastVoteSigs[slot][proposerID] == nil {
+func (n *Node) aggregateThresholdSigLocked(Epoch uint64, proposerID uint64) {
+	if n.broadcastVoteSigs[Epoch] == nil || n.broadcastVoteSigs[Epoch][proposerID] == nil {
 		return
 	}
 
-	sigShares := n.broadcastVoteSigs[slot][proposerID]
+	sigShares := n.broadcastVoteSigs[Epoch][proposerID]
 	shares := make([][]byte, 0, len(sigShares))
 	for _, share := range sigShares {
 		shares = append(shares, share)
@@ -536,12 +537,12 @@ func (n *Node) aggregateThresholdSigLocked(slot uint64, proposerID uint64) {
 		thresholdSig = append(thresholdSig, share...)
 	}
 
-	if n.thresholdSigs[slot] == nil {
-		n.thresholdSigs[slot] = make(map[uint64][]byte)
+	if n.thresholdSigs[Epoch] == nil {
+		n.thresholdSigs[Epoch] = make(map[uint64][]byte)
 	}
-	n.thresholdSigs[slot][proposerID] = thresholdSig
+	n.thresholdSigs[Epoch][proposerID] = thresholdSig
 
-	n.logger.Debug("aggregated threshold signature", "slot", slot, "proposer", proposerID,
+	n.logger.Debug("aggregated threshold signature", "Epoch", Epoch, "proposer", proposerID,
 		"sigLen", len(thresholdSig))
 }
 
@@ -552,7 +553,7 @@ func (n *Node) verifySigED25519(peer string, data interface{}, sig []byte) bool 
 		n.logger.Error("node is unknown", "node", peer)
 		return false
 	}
-	dataAsBytes, err := encode(data)
+	dataAsBytes, err := utils.Encode(data)
 	if err != nil {
 		n.logger.Error("fail to encode the data", "error", err)
 		return false
@@ -678,4 +679,34 @@ func (n *Node) calculateAndLogStatistics() {
 	n.logger.Info("the total commit", "block number", blockNum, "time", pastTime)
 
 	n.statisticsFinish <- true
+}
+
+// StartP2PListen starts the node to listen for P2P connections
+func (n *Node) StartP2PListen() error {
+	var err error
+	n.trans, err = conn.NewTCPTransport(":"+strconv.Itoa(n.clusterPort[n.name]), 30*time.Second,
+		nil, n.maxPool, n.reflectedTypesMap)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+// EstablishP2PConns establishes P2P connections with other nodes
+func (n *Node) EstablishP2PConns() error {
+	if n.trans == nil {
+		return fmt.Errorf("networkTransport has not been created")
+	}
+	for addrWithPort := range n.clusterAddrWithPorts {
+		connect, err := n.trans.GetConn(addrWithPort)
+		if err != nil {
+			return err
+		}
+		err = n.trans.ReturnConn(connect)
+		if err != nil {
+			return err
+		}
+		n.logger.Debug("connection has been established", "sender", n.name, "receiver", addrWithPort)
+	}
+	return nil
 }

@@ -1,9 +1,9 @@
-package sdumbo
+﻿package sdumbo
 
 import (
 	"strconv"
 
-	"github.com/scottocs/octopus/broadcast_primitive/utils"
+	"github.com/scottocs/octopus/common/utils"
 	"github.com/scottocs/octopus/conn"
 	"github.com/scottocs/octopus/sign"
 )
@@ -14,7 +14,7 @@ func (n *Node) broadcastBlock(epoch uint64, nodeIndex uint64) {
 	block := n.NewBlock(epoch)
 
 	// Encode block
-	data, err := encode(block)
+	data, err := utils.Encode(block)
 	if err != nil {
 		n.logger.Error("failed to encode block", "epoch", epoch, "error", err)
 		return
@@ -35,7 +35,7 @@ func (n *Node) broadcastBlock(epoch uint64, nodeIndex uint64) {
 
 // broadcastFinalMsg broadcasts a FINAL message to all nodes
 func (n *Node) broadcastFinalMsg(msg *FINALMsg) error {
-	payload, err := utils.EncodeBytes(msg)
+	payload, err := utils.Encode(msg)
 	if err != nil {
 		return err
 	}
@@ -59,7 +59,7 @@ func (n *Node) broadcastFinalMsg(msg *FINALMsg) error {
 
 // broadcastFinishMsg broadcasts a FINISH message to all nodes
 func (n *Node) broadcastFinishMsg(msg *FINISHMsg) error {
-	payload, err := utils.EncodeBytes(msg)
+	payload, err := utils.Encode(msg)
 	if err != nil {
 		return err
 	}
@@ -83,7 +83,7 @@ func (n *Node) broadcastFinishMsg(msg *FINISHMsg) error {
 
 // broadcastDoneMsg broadcasts a DONE message to all nodes
 func (n *Node) broadcastDoneMsg(msg *DONEMsg) error {
-	payload, err := utils.EncodeBytes(msg)
+	payload, err := utils.Encode(msg)
 	if err != nil {
 		return err
 	}
@@ -107,7 +107,7 @@ func (n *Node) broadcastDoneMsg(msg *DONEMsg) error {
 
 // broadcastPreVoteMsg broadcasts a PREVOTE message to all nodes
 func (n *Node) broadcastPreVoteMsg(msg *PREVOTEMsg) error {
-	payload, err := utils.EncodeBytes(msg)
+	payload, err := utils.Encode(msg)
 	if err != nil {
 		return err
 	}
@@ -131,7 +131,7 @@ func (n *Node) broadcastPreVoteMsg(msg *PREVOTEMsg) error {
 
 // broadcastVoteMsg broadcasts a VOTE message to all nodes
 func (n *Node) broadcastVoteMsg(msg *VOTEMsg) error {
-	payload, err := utils.EncodeBytes(msg)
+	payload, err := utils.Encode(msg)
 	if err != nil {
 		return err
 	}
@@ -155,7 +155,7 @@ func (n *Node) broadcastVoteMsg(msg *VOTEMsg) error {
 
 // broadcastHaltMsg broadcasts a HALT message to all nodes
 func (n *Node) broadcastHaltMsg(msg *HALTMsg) error {
-	payload, err := utils.EncodeBytes(msg)
+	payload, err := utils.Encode(msg)
 	if err != nil {
 		return err
 	}
@@ -179,7 +179,7 @@ func (n *Node) broadcastHaltMsg(msg *HALTMsg) error {
 
 // broadcastCallHelpMsg broadcasts a CALLHELP message to all nodes
 func (n *Node) broadcastCallHelpMsg(msg *CALLHELPMsg) error {
-	payload, err := utils.EncodeBytes(msg)
+	payload, err := utils.Encode(msg)
 	if err != nil {
 		return err
 	}
@@ -203,7 +203,7 @@ func (n *Node) broadcastCallHelpMsg(msg *CALLHELPMsg) error {
 
 // sendHelpMsg sends a HELP message to a specific node
 func (n *Node) sendHelpMsg(target string, msg *HELPMsg) error {
-	payload, err := utils.EncodeBytes(msg)
+	payload, err := utils.Encode(msg)
 	if err != nil {
 		return err
 	}

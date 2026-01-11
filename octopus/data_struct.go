@@ -1,18 +1,27 @@
 package octopus
 
+import "github.com/scottocs/octopus/common/utils"
+
 type Block struct {
 	Proposer     string
 	Transactions [][]byte
 	Timestamp    int64
 
-	BlockHeight_i uint64
-	BlockHeight_k uint64
-	BlockStatus   uint8
-	RQC           []byte
-	DQC           []byte
+	ProposerID  uint64 // proposer index (renamed from BlockHeight_i)
+	Epoch       uint64 // block height/epoch (renamed from BlockHeight_k)
+	BlockStatus uint8
+	RQC         []byte
+	DQC         []byte
 }
 
-
+// GetHash returns the SHA256 hash of a block
+func (b *Block) GetHash() ([]byte, error) {
+	encodedBlock, err := utils.Encode(b)
+	if err != nil {
+		return nil, err
+	}
+	return utils.GenMsgHashSum(encodedBlock)
+}
 
 const (
 	Unknown       uint8 = iota // unknown status
@@ -22,8 +31,8 @@ const (
 )
 
 type Ledger struct {
-	blocks      map[uint64]map[uint64]*Block // map from block height k to proposer i to block
-	blockStatus map[uint64]map[uint64]uint8  // map from block height k to proposer i to block status
+	blocks      map[uint64]map[uint64]*Block // map from epoch to proposer ID to block
+	blockStatus map[uint64]map[uint64]uint8  // map from epoch to proposer ID to block status
 	h           uint64                       // current ledger height
-	hList       map[uint64]uint64            // map from proposer i to its ledger height
+	hList       map[uint64]uint64            // map from proposer ID to its ledger height
 }

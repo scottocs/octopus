@@ -5,6 +5,7 @@ import (
 
 	"github.com/scottocs/octopus/broadcast_primitive/le"
 	"github.com/scottocs/octopus/broadcast_primitive/pb"
+	"github.com/scottocs/octopus/common/utils"
 	"github.com/scottocs/octopus/sign"
 )
 
@@ -42,7 +43,7 @@ func (n *Node) startSMVBA(epoch uint64) {
 	go n.listenSMVBAPB1Outputs(epoch, pb1Inst)
 
 	// Encode Wi
-	data, err := encode(blockVector)
+	data, err := utils.Encode(blockVector)
 	if err != nil {
 		n.logger.Error("failed to encode block vector Wi for SMVBA", "epoch", epoch, "error", err)
 		return
@@ -109,7 +110,7 @@ func (n *Node) onSMVBAPB1ValueReceived(epoch uint64, value pb.ValueOutput) {
 	mvbaInst := n.getOrCreateMVBAInstance(epoch)
 
 	// Compute hash of the value
-	valueHash := hashBytes(value.Data)
+	valueHash := utils.HashBytes(value.Data)
 
 	// Save the value from PB1
 	n.mvbaLock.Lock()
@@ -418,7 +419,7 @@ func (n *Node) sendPreVoteNo(epoch uint64, leader uint64) {
 		View:    0,
 		Leader:  leader,
 	}
-	noDigestBytes, err := encode(noDigestData)
+	noDigestBytes, err := utils.Encode(noDigestData)
 	if err != nil {
 		n.logger.Error("failed to encode digest for PreVote-No share", "epoch", epoch, "error", err)
 		return
@@ -504,7 +505,7 @@ func (n *Node) sendVoteYes(epoch uint64, leader uint64, v []byte, sigma1 []byte)
 		Stage:  2,
 		VHash:  v,
 	}
-	digestBytes, err := encode(digestData)
+	digestBytes, err := utils.Encode(digestData)
 	if err != nil {
 		n.logger.Error("failed to encode digest for Stage2Share", "epoch", epoch, "error", err)
 		return
@@ -564,7 +565,7 @@ func (n *Node) sendVoteNo(epoch uint64, leader uint64, noShare []byte) {
 			View:    0,
 			Leader:  leader,
 		}
-		noDigestBytes, err := encode(noDigestData)
+		noDigestBytes, err := utils.Encode(noDigestData)
 		if err != nil {
 			n.logger.Error("failed to encode digest for σ_PN aggregation", "epoch", epoch, "error", err)
 			return
@@ -588,7 +589,7 @@ func (n *Node) sendVoteNo(epoch uint64, leader uint64, noShare []byte) {
 		View:    0,
 		Leader:  leader,
 	}
-	unlockedDigestBytes, err := encode(unlockedDigestData)
+	unlockedDigestBytes, err := utils.Encode(unlockedDigestData)
 	if err != nil {
 		n.logger.Error("failed to encode digest for Unlocked share", "epoch", epoch, "error", err)
 		return
@@ -693,7 +694,7 @@ func (n *Node) sendHaltWithAggregation(epoch uint64, leader uint64, v []byte, st
 			Stage:  2,
 			VHash:  v,
 		}
-		digestBytes, err := encode(digestData)
+		digestBytes, err := utils.Encode(digestData)
 		if err != nil {
 			n.logger.Error("failed to encode digest for σ_2 aggregation", "epoch", epoch, "error", err)
 			return
@@ -769,7 +770,7 @@ func (n *Node) handleViewChange(epoch uint64, currentView uint64, leader uint64)
 			View:    currentView,
 			Leader:  leader,
 		}
-		unlockedDigestBytes, err := encode(unlockedDigestData)
+		unlockedDigestBytes, err := utils.Encode(unlockedDigestData)
 		if err != nil {
 			n.logger.Error("failed to encode digest for σ_VN aggregation", "epoch", epoch, "error", err)
 			return
@@ -849,7 +850,7 @@ func (n *Node) handleHaltMsg(m *HALTMsg) {
 		DataSN:    leaderDataSN,
 		ValueHash: m.V,
 	}
-	digestBytes, err := encode(echoDigest)
+	digestBytes, err := utils.Encode(echoDigest)
 	if err != nil {
 		n.logger.Error("failed to encode PB Echo digest for σ_2 verification", "epoch", m.ID, "error", err)
 		n.mvbaLock.Unlock()
@@ -923,7 +924,7 @@ func (n *Node) commitBlocksFromWi(epoch uint64, wiData []byte) {
 
 	// Decode Wi (block vector)
 	var blockVector []*Block
-	if err := decode(wiData, &blockVector); err != nil {
+	if err := utils.Decode(wiData, &blockVector); err != nil {
 		n.logger.Error("failed to decode Wi data", "epoch", epoch, "error", err)
 		return
 	}

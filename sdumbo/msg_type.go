@@ -36,11 +36,11 @@ type PREVOTEMsg struct {
 	Leader   uint64 // elected l
 	Yes      bool
 
-	// Yes 分支：证明自己已拿到 Lock := (V, sigma1) 来自 leader 的 SPB
+	// Yes branch: proof of Lock := (V, sigma1) from leader SPB
 	V     []byte
 	Sigma []byte // sigma1: threshold sig on H(V) bound to stage=1
 
-	// No 分支：对 "No,(ID,View,Leader)" 的阈签 share
+	// No branch: threshold share on "No,(ID,View,Leader)"
 	NoShare []byte
 }
 
@@ -51,12 +51,12 @@ type VOTEMsg struct {
 	Leader   uint64
 	Yes      bool
 
-	// Yes 分支：携带 (V,sigma1) 以及对 stage=2 的 share（用于聚合 sigma2）
+	// Yes branch: carries (V,sigma1) and stage=2 share (for aggregating sigma2)
 	V           []byte
 	Sigma1      []byte
 	Stage2Share []byte
 
-	// No 分支：携带 sigmaPN(=Combine PreVote-No) + 对 "UnLocked,(ID,View,Leader)" 的 share
+	// No branch: carries sigmaPN(=Combine PreVote-No) + share on "UnLocked,(ID,View,Leader)"
 	SigmaPN       []byte
 	UnlockedShare []byte
 }

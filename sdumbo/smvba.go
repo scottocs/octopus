@@ -5,6 +5,7 @@ import (
 
 	"github.com/scottocs/octopus/broadcast_primitive/le"
 	"github.com/scottocs/octopus/broadcast_primitive/pb"
+	"github.com/scottocs/octopus/common/utils"
 	"github.com/scottocs/octopus/sign"
 )
 
@@ -40,7 +41,7 @@ func (n *Node) startSMVBA(epoch uint64) {
 	go n.listenSMVBAPB1Outputs(epoch, pb1Inst)
 
 	// Use Wi (vector of n-f locks) as input to SMVBA instead of own block
-	data, err := encode(lockVector)
+	data, err := utils.Encode(lockVector)
 	if err != nil {
 		n.logger.Error("failed to encode lock vector Wi for SMVBA", "epoch", epoch, "error", err)
 		return
@@ -137,7 +138,7 @@ func (n *Node) onSMVBAPB1ValueReceived(epoch uint64, value pb.ValueOutput) {
 	mvbaInst := n.getOrCreateMVBAInstance(epoch)
 
 	// Compute hash of the value
-	valueHash := hashBytes(value.Data)
+	valueHash := utils.HashBytes(value.Data)
 
 	// Save the value from PB1
 	n.mvbaLock.Lock()
@@ -363,7 +364,7 @@ func (n *Node) onLeaderElected(epoch uint64, decision le.LeaderDecision) {
 	mvbaInst.electedLeader = leaderIdx
 	n.mvbaLock.Unlock()
 
-	// Upon Election returns ℓ, immediately enter PreVote phase
+	// Upon Election returns �? immediately enter PreVote phase
 	go n.enterVotingPhase(epoch)
 }
 
@@ -410,7 +411,7 @@ func (n *Node) enterVotingPhase(epoch uint64) {
 	mvbaInst.status = MVBAStatusPreVote
 	leader := mvbaInst.electedLeader
 
-	// Check if we received a valid Finish from leader ℓ
+	// Check if we received a valid Finish from leader �?
 	leaderName := n.clusterName[leader]
 	finishMsg, hasFinishFromLeader := mvbaInst.pb2ValueReceived[leaderName]
 
@@ -510,7 +511,7 @@ func (n *Node) sendPreVoteNo(epoch uint64, leader uint64) {
 		View:    0,
 		Leader:  leader,
 	}
-	noDigestBytes, err := encode(noDigestData)
+	noDigestBytes, err := utils.Encode(noDigestData)
 	if err != nil {
 		n.logger.Error("failed to encode digest for PreVote-No share", "epoch", epoch, "error", err)
 		return
@@ -601,7 +602,7 @@ func (n *Node) sendVoteYes(epoch uint64, leader uint64, v []byte, sigma1 []byte)
 		Stage:  2,
 		VHash:  v,
 	}
-	digestBytes, err := encode(digestData)
+	digestBytes, err := utils.Encode(digestData)
 	if err != nil {
 		n.logger.Error("failed to encode digest for Stage2Share", "epoch", epoch, "error", err)
 		return
@@ -664,7 +665,7 @@ func (n *Node) sendVoteNo(epoch uint64, leader uint64, noShare []byte) {
 			View:    0,
 			Leader:  leader,
 		}
-		noDigestBytes, err := encode(noDigestData)
+		noDigestBytes, err := utils.Encode(noDigestData)
 		if err != nil {
 			n.logger.Error("failed to encode digest for σ_PN aggregation", "epoch", epoch, "error", err)
 			return
@@ -690,7 +691,7 @@ func (n *Node) sendVoteNo(epoch uint64, leader uint64, noShare []byte) {
 		View:    0,
 		Leader:  leader,
 	}
-	unlockedDigestBytes, err := encode(unlockedDigestData)
+	unlockedDigestBytes, err := utils.Encode(unlockedDigestData)
 	if err != nil {
 		n.logger.Error("failed to encode digest for Unlocked share", "epoch", epoch, "error", err)
 		return
@@ -806,7 +807,7 @@ func (n *Node) sendHaltWithAggregation(epoch uint64, leader uint64, v []byte, st
 			Stage:  2,
 			VHash:  v,
 		}
-		digestBytes, err := encode(digestData)
+		digestBytes, err := utils.Encode(digestData)
 		if err != nil {
 			n.logger.Error("failed to encode digest for σ_2 aggregation", "epoch", epoch, "error", err)
 			return
@@ -821,7 +822,6 @@ func (n *Node) sendHaltWithAggregation(epoch uint64, leader uint64, v []byte, st
 	}
 
 	n.logger.Debug("aggregated σ_2, sending HALT and decide", "epoch", epoch)
-
 
 	haltMsg := HALTMsg{
 		Proposer: n.name,
@@ -892,7 +892,7 @@ func (n *Node) handleViewChange(epoch uint64, currentView uint64, leader uint64)
 			View:    currentView,
 			Leader:  leader,
 		}
-		unlockedDigestBytes, err := encode(unlockedDigestData)
+		unlockedDigestBytes, err := utils.Encode(unlockedDigestData)
 		if err != nil {
 			n.logger.Error("failed to encode digest for σ_VN aggregation", "epoch", epoch, "error", err)
 			return
@@ -906,13 +906,13 @@ func (n *Node) handleViewChange(epoch uint64, currentView uint64, leader uint64)
 	}
 
 	n.mvbaLock.Lock()
-	// Increment view (Algorithm line 31: R ← R + 1)
+	// Increment view (Algorithm line 31: R �?R + 1)
 	mvbaInst.view++
 	newView := mvbaInst.view
 
 	// Store (No, R, σ_VN) in π for next view (Algorithm line 30)
 	// The currentViewInput will be used as input for the next view's SPB
-	// Here we keep v_i unchanged since we didn't decide (Algorithm line 31: v_i ← v_i)
+	// Here we keep v_i unchanged since we didn't decide (Algorithm line 31: v_i �?v_i)
 
 	n.logger.Debug("view change: entering new view",
 		"epoch", epoch,
@@ -947,7 +947,7 @@ func (n *Node) startNewView(epoch uint64, view uint64, inputValue []byte) {
 
 	// Note: After PB1/PB2 complete and we receive n-f FINISH messages,
 	// handleFinishMsg will trigger startLeaderElection for this new view
-	// Each view needs its own leader election (Algorithm line 9: ℓ ← Election[(id, R)])
+	// Each view needs its own leader election (Algorithm line 9: �?�?Election[(id, R)])
 }
 
 // handleHaltMsg handles HALT messages with threshold signature verification
@@ -990,7 +990,7 @@ func (n *Node) handleHaltMsg(m *HALTMsg) {
 		DataSN:    leaderDataSN,
 		ValueHash: m.V,
 	}
-	digestBytes, err := encode(echoDigest)
+	digestBytes, err := utils.Encode(echoDigest)
 	if err != nil {
 		n.logger.Error("failed to encode PB Echo digest for σ_2 verification", "epoch", m.ID, "error", err)
 		n.mvbaLock.Unlock()
@@ -1070,7 +1070,7 @@ func (n *Node) commitBlocksFromWi(epoch uint64, wiData []byte) {
 
 	// Decode Wi (lock vector)
 	var lockVector []*FINALMsg
-	if err := decode(wiData, &lockVector); err != nil {
+	if err := utils.Decode(wiData, &lockVector); err != nil {
 		n.logger.Error("failed to decode Wi data", "epoch", epoch, "error", err)
 		return
 	}

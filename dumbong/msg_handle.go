@@ -5,6 +5,7 @@ import (
 
 	"github.com/scottocs/octopus/broadcast_primitive/le"
 	"github.com/scottocs/octopus/broadcast_primitive/pb"
+	"github.com/scottocs/octopus/common/utils"
 	"github.com/scottocs/octopus/sign"
 )
 
@@ -27,7 +28,7 @@ func (n *Node) HandleMsgLoop() {
 			if m, ok := msgWithSig.Msg.(BroadcastProposalMsg); ok {
 				signer = m.Proposer
 				onVerifyFail = func() {
-					n.logger.Error("fail to verify BroadcastProposal signature", "slot", m.Slot, "sender", m.Proposer)
+					n.logger.Error("fail to verify BroadcastProposal signature", "Epoch", m.Epoch, "sender", m.Proposer)
 				}
 				handle = func() { go n.handleBroadcastProposal(&m) }
 			}
@@ -35,7 +36,7 @@ func (n *Node) HandleMsgLoop() {
 			if m, ok := msgWithSig.Msg.(BroadcastVoteMsg); ok {
 				signer = m.Proposer
 				onVerifyFail = func() {
-					n.logger.Error("fail to verify BroadcastVote signature", "slot", m.Slot, "sender", m.Proposer)
+					n.logger.Error("fail to verify BroadcastVote signature", "Epoch", m.Epoch, "sender", m.Proposer)
 				}
 				handle = func() { go n.handleBroadcastVote(&m) }
 			}
@@ -160,65 +161,65 @@ func (n *Node) HandleMsgLoop() {
 
 // handleBroadcastProposal handles incoming broadcast proposals
 func (n *Node) handleBroadcastProposal(m *BroadcastProposalMsg) {
-	slot := m.Slot
+	Epoch := m.Epoch
 	proposerID := n.clusterIndex[m.Proposer]
 
-	n.logger.Debug("received broadcast proposal", "slot", slot, "proposer", m.Proposer,
+	n.logger.Debug("received broadcast proposal", "Epoch", Epoch, "proposer", m.Proposer,
 		"hasPrevSig", len(m.PrevThresholdSig) > 0)
 
-	// Check if this is a future slot - need to retrieve missing slots first
+	// Check if this is a future Epoch - need to retrieve missing slots first
 	n.broadcastLock.Lock()
-	lastSeenSlot, exists := n.lastBroadcastedSlot[proposerID]
-	if exists && slot > lastSeenSlot+1 {
-		n.logger.Warn("received future slot proposal, missing slots",
-			"slot", slot, "lastSeen", lastSeenSlot, "proposer", m.Proposer)
-		// TODO: Implement missing slot retrieval
+	lastSeenSlot, exists := n.lastBroadcastedEpoch[proposerID]
+	if exists && Epoch > lastSeenSlot+1 {
+		n.logger.Warn("received future Epoch proposal, missing slots",
+			"Epoch", Epoch, "lastSeen", lastSeenSlot, "proposer", m.Proposer)
+		// TODO: Implement missing Epoch retrieval
 		// For now, we'll proceed but note the gap
 	}
-	n.lastBroadcastedSlot[proposerID] = slot
+	n.lastBroadcastedEpoch[proposerID] = Epoch
 	n.broadcastLock.Unlock()
 
 	// Mark TX_{j,s-1} as "fixed" if we have Σ_{j,s-1}
-	if slot > 0 && len(m.PrevThresholdSig) > 0 {
-		n.markBlockAsFixed(slot-1, proposerID, m.PrevThresholdSig)
+	if Epoch > 0 && len(m.PrevThresholdSig) > 0 {
+		n.markBlockAsFixed(Epoch-1, proposerID, m.PrevThresholdSig)
 	}
 
 	// Record TX_{j,s}
 	n.broadcastLock.Lock()
-	if _, exists := n.receivedBlocks[slot]; !exists {
-		n.receivedBlocks[slot] = make(map[uint64]*Block)
+	if _, exists := n.receivedBlocks[Epoch]; !exists {
+		n.receivedBlocks[Epoch] = make(map[uint64]*Block)
 	}
-	n.receivedBlocks[slot][proposerID] = m.Block
+	n.receivedBlocks[Epoch][proposerID] = m.Block
 
 	// Check if this epoch now has enough blocks for agreement
-	blockCount := len(n.receivedBlocks[slot])
+	blockCount := len(n.receivedBlocks[Epoch])
 	n.broadcastLock.Unlock()
 
 	// Store in ledger as received
-	n.receiveBlock(slot, m.Block)
+	n.receiveBlock(Epoch, m.Block)
 
 	// Update current-cert vector: (s-1, digest_{j,s-1}, Σ_{j,s-1})
-	if slot > 0 && len(m.PrevThresholdSig) > 0 {
-		n.updateCertVector(proposerID, slot-1, m.PrevThresholdSig)
+	if Epoch > 0 && len(m.PrevThresholdSig) > 0 {
+		n.updateCertVector(proposerID, Epoch-1, m.PrevThresholdSig)
 	}
 
 	// Compute partial signature σ_s on received proposal TX_{j,s}
 	sigShare := n.computePartialSignature(m.Block)
 
 	// Send VOTE message carrying σ_s to proposer
-	if err := n.broadcastVote(slot, proposerID, sigShare); err != nil {
-		n.logger.Error("failed to broadcast vote", "slot", slot, "error", err)
+	if err := n.broadcastVote(Epoch, proposerID, sigShare); err != nil {
+		n.logger.Error("failed to broadcast vote", "Epoch", Epoch, "error", err)
 	}
 
 	// If we now have enough blocks, signal epoch ready (non-blocking)
 	if blockCount >= n.quorumNum {
 		n.broadcastLock.Lock()
-		if !n.epochReadySignaled[slot] {
-			n.epochReadySignaled[slot] = true
+		if !n.epochReadySignaled[Epoch] {
+			n.epochReadySignaled[Epoch] = true
 			n.broadcastLock.Unlock()
 			select {
-			case n.epochReady <- slot:
-				n.logger.Debug("signaled epoch ready", "epoch", slot)
+			case n.epochReady <- Epoch:
+				n.logger.Debug("signaled epoch ready", "epoch", Epoch)
 			default:
 			}
 		} else {
@@ -228,44 +229,44 @@ func (n *Node) handleBroadcastProposal(m *BroadcastProposalMsg) {
 }
 
 // markBlockAsFixed marks a block as fixed (confirmed by quorum)
-func (n *Node) markBlockAsFixed(slot uint64, proposerID uint64, thresholdSig []byte) {
+func (n *Node) markBlockAsFixed(Epoch uint64, proposerID uint64, thresholdSig []byte) {
 	n.lock.Lock()
 	defer n.lock.Unlock()
 
-	if n.ledger.blockStatus[slot] == nil {
-		n.ledger.blockStatus[slot] = make(map[uint64]uint8)
+	if n.ledger.blockStatus[Epoch] == nil {
+		n.ledger.blockStatus[Epoch] = make(map[uint64]uint8)
 	}
-	n.ledger.blockStatus[slot][proposerID] = BlockStatusFixed
+	n.ledger.blockStatus[Epoch][proposerID] = BlockStatusFixed
 
-	n.logger.Debug("marked block as fixed", "slot", slot, "proposer", proposerID)
+	n.logger.Debug("marked block as fixed", "Epoch", Epoch, "proposer", proposerID)
 }
 
 // updateCertVector updates the current-cert vector entry for a proposer
-func (n *Node) updateCertVector(proposerID uint64, slot uint64, thresholdSig []byte) {
+func (n *Node) updateCertVector(proposerID uint64, Epoch uint64, thresholdSig []byte) {
 	n.broadcastLock.Lock()
 	defer n.broadcastLock.Unlock()
 
 	// Compute digest of the block
 	var digest []byte
-	if n.receivedBlocks[slot] != nil && n.receivedBlocks[slot][proposerID] != nil {
-		block := n.receivedBlocks[slot][proposerID]
-		digest = hashBytes([]byte(fmt.Sprintf("%v", block.Transactions)))
+	if n.receivedBlocks[Epoch] != nil && n.receivedBlocks[Epoch][proposerID] != nil {
+		block := n.receivedBlocks[Epoch][proposerID]
+		digest = utils.HashBytes([]byte(fmt.Sprintf("%v", block.Transactions)))
 	}
 
 	n.currentCertVector[proposerID] = &CertEntry{
-		Slot:         slot,
+		Epoch:        Epoch,
 		Digest:       digest,
 		ThresholdSig: thresholdSig,
 	}
 
-	n.logger.Debug("updated cert vector", "proposer", proposerID, "slot", slot)
+	n.logger.Debug("updated cert vector", "proposer", proposerID, "Epoch", Epoch)
 }
 
 // computePartialSignature computes a partial threshold signature on a block
 func (n *Node) computePartialSignature(block *Block) []byte {
 	// Hash the block data
 	blockData := []byte(fmt.Sprintf("%v", block.Transactions))
-	blockHash := hashBytes(blockData)
+	blockHash := utils.HashBytes(blockData)
 
 	// Sign with threshold signature private key share
 	sigShare := sign.SignTSPartial(n.tsPrivateKey, blockHash)
@@ -277,43 +278,43 @@ func (n *Node) computePartialSignature(block *Block) []byte {
 func (n *Node) handleBroadcastVote(m *BroadcastVoteMsg) {
 	n.broadcastLock.Lock()
 
-	slot := m.Slot
+	Epoch := m.Epoch
 	proposerID := m.ProposerID
 
 	// Initialize vote tracking structures
-	if _, exists := n.broadcastVotes[slot]; !exists {
-		n.broadcastVotes[slot] = make(map[uint64]map[string]bool)
+	if _, exists := n.broadcastVotes[Epoch]; !exists {
+		n.broadcastVotes[Epoch] = make(map[uint64]map[string]bool)
 	}
-	if _, exists := n.broadcastVotes[slot][proposerID]; !exists {
-		n.broadcastVotes[slot][proposerID] = make(map[string]bool)
+	if _, exists := n.broadcastVotes[Epoch][proposerID]; !exists {
+		n.broadcastVotes[Epoch][proposerID] = make(map[string]bool)
 	}
-	if _, exists := n.broadcastVoteSigs[slot]; !exists {
-		n.broadcastVoteSigs[slot] = make(map[uint64]map[string][]byte)
+	if _, exists := n.broadcastVoteSigs[Epoch]; !exists {
+		n.broadcastVoteSigs[Epoch] = make(map[uint64]map[string][]byte)
 	}
-	if _, exists := n.broadcastVoteSigs[slot][proposerID]; !exists {
-		n.broadcastVoteSigs[slot][proposerID] = make(map[string][]byte)
+	if _, exists := n.broadcastVoteSigs[Epoch][proposerID]; !exists {
+		n.broadcastVoteSigs[Epoch][proposerID] = make(map[string][]byte)
 	}
 
 	// Record vote and signature share
-	n.broadcastVotes[slot][proposerID][m.Proposer] = true
-	n.broadcastVoteSigs[slot][proposerID][m.Proposer] = m.SigShare
+	n.broadcastVotes[Epoch][proposerID][m.Proposer] = true
+	n.broadcastVoteSigs[Epoch][proposerID][m.Proposer] = m.SigShare
 
 	// Check if we have 2f+1 (quorum) votes for this block
-	voteCount := len(n.broadcastVotes[slot][proposerID])
+	voteCount := len(n.broadcastVotes[Epoch][proposerID])
 
 	if voteCount >= n.quorumNum {
-		n.logger.Debug("received 2f+1 votes for block", "slot", slot, "proposerID", proposerID, "votes", voteCount)
+		n.logger.Debug("received 2f+1 votes for block", "Epoch", Epoch, "proposerID", proposerID, "votes", voteCount)
 
 		// Aggregate threshold signature shares
-		n.aggregateThresholdSigLocked(slot, proposerID)
+		n.aggregateThresholdSigLocked(Epoch, proposerID)
 
 		// Signal vote ready channel if this is our own proposal
 		if proposerID == n.index {
-			if n.voteReady[slot] == nil {
-				n.voteReady[slot] = make(chan struct{}, 1)
+			if n.voteReady[Epoch] == nil {
+				n.voteReady[Epoch] = make(chan struct{}, 1)
 			}
 			select {
-			case n.voteReady[slot] <- struct{}{}:
+			case n.voteReady[Epoch] <- struct{}{}:
 			default:
 			}
 		}

@@ -23,20 +23,20 @@ const (
 // PullRequestMsg is sent when ABA decides but the block is missing
 // Corresponds to Algorithm 2: upon pull(i, k)
 type PullRequestMsg struct {
-	Sender        string // node sending the pull request
-	BlockHeight_i uint64 // proposer index i
-	BlockHeight_k uint64 // block height k
+	Sender     string // node sending the pull request
+	ProposerID uint64 // proposer index i
+	Epoch      uint64 // block height k (epoch)
 }
 
 // PullResponseMsg is sent in response to a PullRequestMsg
 // Contains either RQC with block data or DQC with empty data
 type PullResponseMsg struct {
-	Sender        string // node responding to the pull request
-	BlockHeight_i uint64 // proposer index i
-	BlockHeight_k uint64 // block height k
-	ResponseType  uint8  // RQC or DQC
-	BlockData     []byte // encoded Block (nil if DQC)
-	RQC           []byte // RQC signature (if ResponseType is RQC)
+	Sender       string // node responding to the pull request
+	ProposerID   uint64 // proposer index i
+	Epoch        uint64 // block height k (epoch)
+	ResponseType uint8  // RQC or DQC
+	BlockData    []byte // encoded Block (nil if DQC)
+	RQC          []byte // RQC signature (if ResponseType is RQC)
 }
 
 const (

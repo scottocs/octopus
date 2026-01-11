@@ -1,6 +1,10 @@
 package sdumbo
 
-import "time"
+import (
+	"time"
+
+	"github.com/scottocs/octopus/common/utils"
+)
 
 // Block represents a transaction block in sDumbo
 type Block struct {
@@ -9,6 +13,15 @@ type Block struct {
 	Timestamp    int64
 	Epoch        uint64 // epoch/round number
 	ProposerID   uint64 // proposer index
+}
+
+// GetHash returns the SHA256 hash of a block
+func (b *Block) GetHash() ([]byte, error) {
+	encodedBlock, err := utils.Encode(b)
+	if err != nil {
+		return nil, err
+	}
+	return utils.GenMsgHashSum(encodedBlock)
 }
 
 // Ledger tracks committed blocks

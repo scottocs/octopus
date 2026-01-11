@@ -1,10 +1,11 @@
-package octopus
+﻿package octopus
 
 import (
 	"time"
 
 	"github.com/scottocs/octopus/broadcast_primitive/aba"
 	"github.com/scottocs/octopus/broadcast_primitive/cbc"
+	"github.com/scottocs/octopus/common/utils"
 )
 
 func (n *Node) HandleMsgLoop() {
@@ -30,16 +31,16 @@ func (n *Node) HandleMsgLoop() {
 				}
 				preprocess = func() bool {
 					block := &Block{}
-					if err := decode(m.Data, block); err != nil {
+					if err := utils.Decode(m.Data, block); err != nil {
 						n.logger.Error("failed to decode block from VALMsg data", "error", err)
 						return false
 					}
 					// Must acquire lock when modifying pendingBlocks to prevent data race
 					n.lock.Lock()
-					if _, ok := n.pendingBlocks[block.BlockHeight_k]; !ok {
-						n.pendingBlocks[block.BlockHeight_k] = make(map[uint64]*Block)
+					if _, ok := n.pendingBlocks[block.Epoch]; !ok {
+						n.pendingBlocks[block.Epoch] = make(map[uint64]*Block)
 					}
-					n.pendingBlocks[block.BlockHeight_k][block.BlockHeight_i] = block
+					n.pendingBlocks[block.Epoch][block.ProposerID] = block
 					n.lock.Unlock()
 					return true
 				}
@@ -137,7 +138,7 @@ func (n *Node) HandleMsgLoop() {
 				signer = m.Sender
 				onVerifyFail = func() {
 					n.logger.Error("fail to verify the PullRequestMsg's signature",
-						"sender", m.Sender, "height_k", m.BlockHeight_k, "height_i", m.BlockHeight_i)
+						"sender", m.Sender, "height_k", m.Epoch, "height_i", m.ProposerID)
 				}
 				handle = func() { go n.handlePullRequest(&m) }
 			}
@@ -146,7 +147,7 @@ func (n *Node) HandleMsgLoop() {
 				signer = m.Sender
 				onVerifyFail = func() {
 					n.logger.Error("fail to verify the PullResponseMsg's signature",
-						"sender", m.Sender, "height_k", m.BlockHeight_k, "height_i", m.BlockHeight_i)
+						"sender", m.Sender, "height_k", m.Epoch, "height_i", m.ProposerID)
 				}
 				handle = func() { go n.handlePullResponse(&m) }
 			}
@@ -193,7 +194,7 @@ func (n *Node) startABAListener(height uint64, abaInst *aba.AsynchronousBinaryAg
 
 func (n *Node) onCBCDelivered(decision cbc.Decision) {
 	block := &Block{}
-	err := decode(decision.Data, block)
+	err := utils.Decode(decision.Data, block)
 	block.RQC = decision.FinalSig
 	block.BlockStatus = UnresolvedRQC
 	if err != nil {
@@ -202,27 +203,27 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 	}
 
 	n.lock.Lock()
-	if _, ok := n.pendingBlocks[block.BlockHeight_k]; !ok {
-		n.pendingBlocks[block.BlockHeight_k] = make(map[uint64]*Block)
+	if _, ok := n.pendingBlocks[block.Epoch]; !ok {
+		n.pendingBlocks[block.Epoch] = make(map[uint64]*Block)
 	}
-	n.pendingBlocks[block.BlockHeight_k][block.BlockHeight_i] = block
-	allRQCReceived := n.isAllRQCReceivedLocked(block.BlockHeight_k)
+	n.pendingBlocks[block.Epoch][block.ProposerID] = block
+	allRQCReceived := n.isAllRQCReceivedLocked(block.Epoch)
 
 	// Check if ABA has already been started for this height
-	abaAlreadyStarted := n.abaStarted[block.BlockHeight_k]
+	abaAlreadyStarted := n.abaStarted[block.Epoch]
 	if allRQCReceived && !abaAlreadyStarted {
 		// Mark as started before releasing lock
-		n.abaStarted[block.BlockHeight_k] = true
+		n.abaStarted[block.Epoch] = true
 	}
 	n.lock.Unlock()
 
 	if allRQCReceived && !abaAlreadyStarted {
 		// start ABA for this block height
-		start := uint64(n.nodeNum) * block.BlockHeight_k
+		start := uint64(n.nodeNum) * block.Epoch
 		end := start + uint64(n.nodeNum) - 1
 
 		// Get or create ABA instance (listener auto-started)
-		abaInst := n.getOrCreateABAInstance(block.BlockHeight_k)
+		abaInst := n.getOrCreateABAInstance(block.Epoch)
 
 		abaInst.Propose(start, end, true)
 	}
@@ -238,34 +239,34 @@ func (n *Node) isAllRQCReceivedLocked(blockHeight uint64) bool {
 }
 
 func (n *Node) onABADecided(decision aba.Decision) {
-	blockHeight_k := decision.Start / uint64(n.nodeNum)
-	blockHeight_i_start := decision.Start % uint64(n.nodeNum)
-	blockHeight_i_end := decision.End % uint64(n.nodeNum)
+	Epoch := decision.Start / uint64(n.nodeNum)
+	ProposerID_start := decision.Start % uint64(n.nodeNum)
+	ProposerID_end := decision.End % uint64(n.nodeNum)
 
 	if !decision.Value {
-		n.logger.Info("ABA decided false for blocks", "height", blockHeight_k,
-			"startIndex", blockHeight_i_start, "endIndex", blockHeight_i_end)
+		n.logger.Info("ABA decided false for blocks", "height", Epoch,
+			"startIndex", ProposerID_start, "endIndex", ProposerID_end)
 		return
 	}
 
 	// Broadcast pull requests for any missing blocks
-	n.pullMissingBlocks(blockHeight_k, blockHeight_i_start, blockHeight_i_end)
+	n.pullMissingBlocks(Epoch, ProposerID_start, ProposerID_end)
 
 	// Process all blocks (creating dummy blocks for any still missing)
-	n.processDecidedBlocks(blockHeight_k, blockHeight_i_start, blockHeight_i_end)
+	n.processDecidedBlocks(Epoch, ProposerID_start, ProposerID_end)
 }
 
 // pullMissingBlocks broadcasts pull requests for any missing blocks and updates statistics
-func (n *Node) pullMissingBlocks(blockHeight_k, blockHeight_i_start, blockHeight_i_end uint64) {
+func (n *Node) pullMissingBlocks(Epoch, ProposerID_start, ProposerID_end uint64) {
 	n.lock.Lock()
-	blockMap := n.pendingBlocks[blockHeight_k]
+	blockMap := n.pendingBlocks[Epoch]
 	if blockMap == nil {
 		blockMap = make(map[uint64]*Block)
-		n.pendingBlocks[blockHeight_k] = blockMap
+		n.pendingBlocks[Epoch] = blockMap
 	}
 
 	var missingBlocks []uint64
-	for idx := blockHeight_i_start; idx <= blockHeight_i_end; idx++ {
+	for idx := ProposerID_start; idx <= ProposerID_end; idx++ {
 		block := blockMap[idx]
 		if block == nil || block.BlockStatus == Unknown {
 			missingBlocks = append(missingBlocks, idx)
@@ -281,69 +282,69 @@ func (n *Node) pullMissingBlocks(blockHeight_k, blockHeight_i_start, blockHeight
 
 	// Broadcast pull requests for missing blocks
 	for _, idx := range missingBlocks {
-		n.logger.Info("pulling missing block", "height_k", blockHeight_k, "height_i", idx)
-		if err := n.broadcastPullRequest(blockHeight_k, idx); err != nil {
+		n.logger.Info("pulling missing block", "height_k", Epoch, "height_i", idx)
+		if err := n.broadcastPullRequest(Epoch, idx); err != nil {
 			n.logger.Error("failed to broadcast pull request", "error", err)
 		}
 	}
 }
 
 // processDecidedBlocks processes all blocks after ABA decision (including pulled blocks)
-func (n *Node) processDecidedBlocks(blockHeight_k, blockHeight_i_start, blockHeight_i_end uint64) {
+func (n *Node) processDecidedBlocks(Epoch, ProposerID_start, ProposerID_end uint64) {
 	n.lock.Lock()
 	defer n.lock.Unlock()
 
-	blockMap := n.pendingBlocks[blockHeight_k]
+	blockMap := n.pendingBlocks[Epoch]
 	if blockMap == nil {
-		n.logger.Info("ABA decided with no pending blocks after pull", "height", blockHeight_k)
+		n.logger.Info("ABA decided with no pending blocks after pull", "height", Epoch)
 		return
 	}
 
 	// Initialize ledger bucket lazily
-	if n.ledger.blocks[blockHeight_k] == nil {
-		n.ledger.blocks[blockHeight_k] = make(map[uint64]*Block)
-		n.ledger.blockStatus[blockHeight_k] = make(map[uint64]uint8)
+	if n.ledger.blocks[Epoch] == nil {
+		n.ledger.blocks[Epoch] = make(map[uint64]*Block)
+		n.ledger.blockStatus[Epoch] = make(map[uint64]uint8)
 	}
 
 	// Process each block in range
-	for idx := blockHeight_i_start; idx <= blockHeight_i_end; idx++ {
+	for idx := ProposerID_start; idx <= ProposerID_end; idx++ {
 		block := blockMap[idx]
 		if block == nil {
-			n.logger.Warn("ABA decided missing block after pull attempt", "height", blockHeight_k, "index", idx)
+			n.logger.Warn("ABA decided missing block after pull attempt", "height", Epoch, "index", idx)
 			block = &Block{
-				BlockHeight_i: idx,
-				BlockHeight_k: blockHeight_k,
-				BlockStatus:   ResolvedDQC,
-				Timestamp:     time.Now().UnixNano(),
+				ProposerID:  idx,
+				Epoch:       Epoch,
+				BlockStatus: ResolvedDQC,
+				Timestamp:   time.Now().UnixNano(),
 			}
 		} else if block.BlockStatus == UnresolvedRQC {
 			block.BlockStatus = ResolvedRQC
 		}
 
 		// Add to ledger
-		n.ledger.blocks[blockHeight_k][idx] = block
-		n.ledger.blockStatus[blockHeight_k][idx] = block.BlockStatus
+		n.ledger.blocks[Epoch][idx] = block
+		n.ledger.blockStatus[Epoch][idx] = block.BlockStatus
 
 		// Record commit metrics
 		if block.Timestamp > 0 {
 			commitAt := time.Now().UnixNano()
-			n.ledger.hList[idx] = blockHeight_k
+			n.ledger.hList[idx] = Epoch
 			n.evaluation = append(n.evaluation, commitAt-block.Timestamp)
 			n.commitTime = append(n.commitTime, commitAt)
 		}
 
 		// Cleanup
 		delete(blockMap, idx)
-		if sendMap := n.blockSend[blockHeight_k]; sendMap != nil {
+		if sendMap := n.blockSend[Epoch]; sendMap != nil {
 			delete(sendMap, idx)
 			if len(sendMap) == 0 {
-				delete(n.blockSend, blockHeight_k)
+				delete(n.blockSend, Epoch)
 			}
 		}
 	}
 
 	// Update ledger height and sliding window
-	n.ledger.h = blockHeight_k + 1
+	n.ledger.h = Epoch + 1
 	windowLimit := min(n.ledger.h+n.producerSpace-1, n.roundNumber)
 	if windowLimit > n.producerBroadcastMaxHeight {
 		n.producerBroadcastMaxHeight = windowLimit
@@ -357,41 +358,41 @@ func (n *Node) processDecidedBlocks(blockHeight_k, blockHeight_i_start, blockHei
 
 	// Cleanup empty map
 	if len(blockMap) == 0 {
-		delete(n.pendingBlocks, blockHeight_k)
+		delete(n.pendingBlocks, Epoch)
 	}
 }
 
 // handlePullRequest handles incoming pull requests
 // upon pull(i, k):
 //
-//	B ← Ques[i][k].data
-//	if Ques[i][k].state ≡ RQC and B ≠ ⊥
+//	B 鈫?Ques[i][k].data
+//	if Ques[i][k].state 鈮?RQC and B 鈮?鈯?
 //		then respond with (RQC, B)
-//	else if Ques[i][k].state ≡ DQC and B ≡ ⊥
-//		then respond with (DQC, ⊥)
+//	else if Ques[i][k].state 鈮?DQC and B 鈮?鈯?
+//		then respond with (DQC, 鈯?
 func (n *Node) handlePullRequest(msg *PullRequestMsg) {
 	n.lock.RLock()
 	defer n.lock.RUnlock()
 
-	k := msg.BlockHeight_k
-	i := msg.BlockHeight_i
+	k := msg.Epoch
+	i := msg.ProposerID
 
 	// First check the ledger (already committed blocks)
 	if blocks, ok := n.ledger.blocks[k]; ok {
 		if block, ok := blocks[i]; ok && block != nil {
 			// Block already in ledger - respond with RQC
-			blockData, err := encode(block)
+			blockData, err := utils.Encode(block)
 			if err != nil {
 				n.logger.Error("failed to encode block for pull response", "error", err)
 				return
 			}
 			response := PullResponseMsg{
-				Sender:        n.name,
-				BlockHeight_i: i,
-				BlockHeight_k: k,
-				ResponseType:  PullResponseRQC,
-				BlockData:     blockData,
-				RQC:           block.RQC,
+				Sender:       n.name,
+				ProposerID:   i,
+				Epoch:        k,
+				ResponseType: PullResponseRQC,
+				BlockData:    blockData,
+				RQC:          block.RQC,
 			}
 			go n.sendPullResponse(&response, msg.Sender)
 			return
@@ -403,30 +404,30 @@ func (n *Node) handlePullRequest(msg *PullRequestMsg) {
 		if block, ok := blocks[i]; ok && block != nil {
 			if block.BlockStatus == UnresolvedRQC || block.BlockStatus == ResolvedRQC {
 				// Have block with RQC - respond with (RQC, B)
-				blockData, err := encode(block)
+				blockData, err := utils.Encode(block)
 				if err != nil {
 					n.logger.Error("failed to encode block for pull response", "error", err)
 					return
 				}
 				response := PullResponseMsg{
-					Sender:        n.name,
-					BlockHeight_i: i,
-					BlockHeight_k: k,
-					ResponseType:  PullResponseRQC,
-					BlockData:     blockData,
-					RQC:           block.RQC,
+					Sender:       n.name,
+					ProposerID:   i,
+					Epoch:        k,
+					ResponseType: PullResponseRQC,
+					BlockData:    blockData,
+					RQC:          block.RQC,
 				}
 				go n.sendPullResponse(&response, msg.Sender)
 				return
 			} else if block.BlockStatus == ResolvedDQC {
-				// Have DQC with no data - respond with (DQC, ⊥)
+				// Have DQC with no data - respond with (DQC, 鈯?
 				response := PullResponseMsg{
-					Sender:        n.name,
-					BlockHeight_i: i,
-					BlockHeight_k: k,
-					ResponseType:  PullResponseDQC,
-					BlockData:     nil,
-					RQC:           block.DQC,
+					Sender:       n.name,
+					ProposerID:   i,
+					Epoch:        k,
+					ResponseType: PullResponseDQC,
+					BlockData:    nil,
+					RQC:          block.DQC,
 				}
 				go n.sendPullResponse(&response, msg.Sender)
 				return
@@ -441,8 +442,8 @@ func (n *Node) handlePullRequest(msg *PullRequestMsg) {
 
 // handlePullResponse handles incoming pull responses
 func (n *Node) handlePullResponse(msg *PullResponseMsg) {
-	k := msg.BlockHeight_k
-	i := msg.BlockHeight_i
+	k := msg.Epoch
+	i := msg.ProposerID
 
 	n.lock.Lock()
 	defer n.lock.Unlock()
@@ -464,7 +465,7 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 	if msg.ResponseType == PullResponseRQC && msg.BlockData != nil {
 		// Received RQC response with block data
 		block := &Block{}
-		if err := decode(msg.BlockData, block); err != nil {
+		if err := utils.Decode(msg.BlockData, block); err != nil {
 			n.logger.Error("failed to decode block from pull response", "error", err)
 			return
 		}
@@ -480,11 +481,11 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 	} else if msg.ResponseType == PullResponseDQC {
 		// Received DQC response - create dummy block
 		block := &Block{
-			Proposer:      "",
-			BlockHeight_i: i,
-			BlockHeight_k: k,
-			BlockStatus:   ResolvedDQC,
-			DQC:           msg.RQC,
+			Proposer:    "",
+			ProposerID:  i,
+			Epoch:       k,
+			BlockStatus: ResolvedDQC,
+			DQC:         msg.RQC,
 		}
 
 		if _, ok := n.pendingBlocks[k]; !ok {

@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/go-hclog"
 	"github.com/scottocs/octopus/broadcast_primitive/le"
 	"github.com/scottocs/octopus/broadcast_primitive/pb"
+	"github.com/scottocs/octopus/common/utils"
 	"github.com/scottocs/octopus/config"
 	"github.com/scottocs/octopus/conn"
 	"github.com/scottocs/octopus/sign"
@@ -189,6 +190,36 @@ func (n *Node) RunLoop() {
 	n.logger.Info("the total commit", "block number", blockNum, "time", pastTime)
 
 	n.statisticsFinish <- true
+}
+
+// StartP2PListen starts the node to listen for P2P connections
+func (n *Node) StartP2PListen() error {
+	var err error
+	n.trans, err = conn.NewTCPTransport(":"+strconv.Itoa(n.clusterPort[n.name]), 30*time.Second,
+		nil, n.maxPool, n.reflectedTypesMap)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+// EstablishP2PConns establishes P2P connections with other nodes
+func (n *Node) EstablishP2PConns() error {
+	if n.trans == nil {
+		return fmt.Errorf("networkTransport has not been created")
+	}
+	for addrWithPort := range n.clusterAddrWithPorts {
+		connect, err := n.trans.GetConn(addrWithPort)
+		if err != nil {
+			return err
+		}
+		err = n.trans.ReturnConn(connect)
+		if err != nil {
+			return err
+		}
+		n.logger.Debug("connection has been established", "sender", n.name, "receiver", addrWithPort)
+	}
+	return nil
 }
 
 func (n *Node) waitUntilAllBlocksCommitted() {
@@ -532,7 +563,7 @@ func extractEpochViewFromLEName(lename string) (epoch uint64, view uint64, err e
 // NewBlock creates a new block for the given epoch
 func (n *Node) NewBlock(epoch uint64) *Block {
 	var batch [][]byte
-	tx := generateTX(20)
+	tx := utils.GenerateTX(20)
 	for i := 0; i < n.batchSize; i++ {
 		batch = append(batch, tx)
 	}
@@ -553,7 +584,7 @@ func (n *Node) verifySigED25519(peer string, data interface{}, sig []byte) bool 
 		n.logger.Error("node is unknown", "node", peer)
 		return false
 	}
-	dataAsBytes, err := encode(data)
+	dataAsBytes, err := utils.Encode(data)
 	if err != nil {
 		n.logger.Error("fail to encode the data", "error", err)
 		return false
@@ -595,7 +626,7 @@ func (n *Node) startPBListeners(epoch uint64) {
 func (n *Node) onPBValueReceived(epoch uint64, proposer string, data []byte) {
 	// Decode and store the received block
 	var block Block
-	if err := decode(data, &block); err != nil {
+	if err := utils.Decode(data, &block); err != nil {
 		n.logger.Error("failed to decode block from PB value", "epoch", epoch, "proposer", proposer, "error", err)
 		return
 	}
