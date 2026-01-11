@@ -285,13 +285,6 @@ func (n *Node) haveCommittedAllBlocks(expectedBlocks uint64) bool {
 	return uint64(len(n.evaluation)) == expectedBlocks
 }
 
-func (n *Node) FreeSpaceUpToHeight(h uint64) {
-	n.Lock.Lock()
-	defer n.Lock.Unlock()
-	n.producerBroadcastMaxHeight = h
-	n.Logger.Info(n.Name+"update producerBroadcastMaxHeight to", "height", h)
-}
-
 // getOrCreateCBCInstance returns or creates a CBC instance for the given block height
 func (n *Node) getOrCreateCBCInstance(height uint64) *cbc.ConsistentBroadcaster {
 	n.cbcLock.Lock()

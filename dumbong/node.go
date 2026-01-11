@@ -463,17 +463,6 @@ func (n *Node) aggregateThresholdSigLocked(Epoch uint64, proposerID uint64) {
 		"sigLen", len(thresholdSig))
 }
 
-// resetViewState resets the view-specific state when entering a new view
-func (n *Node) resetViewState(mvbaInst *MVBAInstance) {
-	// Use common reset logic from BaseMVBAInstance
-	mvbaInst.BaseMVBAInstance.ResetViewState()
-
-	// Reset protocol-specific fields
-	mvbaInst.pb1LockReceived = make(map[string]*BroadcastVoteMsg)
-
-	n.Logger.Debug("reset view state for new view", "epoch", mvbaInst.ID, "newView", mvbaInst.View)
-}
-
 // calculateAndLogStatistics calculates and logs performance metrics
 func (n *Node) calculateAndLogStatistics() {
 	// Calculate statistics using common method

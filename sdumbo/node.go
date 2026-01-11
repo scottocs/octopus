@@ -241,21 +241,6 @@ func (n *Node) getOrCreateMVBAInstance(epoch uint64) *MVBAInstance {
 	return inst
 }
 
-// resetViewState resets the view-specific state when entering a new view
-// This should be called when view change occurs (after receiving 2f+1 Vote-No)
-// NOTE: Leader election is per-view, so we reset leaderDecided as well
-func (n *Node) resetViewState(mvbaInst *MVBAInstance) {
-	// Use common reset logic from BaseMVBAInstance
-	mvbaInst.BaseMVBAInstance.ResetViewState()
-
-	// Reset protocol-specific fields
-	mvbaInst.pb1LockReceived = make(map[string]*FINALMsg)
-
-	n.Logger.Debug("reset view state for new view",
-		"epoch", mvbaInst.ID,
-		"newView", mvbaInst.View)
-}
-
 // getOrCreateSMVBAPB1 returns or creates a PB1 instance for SMVBA (epoch, view)
 func (n *Node) getOrCreateSMVBAPB1(epoch uint64, view uint64) *pb.ProvableBroadcaster {
 	return n.smvbaFactory.GetOrCreatePB1(epoch, view)
