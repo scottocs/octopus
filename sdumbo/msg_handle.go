@@ -52,7 +52,7 @@ func (n *Node) HandleMsgLoop() {
 				onVerifyFail = func() {
 					n.Logger.Error("fail to verify SMVBA PB1 VAL signature", "epoch", m.DataSN, "sender", m.Proposer)
 				}
-				handle = func() { go n.handleSMVBAPB1Val(&m) }
+				handle = func() { go n.HandleSMVBAPB1Val(&m) }
 			}
 		case SMVBA_PB1_ECHOTag:
 			if m, ok := msgWithSig.Msg.(pb.ECHOMsg); ok {
@@ -60,7 +60,7 @@ func (n *Node) HandleMsgLoop() {
 				onVerifyFail = func() {
 					n.Logger.Error("fail to verify SMVBA PB1 ECHO signature", "epoch", m.DataSN, "sender", m.Sender)
 				}
-				handle = func() { go n.handleSMVBAPB1Echo(&m) }
+				handle = func() { go n.HandleSMVBAPB1Echo(&m) }
 			}
 		case SMVBA_PB2_VALTag:
 			if m, ok := msgWithSig.Msg.(pb.VALMsg); ok {
@@ -68,7 +68,7 @@ func (n *Node) HandleMsgLoop() {
 				onVerifyFail = func() {
 					n.Logger.Error("fail to verify SMVBA PB2 VAL signature", "epoch", m.DataSN, "sender", m.Proposer)
 				}
-				handle = func() { go n.handleSMVBAPB2Val(&m) }
+				handle = func() { go n.HandleSMVBAPB2Val(&m) }
 			}
 		case SMVBA_PB2_ECHOTag:
 			if m, ok := msgWithSig.Msg.(pb.ECHOMsg); ok {
@@ -76,7 +76,7 @@ func (n *Node) HandleMsgLoop() {
 				onVerifyFail = func() {
 					n.Logger.Error("fail to verify SMVBA PB2 ECHO signature", "epoch", m.DataSN, "sender", m.Sender)
 				}
-				handle = func() { go n.handleSMVBAPB2Echo(&m) }
+				handle = func() { go n.HandleSMVBAPB2Echo(&m) }
 			}
 		case SMVBA_FINISHTag:
 			if m, ok := msgWithSig.Msg.(FINISHMsg); ok {
@@ -92,7 +92,7 @@ func (n *Node) HandleMsgLoop() {
 				onVerifyFail = func() {
 					n.Logger.Error("fail to verify LE SHARE signature", "lename", m.Lename, "sender", m.Sender)
 				}
-				handle = func() { go n.handleLEShareMsg(&m) }
+				handle = func() { go n.HandleLEShareMsg(&m) }
 			}
 		case SMVBA_DONETag:
 			if m, ok := msgWithSig.Msg.(DONEMsg); ok {
@@ -184,20 +184,13 @@ func (n *Node) handleFinalMsg(m *FINALMsg) {
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
 
 	n.mvbaLock.Lock()
-	// Check if already started to avoid duplicate processing
-	if mvbaInst.status != MVBAStatusInit {
-		n.mvbaLock.Unlock()
-		return
-	}
-
 	// Store the complete FINAL message with lock proof
 	mvbaInst.pb1LockReceived[m.Proposer] = m
 	receivedCount := len(mvbaInst.pb1LockReceived)
+	alreadyStarted := mvbaInst.status != MVBAStatusInit
 
 	// When we have n-f FINAL messages, start SMVBA (only once)
-	if receivedCount >= n.QuorumNum {
-		// Mark status as PB1 immediately to prevent duplicate starts
-		mvbaInst.status = MVBAStatusPB1
+	if receivedCount >= n.QuorumNum && !alreadyStarted {
 		n.Logger.Debug("received n-f FINAL messages, starting SMVBA", "epoch", m.ID)
 		n.mvbaLock.Unlock()
 		go n.startSMVBA(m.ID)

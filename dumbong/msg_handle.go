@@ -46,7 +46,7 @@ func (n *Node) HandleMsgLoop() {
 				onVerifyFail = func() {
 					n.Logger.Error("fail to verify SMVBA PB1 VAL signature", "epoch", m.DataSN, "sender", m.Proposer)
 				}
-				handle = func() { go n.handleSMVBAPB1Val(&m) }
+				handle = func() { go n.HandleSMVBAPB1Val(&m) }
 			}
 		case SMVBA_PB1_ECHOTag:
 			if m, ok := msgWithSig.Msg.(pb.ECHOMsg); ok {
@@ -54,7 +54,7 @@ func (n *Node) HandleMsgLoop() {
 				onVerifyFail = func() {
 					n.Logger.Error("fail to verify SMVBA PB1 ECHO signature", "epoch", m.DataSN, "sender", m.Sender)
 				}
-				handle = func() { go n.handleSMVBAPB1Echo(&m) }
+				handle = func() { go n.HandleSMVBAPB1Echo(&m) }
 			}
 		case SMVBA_PB2_VALTag:
 			if m, ok := msgWithSig.Msg.(pb.VALMsg); ok {
@@ -62,7 +62,7 @@ func (n *Node) HandleMsgLoop() {
 				onVerifyFail = func() {
 					n.Logger.Error("fail to verify SMVBA PB2 VAL signature", "epoch", m.DataSN, "sender", m.Proposer)
 				}
-				handle = func() { go n.handleSMVBAPB2Val(&m) }
+				handle = func() { go n.HandleSMVBAPB2Val(&m) }
 			}
 		case SMVBA_PB2_ECHOTag:
 			if m, ok := msgWithSig.Msg.(pb.ECHOMsg); ok {
@@ -70,7 +70,7 @@ func (n *Node) HandleMsgLoop() {
 				onVerifyFail = func() {
 					n.Logger.Error("fail to verify SMVBA PB2 ECHO signature", "epoch", m.DataSN, "sender", m.Sender)
 				}
-				handle = func() { go n.handleSMVBAPB2Echo(&m) }
+				handle = func() { go n.HandleSMVBAPB2Echo(&m) }
 			}
 		case SMVBA_FINISHTag:
 			if m, ok := msgWithSig.Msg.(FINISHMsg); ok {
@@ -86,7 +86,7 @@ func (n *Node) HandleMsgLoop() {
 				onVerifyFail = func() {
 					n.Logger.Error("fail to verify LE SHARE signature", "lename", m.Lename, "sender", m.Sender)
 				}
-				handle = func() { go n.handleLEShareMsg(&m) }
+				handle = func() { go n.HandleLEShareMsg(&m) }
 			}
 		case SMVBA_DONETag:
 			if m, ok := msgWithSig.Msg.(DONEMsg); ok {
@@ -327,63 +327,9 @@ func (n *Node) handleBroadcastVote(m *BroadcastVoteMsg) {
 // SMVBA Message Handlers (delegated to smvba.go)
 // ============================================================================
 
-// handleSMVBAPB1Val handles SMVBA PB1 VAL messages
-func (n *Node) handleSMVBAPB1Val(m *pb.VALMsg) {
-	epoch, view, err := extractEpochViewFromPBName(m.Pbname)
-	if err != nil {
-		n.Logger.Error("failed to extract epoch and view from PB name", "pbname", m.Pbname, "error", err)
-		return
-	}
-	pb1Inst := n.getOrCreateSMVBAPB1(epoch, view)
-	pb1Inst.HandlePBValMsg(n.PrivateKey, m)
-}
-
-// handleSMVBAPB1Echo handles SMVBA PB1 ECHO messages
-func (n *Node) handleSMVBAPB1Echo(m *pb.ECHOMsg) {
-	epoch, view, err := extractEpochViewFromPBName(m.Pbname)
-	if err != nil {
-		n.Logger.Error("failed to extract epoch and view from PB name", "pbname", m.Pbname, "error", err)
-		return
-	}
-	pb1Inst := n.getOrCreateSMVBAPB1(epoch, view)
-	pb1Inst.HandlePBEchoMsg(m)
-}
-
-// handleSMVBAPB2Val handles SMVBA PB2 VAL messages
-func (n *Node) handleSMVBAPB2Val(m *pb.VALMsg) {
-	epoch, view, err := extractEpochViewFromPBName(m.Pbname)
-	if err != nil {
-		n.Logger.Error("failed to extract epoch and view from PB name", "pbname", m.Pbname, "error", err)
-		return
-	}
-	pb2Inst := n.getOrCreateSMVBAPB2(epoch, view)
-	pb2Inst.HandlePBValMsg(n.PrivateKey, m)
-}
-
-// handleSMVBAPB2Echo handles SMVBA PB2 ECHO messages
-func (n *Node) handleSMVBAPB2Echo(m *pb.ECHOMsg) {
-	epoch, view, err := extractEpochViewFromPBName(m.Pbname)
-	if err != nil {
-		n.Logger.Error("failed to extract epoch and view from PB name", "pbname", m.Pbname, "error", err)
-		return
-	}
-	pb2Inst := n.getOrCreateSMVBAPB2(epoch, view)
-	pb2Inst.HandlePBEchoMsg(m)
-}
-
-// handleFinishMsg, handleDoneMsg, handlePreVoteMsg, handleVoteMsg, handleHaltMsg
-// These are implemented in smvba.go
-
-// handleLEShareMsg handles Leader Election SHARE messages
-func (n *Node) handleLEShareMsg(m *le.SHAREMsg) {
-	epoch, view, err := extractEpochViewFromLEName(m.Lename)
-	if err != nil {
-		n.Logger.Error("failed to extract epoch and view from LE name", "lename", m.Lename, "error", err)
-		return
-	}
-	leInst := n.getOrCreateSMVBALE(epoch, view)
-	leInst.HandleShareMsg(m)
-}
+// handleSMVBAPB1Val, handleSMVBAPB1Echo, handleSMVBAPB2Val, handleSMVBAPB2Echo,
+// handleFinishMsg, handleDoneMsg, handlePreVoteMsg, handleVoteMsg, handleHaltMsg,
+// and handleLEShareMsg are implemented in smvba.go
 
 // handleCallHelpMsg handles CALLHELP messages
 func (n *Node) handleCallHelpMsg(m *CALLHELPMsg) {
