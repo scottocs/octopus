@@ -62,8 +62,11 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 		n.Logger.Warn("no Wi data to decode, cannot commit blocks", "epoch", epoch)
 		return
 	}
-	// Record the time when this MVBA decision is made (agreement completes)
-	agreementStartTime := time.Now().UnixNano()
+
+	// Get the agreement start time that was recorded when SMVBA started
+	mvbaInst := n.getOrCreateMVBAInstance(epoch)
+	agreementStartTime := mvbaInst.AgreementStartTime
+
 	// Decode current-cert' (the output vector from MVBA)
 	var currentCertPrime []*CertEntry
 	if err := utils.Decode(wiData, &currentCertPrime); err != nil {
@@ -273,6 +276,10 @@ func (n *Node) HandleLEShareMsg(m *le.SHAREMsg) {
 // startSMVBA initiates the SMVBA protocol for an epoch
 // This delegates to the common SMVBA manager
 func (n *Node) startSMVBA(epoch uint64) {
+	// Record agreement start time when SMVBA begins
+	mvbaInst := n.getOrCreateMVBAInstance(epoch)
+	mvbaInst.AgreementStartTime = time.Now().UnixNano()
+
 	manager := n.getSMVBAManager()
 	manager.StartSMVBA(epoch)
 }

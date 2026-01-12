@@ -261,25 +261,25 @@ func (n *BaseNode) CalculateAndLogStatistics(
 	}
 
 	// Log comprehensive statistics with all timing details as a single atomic output
-	statsOutput := fmt.Sprintf("\n========================================\n"+
+	statsOutput := fmt.Sprintf("\n============================================================\n"+
 		"Performance Statistics\n"+
-		"total committed blocks: %d\n"+
-		"valid blocks (with complete timing): %d\n"+
-		"throughput: %.2f tx/s\n"+
-		"average latency: %.4f seconds\n"+
-		"total commit time: %.4f seconds\n"+
-		"total broadcast time: %.4f seconds\n"+
-		"total wait time: %.4f seconds\n"+
-		"total agreement time: %.4f seconds\n"+
-		"========================================",
+		"total committed blocks:\t\t\t%d\n"+
+		"valid blocks (with complete timing):\t%d\n"+
+		"throughput:\t\t\t\t%.2f tx/s\n"+
+		"average latency:\t\t\t%.4f seconds\n"+
+		"total commit time:\t\t\t%.4f seconds\n"+
+		"total broadcast time:\t\t\t%.2f%%\n"+
+		"total wait time:\t\t\t%.2f%%\n"+
+		"total agreement time:\t\t\t%.2f%%\n"+
+		"============================================================",
 		metrics.BlockNum,
 		metrics.ValidBlockNum,
 		metrics.Throughput,
 		metrics.Latency,
 		metrics.TotalCommitTime,
-		metrics.TotalBroadcastTime,
-		metrics.TotalWaitTime,
-		metrics.TotalAgreementTime)
+		(metrics.TotalBroadcastTime/metrics.TotalCommitTime)*100,
+		(metrics.TotalWaitTime/metrics.TotalCommitTime)*100,
+		(metrics.TotalAgreementTime/metrics.TotalCommitTime)*100)
 	n.Logger.Info(statsOutput)
 
 	if statisticsFinish != nil {

@@ -32,6 +32,9 @@ type MVBAInstance struct {
 
 	// Protocol-specific: PB1 lock received (Dumbo-NG uses BroadcastVoteMsg)
 	pb1LockReceived map[string]*BroadcastVoteMsg
+
+	// Agreement start time (when SMVBA starts for this epoch)
+	AgreementStartTime int64
 }
 
 // NewMVBAInstance creates a new MVBAInstance with initialized state
