@@ -11,6 +11,12 @@ func (n *Node) broadcastMessage(msg interface{}, msgTag uint8) error {
 
 // broadcastProposal broadcasts a block proposal with previous threshold signature
 func (n *Node) broadcastProposal(block *Block, prevThresholdSig []byte) error {
+	// Record broadcast start time
+	dataSN := block.Epoch*uint64(n.NodeNum) + block.ProposerID
+	n.Lock.Lock()
+	n.stats.BroadcastStartTimes[dataSN] = block.Timestamp
+	n.Lock.Unlock()
+
 	msg := &BroadcastProposalMsg{
 		Proposer:         n.Name,
 		Epoch:            block.Epoch,

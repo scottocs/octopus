@@ -172,7 +172,7 @@ func (n *Node) handleBroadcastProposal(m *BroadcastProposalMsg) {
 	n.broadcastLock.Lock()
 	lastSeenSlot, exists := n.lastBroadcastedEpoch[proposerID]
 	if exists && Epoch > lastSeenSlot+1 {
-		n.Logger.Warn("received future Epoch proposal, missing slots",
+		n.Logger.Info("received future Epoch proposal, missing slots",
 			"Epoch", Epoch, "lastSeen", lastSeenSlot, "proposer", m.Proposer)
 		// TODO: Implement missing Epoch retrieval
 		// For now, we'll proceed but note the gap
@@ -192,6 +192,12 @@ func (n *Node) handleBroadcastProposal(m *BroadcastProposalMsg) {
 	}
 	n.receivedBlocks[Epoch][proposerID] = m.Block
 	n.broadcastLock.Unlock()
+
+	// Record broadcast start time using block's timestamp
+	dataSN := Epoch*uint64(n.NodeNum) + proposerID
+	n.Lock.Lock()
+	n.stats.BroadcastStartTimes[dataSN] = m.Block.Timestamp
+	n.Lock.Unlock()
 
 	// Store in ledger as received
 	n.receiveBlock(Epoch, m.Block)
@@ -330,6 +336,10 @@ func (n *Node) markBlockAsFixed(Epoch uint64, proposerID uint64, thresholdSig []
 		n.ledger.BlockStatus[Epoch] = make(map[uint64]uint8)
 	}
 	n.ledger.BlockStatus[Epoch][proposerID] = BlockStatusFixed
+
+	// Record broadcast end time (when block becomes fixed)
+	dataSN := Epoch*uint64(n.NodeNum) + proposerID
+	n.stats.BroadcastEndTimes[dataSN] = time.Now().UnixNano()
 
 	n.Logger.Debug("marked block as fixed", "Epoch", Epoch, "proposer", proposerID)
 }

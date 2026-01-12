@@ -203,7 +203,9 @@ func (n *Node) calculateAndLogStatistics() {
 	// Log protocol-specific ABA decide statistics
 	if n.abaDecideTotal > 0 {
 		rqcReceivedRate := float64(n.abaDecideAllReceived) / float64(n.abaDecideTotal) * 100
-		n.Logger.Info("ABA decide stats", "total", n.abaDecideTotal, "allRQCReceived", n.abaDecideAllReceived, "rate", fmt.Sprintf("%.2f%%", rqcReceivedRate))
+		abaStatsOutput := fmt.Sprintf("ABA decide stats - total: %d, allRQCReceived: %d, rate: %.2f%%",
+			n.abaDecideTotal, n.abaDecideAllReceived, rqcReceivedRate)
+		n.Logger.Info(abaStatsOutput)
 	}
 }
 
@@ -284,8 +286,9 @@ func (n *Node) commitBlockLocked(height uint64, block *Block) {
 	// Record commit metrics if block has valid timestamp
 	if block.Timestamp > 0 {
 		commitAt := time.Now().UnixNano()
-		n.stats.BlockLatencies = append(n.stats.BlockLatencies, commitAt-block.Timestamp)
-		n.stats.CommitTimes = append(n.stats.CommitTimes, commitAt)
+		// Record final commit time
+		dataSN := uint64(n.NodeNum)*height + proposerID
+		n.stats.FinalCommitTimes[dataSN] = commitAt
 	}
 
 	//n.Logger.Debug("committed block", "height", height, "proposer", block.Proposer, "proposerID", proposerID, "status", block.BlockStatus)

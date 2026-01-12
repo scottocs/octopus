@@ -232,8 +232,6 @@ func (n *Node) BroadcastProcess() {
 func (n *Node) AgreementProcess() {
 	n.Logger.Info("starting agreement process")
 
-	mvbaEpochsCompleted := uint64(0)
-
 	for {
 		select {
 		case <-n.stopChan:
@@ -247,11 +245,11 @@ func (n *Node) AgreementProcess() {
 			mvbaEpoch := n.currentMVBAEpoch
 
 			n.Logger.Debug("starting SMVBA for MVBA epoch", "mvbaEpoch", mvbaEpoch)
+
 			n.startSMVBA(mvbaEpoch)
 
 			// Wait for this MVBA epoch to complete
 			<-n.nextEpoch
-			mvbaEpochsCompleted++
 
 			// Move to next MVBA epoch
 			n.broadcastLock.Lock()
@@ -373,9 +371,10 @@ func (n *Node) commitBlock(epoch uint64, block *Block) {
 	n.ledger.BlockStatus[epoch][proposerID] = BlockStatusCommitted
 
 	// Update statistics (only for first-time commit)
-	latency := time.Now().UnixNano() - block.Timestamp
-	n.stats.BlockLatencies = append(n.stats.BlockLatencies, latency)
-	n.stats.CommitTimes = append(n.stats.CommitTimes, time.Now().UnixNano())
+	commitTime := time.Now().UnixNano()
+	// Record final commit time
+	dataSN := epoch*uint64(n.NodeNum) + proposerID
+	n.stats.FinalCommitTimes[dataSN] = commitTime
 
 	n.Logger.Debug("committed block", "epoch", epoch, "proposer", block.Proposer)
 }

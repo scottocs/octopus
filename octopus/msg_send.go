@@ -37,6 +37,9 @@ func (n *Node) broadcastBlock(k uint64, i uint64) {
 		n.pendingBlocks[k] = make(map[uint64]*Block)
 	}
 	n.pendingBlocks[k][i] = block
+	// Record broadcast start time (block creation time is already in block.Timestamp)
+	dataSN := uint64(n.NodeNum)*k + i
+	n.stats.BroadcastStartTimes[dataSN] = block.Timestamp
 	n.Lock.Unlock()
 }
 

@@ -186,10 +186,21 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 		return
 	}
 
+	// Calculate dataSN
+	dataSN := uint64(n.NodeNum)*block.Epoch + block.ProposerID
+
+	// Record broadcast start time using block's timestamp
+	n.Lock.Lock()
+	n.stats.BroadcastStartTimes[dataSN] = block.Timestamp
+	n.Lock.Unlock()
+
 	// Store block in pending blocks
 	n.receiveBlock(block.Epoch, block)
 
 	n.Lock.Lock()
+	// Record broadcast end time (when CBC FINAL is received)
+	n.stats.BroadcastEndTimes[dataSN] = time.Now().UnixNano()
+
 	allRQCReceived := n.isAllRQCReceivedLocked(block.Epoch)
 
 	// Check if ABA has already been started for this height
@@ -197,6 +208,12 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 	if allRQCReceived && !abaAlreadyStarted {
 		// Mark as started before releasing lock
 		n.abaStarted[block.Epoch] = true
+		// Record agreement start time for all blocks in this epoch
+		agreementStartTime := time.Now().UnixNano()
+		for i := 0; i < n.NodeNum; i++ {
+			dataSN := uint64(n.NodeNum)*block.Epoch + uint64(i)
+			n.stats.AgreementStartTimes[dataSN] = agreementStartTime
+		}
 	}
 	n.Lock.Unlock()
 

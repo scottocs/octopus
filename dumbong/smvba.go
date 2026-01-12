@@ -3,6 +3,7 @@ package dumbong
 import (
 	"bytes"
 	"fmt"
+	"time"
 
 	"github.com/scottocs/octopus/broadcast_primitive/le"
 	"github.com/scottocs/octopus/broadcast_primitive/pb"
@@ -61,7 +62,8 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 		n.Logger.Warn("no Wi data to decode, cannot commit blocks", "epoch", epoch)
 		return
 	}
-
+	// Record the time when this MVBA decision is made (agreement completes)
+	agreementStartTime := time.Now().UnixNano()
 	// Decode current-cert' (the output vector from MVBA)
 	var currentCertPrime []*CertEntry
 	if err := utils.Decode(wiData, &currentCertPrime); err != nil {
@@ -142,6 +144,15 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 		allTXPresent := true
 		for slot := startSlot; slot <= currentPrime; slot++ {
 			if blockToCommit := n.getBlockToCommit(j, slot); blockToCommit != nil {
+				// Record agreement start time for this block before committing
+				dataSN := slot*uint64(n.NodeNum) + j
+				n.Lock.Lock()
+				// Only record if not already recorded (in case of duplicate processing)
+				if _, exists := n.stats.AgreementStartTimes[dataSN]; !exists {
+					n.stats.AgreementStartTimes[dataSN] = agreementStartTime
+				}
+				n.Lock.Unlock()
+
 				n.commitBlock(slot, blockToCommit)
 				committedCount++
 				n.Logger.Debug("committed fixed TX", "mvbaEpoch", epoch, "proposer", j, "slot", slot)

@@ -72,37 +72,46 @@ func NewCommonLedger() *CommonLedger {
 
 // Statistics for performance measurement (used by dumbong and sdumbo)
 type Statistics struct {
-	BlockLatencies []int64
-	CommitTimes    []int64
-	StartTime      time.Time
+	StartTime time.Time
+
+	// Detailed timing information for each block (keyed by dataSN)
+	BroadcastStartTimes map[uint64]int64 // dataSN -> broadcast start time (block creation)
+	BroadcastEndTimes   map[uint64]int64 // dataSN -> broadcast end time (CBC/PB completion)
+	AgreementStartTimes map[uint64]int64 // dataSN -> agreement start time (ABA/SMVBA start)
+	FinalCommitTimes    map[uint64]int64 // dataSN -> final commit time
 }
 
 // NewStatistics creates a new Statistics instance
 func NewStatistics() *Statistics {
 	return &Statistics{
-		BlockLatencies: make([]int64, 0),
-		CommitTimes:    make([]int64, 0),
-		StartTime:      time.Now(),
+		StartTime:           time.Now(),
+		BroadcastStartTimes: make(map[uint64]int64),
+		BroadcastEndTimes:   make(map[uint64]int64),
+		AgreementStartTimes: make(map[uint64]int64),
+		FinalCommitTimes:    make(map[uint64]int64),
 	}
 }
 
 // CommittedBlockCount returns the number of committed blocks
 func (s *Statistics) CommittedBlockCount() int {
-	return len(s.BlockLatencies)
+	return len(s.FinalCommitTimes)
 }
 
 // HasReachedExpectedBlocks checks if committed blocks have reached the expected count
 func (s *Statistics) HasReachedExpectedBlocks(expected int) bool {
-	return len(s.BlockLatencies) >= expected
+	return len(s.FinalCommitTimes) >= expected
 }
 
 // MetricsResult holds the calculated performance metrics
 type MetricsResult struct {
-	Throughput  float64 // transactions per second
-	Latency     float64 // average latency in seconds
-	PastTime    float64 // total elapsed time in seconds
-	BlockNum    int     // number of committed blocks
-	CommitCount int     // number of commit events
+	BlockNum           int     // number of committed blocks
+	ValidBlockNum      int     // number of blocks with complete timing information
+	Throughput         float64 // transactions per second
+	Latency            float64 // average latency in seconds
+	TotalCommitTime    float64 // total commit time (sum of all block latencies) in seconds
+	TotalBroadcastTime float64 // total time from broadcast start to end (seconds)
+	TotalWaitTime      float64 // total time from broadcast end to agreement start (seconds)
+	TotalAgreementTime float64 // total time from agreement start to commit (seconds)
 }
 
 // CalculateMetrics calculates performance metrics from collected statistics
@@ -110,32 +119,73 @@ type MetricsResult struct {
 // Returns MetricsResult with throughput, latency, and other metrics
 func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
 	startTime := s.StartTime.UnixNano()
-	commitCount := len(s.CommitTimes)
-	blockNum := len(s.BlockLatencies)
+	blockNum := len(s.FinalCommitTimes)
 
 	result := &MetricsResult{
-		CommitCount: commitCount,
-		BlockNum:    blockNum,
+		BlockNum: blockNum,
 	}
 
-	if commitCount == 0 || blockNum == 0 {
+	if blockNum == 0 {
 		return result
 	}
 
-	end := s.CommitTimes[commitCount-1]
-	totalTime := int64(0)
-	for _, t := range s.BlockLatencies {
-		totalTime += t
+	// Calculate detailed timing metrics from the new timing data
+	var totalBroadcast, totalWait, totalAgreement, totalLatency int64
+	var lastCommitTime int64
+	missingTimingCount := 0
+
+	for dataSN, commitTime := range s.FinalCommitTimes {
+		broadcastStart, hasBroadcastStart := s.BroadcastStartTimes[dataSN]
+		broadcastEnd, hasBroadcastEnd := s.BroadcastEndTimes[dataSN]
+		agreementStart, hasAgreementStart := s.AgreementStartTimes[dataSN]
+
+		// Check if all timing information is available
+		if !hasBroadcastStart || !hasBroadcastEnd || !hasAgreementStart {
+			missingTimingCount++
+			continue
+		}
+
+		// Calculate latency for each block: from broadcast start to commit
+		blockLatency := commitTime - broadcastStart
+		totalLatency += blockLatency
+
+		totalBroadcast += broadcastEnd - broadcastStart
+		totalWait += agreementStart - broadcastEnd
+		totalAgreement += commitTime - agreementStart
+
+		// Track last commit time for throughput calculation
+		if commitTime > lastCommitTime {
+			lastCommitTime = commitTime
+		}
 	}
 
-	pastTime := float64(end-startTime) / 1e9
-	if pastTime <= 0 {
-		pastTime = 1
+	validBlockCount := blockNum - missingTimingCount
+	if missingTimingCount > 0 {
+		// Log warning about missing timing data
+		// Note: Can't access logger here, but this shouldn't happen in production
+		// All committed blocks should have complete timing information
 	}
 
-	result.PastTime = pastTime
-	result.Throughput = float64(blockNum*batchSize) / pastTime
-	result.Latency = float64(totalTime) / 1e9 / float64(blockNum)
+	// Set valid block count in result
+	result.ValidBlockNum = validBlockCount
+
+	// Convert to seconds and store in result
+	if validBlockCount > 0 {
+		// Latency: average time from each block's broadcast start to its commit
+		result.Latency = float64(totalLatency) / 1e9 / float64(validBlockCount)
+
+		result.TotalBroadcastTime = float64(totalBroadcast) / 1e9
+		result.TotalWaitTime = float64(totalWait) / 1e9
+		result.TotalAgreementTime = float64(totalAgreement) / 1e9
+		// Total commit time equals total latency (sum of all block latencies)
+		result.TotalCommitTime = float64(totalLatency) / 1e9
+
+		// Throughput: based on protocol start time to last commit time
+		timeSpan := float64(lastCommitTime-startTime) / 1e9
+		if timeSpan > 0 {
+			result.Throughput = float64(validBlockCount*batchSize) / timeSpan
+		}
+	}
 
 	return result
 }

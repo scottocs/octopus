@@ -30,6 +30,11 @@ func (n *Node) broadcastBlock(epoch uint64, nodeIndex uint64) {
 	// Calculate unique data sequence number for this block
 	dataSN := epoch*uint64(n.NodeNum) + nodeIndex
 
+	// Record broadcast start time
+	n.Lock.Lock()
+	n.stats.BroadcastStartTimes[dataSN] = block.Timestamp
+	n.Lock.Unlock()
+
 	// Get or create PB instance for this epoch
 	pbInst := n.getOrCreatePBInstance(epoch)
 

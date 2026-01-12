@@ -243,9 +243,10 @@ func (n *Node) commitBlock(epoch uint64, block *Block) {
 		n.ledger.H = epoch + 1
 	}
 
-	latency := time.Now().UnixNano() - block.Timestamp
-	n.stats.BlockLatencies = append(n.stats.BlockLatencies, latency)
-	n.stats.CommitTimes = append(n.stats.CommitTimes, time.Now().UnixNano())
+	commitTime := time.Now().UnixNano()
+	// Record final commit time
+	dataSN := epoch*uint64(n.NodeNum) + proposerID
+	n.stats.FinalCommitTimes[dataSN] = commitTime
 
 	n.Logger.Debug("committed block", "epoch", epoch, "proposer", block.Proposer, "proposerID", proposerID)
 }

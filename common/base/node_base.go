@@ -260,8 +260,27 @@ func (n *BaseNode) CalculateAndLogStatistics(
 		return metrics
 	}
 
-	n.Logger.Info("the average", "latency", metrics.Latency, "throughput", metrics.Throughput)
-	n.Logger.Info("the total commit", "block number", metrics.BlockNum, "time", metrics.PastTime)
+	// Log comprehensive statistics with all timing details as a single atomic output
+	statsOutput := fmt.Sprintf("\n========================================\n"+
+		"Performance Statistics\n"+
+		"total committed blocks: %d\n"+
+		"valid blocks (with complete timing): %d\n"+
+		"throughput: %.2f tx/s\n"+
+		"average latency: %.4f seconds\n"+
+		"total commit time: %.4f seconds\n"+
+		"total broadcast time: %.4f seconds\n"+
+		"total wait time: %.4f seconds\n"+
+		"total agreement time: %.4f seconds\n"+
+		"========================================",
+		metrics.BlockNum,
+		metrics.ValidBlockNum,
+		metrics.Throughput,
+		metrics.Latency,
+		metrics.TotalCommitTime,
+		metrics.TotalBroadcastTime,
+		metrics.TotalWaitTime,
+		metrics.TotalAgreementTime)
+	n.Logger.Info(statsOutput)
 
 	if statisticsFinish != nil {
 		statisticsFinish <- true
