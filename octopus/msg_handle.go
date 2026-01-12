@@ -176,22 +176,6 @@ func (n *Node) HandleMsgLoop() {
 	}
 }
 
-// startCBCListener starts listening to CBC output for a specific block height
-func (n *Node) startCBCListener(height uint64, cbcInst *cbc.ConsistentBroadcaster) {
-	cbcDataCh := cbcInst.ReturnDataChan()
-	for data := range cbcDataCh {
-		n.onCBCDelivered(data)
-	}
-}
-
-// startABAListener starts listening to ABA output for a specific block height
-func (n *Node) startABAListener(height uint64, abaInst *aba.AsynchronousBinaryAgreement) {
-	abaDecideCh := abaInst.ReturnDecisionChan()
-	for decision := range abaDecideCh {
-		n.onABADecided(decision)
-	}
-}
-
 func (n *Node) onCBCDelivered(decision cbc.Decision) {
 	block := &Block{}
 	err := utils.Decode(decision.Data, block)
@@ -202,11 +186,10 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 		return
 	}
 
+	// Store block in pending blocks
+	n.receiveBlock(block.Epoch, block)
+
 	n.Lock.Lock()
-	if _, ok := n.pendingBlocks[block.Epoch]; !ok {
-		n.pendingBlocks[block.Epoch] = make(map[uint64]*Block)
-	}
-	n.pendingBlocks[block.Epoch][block.ProposerID] = block
 	allRQCReceived := n.isAllRQCReceivedLocked(block.Epoch)
 
 	// Check if ABA has already been started for this height
@@ -321,26 +304,11 @@ func (n *Node) processDecidedBlocks(Epoch, ProposerID_start, ProposerID_end uint
 			block.BlockStatus = ResolvedRQC
 		}
 
-		// Add to ledger
-		n.ledger.Blocks[Epoch][idx] = block
-		n.ledger.BlockStatus[Epoch][idx] = block.BlockStatus
+		// Commit block to ledger using helper function (caller already holds lock)
+		n.commitBlockLocked(Epoch, block)
 
-		// Record commit metrics
-		if block.Timestamp > 0 {
-			commitAt := time.Now().UnixNano()
-			n.ledger.HList[idx] = Epoch
-			n.evaluation = append(n.evaluation, commitAt-block.Timestamp)
-			n.commitTime = append(n.commitTime, commitAt)
-		}
-
-		// Cleanup
+		// Cleanup from pending blocks
 		delete(blockMap, idx)
-		if sendMap := n.blockSend[Epoch]; sendMap != nil {
-			delete(sendMap, idx)
-			if len(sendMap) == 0 {
-				delete(n.blockSend, Epoch)
-			}
-		}
 	}
 
 	// Update ledger height and sliding window
@@ -472,10 +440,7 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 		block.RQC = msg.RQC
 		block.BlockStatus = UnresolvedRQC
 
-		if _, ok := n.pendingBlocks[k]; !ok {
-			n.pendingBlocks[k] = make(map[uint64]*Block)
-		}
-		n.pendingBlocks[k][i] = block
+		n.receiveBlock(k, block)
 		n.Logger.Debug("received block via pull", "height_k", k, "height_i", i, "from", msg.Sender)
 
 	} else if msg.ResponseType == PullResponseDQC {
@@ -488,10 +453,7 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 			DQC:         msg.RQC,
 		}
 
-		if _, ok := n.pendingBlocks[k]; !ok {
-			n.pendingBlocks[k] = make(map[uint64]*Block)
-		}
-		n.pendingBlocks[k][i] = block
+		n.receiveBlock(k, block)
 		n.Logger.Debug("received DQC via pull", "height_k", k, "height_i", i, "from", msg.Sender)
 	}
 }

@@ -8,6 +8,9 @@ type Block = base.Block
 // Ledger is an alias for base.CommonLedger for octopus protocol
 type Ledger = base.CommonLedger
 
+// Statistics is an alias for base.Statistics
+type Statistics = base.Statistics
+
 // Block status constants - use the ones from base package
 const (
 	Unknown       = base.BlockStatusUnknown

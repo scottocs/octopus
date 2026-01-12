@@ -237,3 +237,35 @@ func (n *BaseNode) WaitUntilCondition(
 		<-ticker.C
 	}
 }
+
+// CalculateAndLogStatistics calculates and logs common performance metrics
+// stats: Statistics structure containing performance data
+// batchSize: number of transactions per block
+// roundCount: total number of rounds/epochs completed
+// statisticsFinish: optional channel to signal completion (can be nil)
+// Returns metrics result for protocol-specific processing
+func (n *BaseNode) CalculateAndLogStatistics(
+	stats *Statistics,
+	batchSize int,
+	roundCount uint64,
+	statisticsFinish chan bool,
+) *MetricsResult {
+	// Calculate statistics using common method
+	n.Lock.Lock()
+	metrics := stats.CalculateMetrics(batchSize)
+	n.Lock.Unlock()
+
+	if metrics.BlockNum == 0 {
+		n.Logger.Warn("no committed blocks; skipping metrics", "rounds", roundCount)
+		return metrics
+	}
+
+	n.Logger.Info("the average", "latency", metrics.Latency, "throughput", metrics.Throughput)
+	n.Logger.Info("the total commit", "block number", metrics.BlockNum, "time", metrics.PastTime)
+
+	if statisticsFinish != nil {
+		statisticsFinish <- true
+	}
+
+	return metrics
+}

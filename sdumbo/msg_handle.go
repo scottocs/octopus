@@ -1,10 +1,9 @@
 package sdumbo
 
 import (
-	"time"
-
 	"github.com/scottocs/octopus/broadcast_primitive/le"
 	"github.com/scottocs/octopus/broadcast_primitive/pb"
+	"github.com/scottocs/octopus/common/utils"
 )
 
 // HandleMsgLoop is the main message handling loop
@@ -199,6 +198,50 @@ func (n *Node) handleFinalMsg(m *FINALMsg) {
 	n.mvbaLock.Unlock()
 }
 
+// onPBValueReceived is called when a PB value output is received
+func (n *Node) onPBValueReceived(epoch uint64, proposer string, data []byte) {
+	// Decode and store the received block
+	var block Block
+	if err := utils.Decode(data, &block); err != nil {
+		n.Logger.Error("failed to decode block from PB value", "epoch", epoch, "proposer", proposer, "error", err)
+		return
+	}
+
+	// Store the block as received
+	n.receiveBlock(epoch, &block)
+
+	// Get or create MVBA instance (this function has its own lock)
+	mvbaInst := n.getOrCreateMVBAInstance(epoch)
+
+	// Now acquire lock to update the instance
+	n.mvbaLock.Lock()
+	mvbaInst.PB1ValueReceived[proposer] = true
+	//receivedCount := len(mvbaInst.PB1ValueReceived)
+	n.mvbaLock.Unlock()
+
+	// // Check if we have n-f values
+	// if receivedCount >= n.QuorumNum {
+	// 	n.Logger.Debug("received n-f PB values, ready for SMVBA", "epoch", epoch)
+	// }
+}
+
+// onPBLockReceived is called when a PB lock output is received (moved from msg_handle.go)
+func (n *Node) onPBLockReceived(epoch uint64, proposer string, hash []byte, sig []byte) {
+	// Send FINAL message
+	finalMsg := FINALMsg{
+		Proposer: proposer,
+		ID:       epoch,
+		H_i:      hash,
+		Sigma_i:  sig,
+	}
+
+	if err := n.broadcastFinalMsg(&finalMsg); err != nil {
+		n.Logger.Error("failed to broadcast FINAL", "epoch", epoch, "error", err)
+	}
+
+	//n.Logger.Debug("broadcasted FINAL message", "epoch", epoch, "proposer", proposer)
+}
+
 // handleCallHelpMsg handles CALLHELP messages (placeholder)
 func (n *Node) handleCallHelpMsg(m *CALLHELPMsg) {
 	n.Logger.Debug("received CALLHELP", "epoch", m.ID, "proposer", m.Proposer)
@@ -209,84 +252,4 @@ func (n *Node) handleCallHelpMsg(m *CALLHELPMsg) {
 func (n *Node) handleHelpMsg(m *HELPMsg) {
 	n.Logger.Debug("received HELP", "epoch", m.ID, "proposer", m.Proposer)
 	// TODO: Implement recovery logic
-}
-
-// commitBlock commits a block to the ledger
-func (n *Node) commitBlock(epoch uint64, block *Block) {
-	n.Lock.Lock()
-	defer n.Lock.Unlock()
-
-	// Ensure maps exist for this epoch
-	if _, exists := n.ledger.Blocks[epoch]; !exists {
-		n.ledger.Blocks[epoch] = make(map[uint64]*Block)
-	}
-	if _, exists := n.ledger.BlockStatus[epoch]; !exists {
-		n.ledger.BlockStatus[epoch] = make(map[uint64]uint8)
-	}
-
-	proposerID := block.ProposerID
-
-	// Check if already committed
-	if status, exists := n.ledger.BlockStatus[epoch][proposerID]; exists && status == BlockStatusCommitted {
-		return
-	}
-
-	// Store the block
-	n.ledger.Blocks[epoch][proposerID] = block
-	n.ledger.BlockStatus[epoch][proposerID] = BlockStatusCommitted
-
-	// Update ledger heights
-	if n.ledger.HList[proposerID] < epoch+1 {
-		n.ledger.HList[proposerID] = epoch + 1
-	}
-
-	// Update global height to current epoch
-	if n.ledger.H < epoch+1 {
-		n.ledger.H = epoch + 1
-	}
-
-	latency := time.Now().UnixNano() - block.Timestamp
-	n.stats.BlockLatencies = append(n.stats.BlockLatencies, latency)
-	n.stats.CommitTimes = append(n.stats.CommitTimes, time.Now().UnixNano())
-
-	n.Logger.Debug("committed block", "epoch", epoch, "proposer", block.Proposer, "proposerID", proposerID)
-}
-
-// receiveBlock marks a block as received (via PB)
-func (n *Node) receiveBlock(epoch uint64, block *Block) {
-	n.Lock.Lock()
-	defer n.Lock.Unlock()
-
-	// Ensure maps exist for this epoch
-	if _, exists := n.ledger.Blocks[epoch]; !exists {
-		n.ledger.Blocks[epoch] = make(map[uint64]*Block)
-	}
-	if _, exists := n.ledger.BlockStatus[epoch]; !exists {
-		n.ledger.BlockStatus[epoch] = make(map[uint64]uint8)
-	}
-
-	proposerID := block.ProposerID
-
-	// Store as received if not already stored
-	if _, exists := n.ledger.Blocks[epoch][proposerID]; !exists {
-		n.ledger.Blocks[epoch][proposerID] = block
-		n.ledger.BlockStatus[epoch][proposerID] = BlockStatusReceived
-		//n.Logger.Debug("received block", "epoch", epoch, "proposer", block.Proposer, "proposerID", proposerID)
-	}
-}
-
-// allProposersHaveCommitted checks if all n proposers have committed blocks for the given epoch
-func (n *Node) allProposersHaveCommitted(epoch uint64) bool {
-	if _, exists := n.ledger.BlockStatus[epoch]; !exists {
-		return false
-	}
-
-	committedCount := 0
-	for proposerID := uint64(0); proposerID < uint64(n.NodeNum); proposerID++ {
-		if status, exists := n.ledger.BlockStatus[epoch][proposerID]; exists && status == BlockStatusCommitted {
-			committedCount++
-		}
-	}
-
-	return committedCount == n.NodeNum
 }

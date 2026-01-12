@@ -27,8 +27,8 @@ type Node struct {
 
 	nextHeight chan uint64 // inform that the protocol can enter to next height
 
-	evaluation       []int64 // store the latency of every blocks
-	commitTime       []int64 // the time that the leader is committed
+	// Statistics
+	stats            *Statistics
 	statisticsFinish chan bool
 
 	// Statistics for ABA decide with all RQC received
@@ -90,8 +90,7 @@ func NewNode(conf *config.Config) *Node {
 	n.roundNumber = uint64(conf.Round)
 	n.nextHeight = make(chan uint64, 1)
 
-	n.evaluation = make([]int64, 0)
-	n.commitTime = make([]int64, 0)
+	n.stats = base.NewStatistics()
 	n.statisticsFinish = make(chan bool, 1)
 
 	n.cbcInstances = make(map[uint64]*cbc.ConsistentBroadcaster)
@@ -117,35 +116,7 @@ func (n *Node) RunLoopBlockEveryHeight() {
 	// wait until every proposer reaches the final height and all heights are filled
 	n.waitUntilAllBlocksCommitted()
 
-	// Calculate statistics using common method
-	n.Lock.Lock()
-	var metricsStart int64
-	if len(n.evaluation) > 0 && len(n.commitTime) > 0 {
-		metricsStart = n.commitTime[0] - n.evaluation[0]
-	}
-	// Create a temporary Statistics struct for octopus
-	tempStats := &base.Statistics{
-		BlockLatencies: n.evaluation,
-		CommitTimes:    n.commitTime,
-		StartTime:      time.Unix(0, metricsStart),
-	}
-	metrics := tempStats.CalculateMetrics(n.BatchSize)
-	n.Lock.Unlock()
-
-	if metrics.BlockNum == 0 {
-		n.Logger.Warn("no committed blocks; skipping metrics", "rounds", n.roundNumber)
-		return
-	}
-
-	n.Logger.Info("the average", "latency", metrics.Latency, "throughput", metrics.Throughput)
-	n.Logger.Info("the total commit", "block number", metrics.BlockNum, "time", metrics.PastTime)
-
-	// Log ABA decide statistics
-	if n.abaDecideTotal > 0 {
-		rqcReceivedRate := float64(n.abaDecideAllReceived) / float64(n.abaDecideTotal) * 100
-		n.Logger.Info("ABA decide stats", "total", n.abaDecideTotal, "allRQCReceived", n.abaDecideAllReceived, "rate", fmt.Sprintf("%.2f%%", rqcReceivedRate))
-	}
-	n.statisticsFinish <- true
+	n.calculateAndLogStatistics()
 }
 
 // NOTE - Producer are blocked only when space is full
@@ -186,36 +157,8 @@ func (n *Node) RunLoop() {
 	// Wait for producer to finish and all blocks to be committed
 	<-producerDone
 	n.waitUntilAllBlocksCommitted()
-	n.statisticsFinish <- true
 
-	// Calculate statistics using common method
-	n.Lock.Lock()
-	var metricsStart int64
-	if len(n.evaluation) > 0 && len(n.commitTime) > 0 {
-		metricsStart = n.commitTime[0] - n.evaluation[0]
-	}
-	// Create a temporary Statistics struct for octopus
-	tempStats := &base.Statistics{
-		BlockLatencies: n.evaluation,
-		CommitTimes:    n.commitTime,
-		StartTime:      time.Unix(0, metricsStart),
-	}
-	metrics := tempStats.CalculateMetrics(n.BatchSize)
-	n.Lock.Unlock()
-
-	if metrics.BlockNum == 0 {
-		n.Logger.Warn("no committed blocks; skipping metrics", "rounds", n.roundNumber)
-		return
-	}
-
-	n.Logger.Info("the average", "latency", metrics.Latency, "throughput", metrics.Throughput)
-	n.Logger.Info("the total commit", "block number", metrics.BlockNum, "time", metrics.PastTime)
-
-	// Log ABA decide statistics
-	if n.abaDecideTotal > 0 {
-		rqcReceivedRate := float64(n.abaDecideAllReceived) / float64(n.abaDecideTotal) * 100
-		n.Logger.Info("ABA decide stats", "total", n.abaDecideTotal, "allRQCReceived", n.abaDecideAllReceived, "rate", fmt.Sprintf("%.2f%%", rqcReceivedRate))
-	}
+	n.calculateAndLogStatistics()
 }
 
 // waitUntilAllBlocksCommitted waits until all expected blocks are committed
@@ -230,13 +173,13 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 	conditionFn := func() bool {
 		n.Lock.RLock()
 		defer n.Lock.RUnlock()
-		return len(n.evaluation) >= expectedBlocks
+		return n.stats.CommittedBlockCount() >= expectedBlocks
 	}
 
 	// Progress logging function
 	logProgressFn := func() {
 		n.Lock.RLock()
-		committed := len(n.evaluation)
+		committed := n.stats.CommittedBlockCount()
 		n.Lock.RUnlock()
 
 		n.Logger.Info("waiting for blocks to commit",
@@ -246,6 +189,106 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 
 	// Use common wait logic
 	n.WaitUntilCondition(conditionFn, logProgressFn, 100*time.Millisecond, 5*time.Second)
+}
+
+// calculateAndLogStatistics calculates and logs performance metrics
+func (n *Node) calculateAndLogStatistics() {
+	// Call base method for common statistics
+	metrics := n.BaseNode.CalculateAndLogStatistics(n.stats, n.BatchSize, n.roundNumber, n.statisticsFinish)
+
+	if metrics.BlockNum == 0 {
+		return
+	}
+
+	// Log protocol-specific ABA decide statistics
+	if n.abaDecideTotal > 0 {
+		rqcReceivedRate := float64(n.abaDecideAllReceived) / float64(n.abaDecideTotal) * 100
+		n.Logger.Info("ABA decide stats", "total", n.abaDecideTotal, "allRQCReceived", n.abaDecideAllReceived, "rate", fmt.Sprintf("%.2f%%", rqcReceivedRate))
+	}
+}
+
+// NewBlock creates a new block for the given height and proposer index
+func (n *Node) NewBlock(height uint64, proposerIndex uint64) *Block {
+	var batch [][]byte
+	tx := utils.GenerateTX(20)
+	for i := 0; i < n.BatchSize; i++ {
+		batch = append(batch, tx)
+	}
+	timestamp := time.Now().UnixNano()
+	return &Block{
+		Proposer:     n.Name,
+		Transactions: batch,
+		Timestamp:    timestamp,
+		ProposerID:   proposerIndex,
+		Epoch:        height,
+		BlockStatus:  Unknown,
+		RQC:          nil,
+		DQC:          nil,
+	}
+}
+
+// receiveBlock marks a block as received in pendingBlocks
+func (n *Node) receiveBlock(height uint64, block *Block) {
+	n.Lock.Lock()
+	defer n.Lock.Unlock()
+
+	// Ensure maps exist for this height
+	if _, exists := n.pendingBlocks[height]; !exists {
+		n.pendingBlocks[height] = make(map[uint64]*Block)
+	}
+
+	proposerID := block.ProposerID
+
+	// Store/update block (octopus needs unconditional update to save RQC and status)
+	n.pendingBlocks[height][proposerID] = block
+	//n.Logger.Debug("received block", "height", height, "proposer", block.Proposer, "proposerID", proposerID)
+}
+
+// commitBlock commits a block to the ledger with statistics tracking
+func (n *Node) commitBlock(height uint64, block *Block) {
+	n.Lock.Lock()
+	defer n.Lock.Unlock()
+	n.commitBlockLocked(height, block)
+}
+
+// commitBlockLocked commits a block to the ledger (caller must hold lock)
+func (n *Node) commitBlockLocked(height uint64, block *Block) {
+
+	// Ensure ledger maps exist for this height
+	if n.ledger.Blocks[height] == nil {
+		n.ledger.Blocks[height] = make(map[uint64]*Block)
+		n.ledger.BlockStatus[height] = make(map[uint64]uint8)
+	}
+
+	proposerID := block.ProposerID
+
+	// Check if already committed
+	if status, exists := n.ledger.BlockStatus[height][proposerID]; exists && status == block.BlockStatus {
+		return
+	}
+
+	// Store the block in ledger
+	n.ledger.Blocks[height][proposerID] = block
+	n.ledger.BlockStatus[height][proposerID] = block.BlockStatus
+
+	// Update ledger heights
+	if n.ledger.HList[proposerID] < height+1 {
+		n.ledger.HList[proposerID] = height + 1
+	}
+
+	// Update global height
+	if n.ledger.H < height+1 {
+		n.ledger.H = height + 1
+	}
+
+	// Record commit metrics if block has valid timestamp
+	if block.Timestamp > 0 {
+		commitAt := time.Now().UnixNano()
+		n.stats.BlockLatencies = append(n.stats.BlockLatencies, commitAt-block.Timestamp)
+		n.stats.CommitTimes = append(n.stats.CommitTimes, commitAt)
+	}
+
+	//n.Logger.Debug("committed block", "height", height, "proposer", block.Proposer, "proposerID", proposerID, "status", block.BlockStatus)
 }
 
 // getOrCreateCBCInstance returns or creates a CBC instance for the given block height
@@ -334,22 +377,18 @@ func (n *Node) getOrCreateABAInstance(height uint64) *aba.AsynchronousBinaryAgre
 	return inst
 }
 
-func (n *Node) NewBlock(k uint64, i uint64) *Block {
-	var batch [][]byte
-	tx := utils.GenerateTX(20)
-	for i := 0; i < n.BatchSize; i++ {
-		batch = append(batch, tx)
+// startCBCListener starts listening to CBC output for a specific block height
+func (n *Node) startCBCListener(height uint64, cbcInst *cbc.ConsistentBroadcaster) {
+	cbcDataCh := cbcInst.ReturnDataChan()
+	for data := range cbcDataCh {
+		n.onCBCDelivered(data)
 	}
-	timestamp := time.Now().UnixNano()
-	return &Block{
-		Proposer:     n.Name,
-		Transactions: batch,
-		Timestamp:    timestamp,
+}
 
-		ProposerID:  i,
-		Epoch:       k,
-		BlockStatus: Unknown,
-		RQC:         nil,
-		DQC:         nil,
+// startABAListener starts listening to ABA output for a specific block height
+func (n *Node) startABAListener(height uint64, abaInst *aba.AsynchronousBinaryAgreement) {
+	abaDecideCh := abaInst.ReturnDecisionChan()
+	for decision := range abaDecideCh {
+		n.onABADecided(decision)
 	}
 }

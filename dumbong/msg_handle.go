@@ -2,6 +2,7 @@ package dumbong
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/scottocs/octopus/broadcast_primitive/le"
 	"github.com/scottocs/octopus/broadcast_primitive/pb"
@@ -216,58 +217,6 @@ func (n *Node) handleBroadcastProposal(m *BroadcastProposalMsg) {
 	go n.checkAndSignalMVBAReady()
 }
 
-// updateCertVectorForProposal updates the cert vector when receiving a proposal
-func (n *Node) updateCertVectorForProposal(proposerID, epoch uint64, block *Block, prevThresholdSig []byte) {
-	n.broadcastLock.Lock()
-	defer n.broadcastLock.Unlock()
-
-	blockDigest := utils.HashBytes([]byte(fmt.Sprintf("%v", block.Transactions)))
-
-	if epoch > 0 && len(prevThresholdSig) > 0 {
-		// For epoch > 0 with threshold sig: update current_j = Epoch (current slot)
-		// The PrevThresholdSig proves Epoch-1 is fixed, so we can advance current_j
-		n.currentCertVector[proposerID] = &CertEntry{
-			Current:      epoch,            // current_j = current slot index
-			Digest:       blockDigest,      // digest of TX_{j,Epoch}
-			ThresholdSig: prevThresholdSig, // Σ_j from previous slot (proof of progress)
-		}
-		n.Logger.Debug("updated cert vector", "proposer", proposerID, "current", epoch)
-	} else if epoch == 0 && n.currentCertVector[proposerID] == nil {
-		// For epoch 0: initialize current_j = 0 (no previous threshold sig)
-		n.currentCertVector[proposerID] = &CertEntry{
-			Current:      0,
-			Digest:       blockDigest,
-			ThresholdSig: []byte{},
-		}
-		n.Logger.Debug("initialized cert vector for epoch 0", "proposer", proposerID)
-	}
-}
-
-// markBlockAsFixed marks a block as fixed (confirmed by quorum)
-func (n *Node) markBlockAsFixed(Epoch uint64, proposerID uint64, thresholdSig []byte) {
-	n.Lock.Lock()
-	defer n.Lock.Unlock()
-
-	if n.ledger.BlockStatus[Epoch] == nil {
-		n.ledger.BlockStatus[Epoch] = make(map[uint64]uint8)
-	}
-	n.ledger.BlockStatus[Epoch][proposerID] = BlockStatusFixed
-
-	n.Logger.Debug("marked block as fixed", "Epoch", Epoch, "proposer", proposerID)
-}
-
-// computePartialSignature computes a partial threshold signature on a block
-func (n *Node) computePartialSignature(block *Block) []byte {
-	// Hash the block data
-	blockData := []byte(fmt.Sprintf("%v", block.Transactions))
-	blockHash := utils.HashBytes(blockData)
-
-	// Sign with threshold signature private key share
-	sigShare := sign.SignTSPartial(n.TsPrivateKey, blockHash)
-
-	return sigShare
-}
-
 // handleBroadcastVote handles incoming broadcast votes with threshold signature shares
 func (n *Node) handleBroadcastVote(m *BroadcastVoteMsg) {
 	n.broadcastLock.Lock()
@@ -323,6 +272,80 @@ func (n *Node) handleBroadcastVote(m *BroadcastVoteMsg) {
 	n.broadcastLock.Unlock()
 }
 
+// ============================================================================
+// SMVBA Message Handlers (delegated to smvba.go)
+// ============================================================================
+
+// handleSMVBAPB1Val, handleSMVBAPB1Echo, handleSMVBAPB2Val, handleSMVBAPB2Echo, handleFinishMsg, handleDoneMsg, handlePreVoteMsg, handleVoteMsg, handleHaltMsg, and handleLEShareMsg are implemented in smvba.go
+
+// handleCallHelpMsg handles CALLHELP messages
+func (n *Node) handleCallHelpMsg(m *CALLHELPMsg) {
+	// Recovery mechanism - not implemented in basic version
+	n.Logger.Debug("received CALLHELP", "epoch", m.ID, "proposer", m.Proposer)
+}
+
+// handleHelpMsg handles HELP messages
+func (n *Node) handleHelpMsg(m *HELPMsg) {
+	// Recovery mechanism - not implemented in basic version
+	n.Logger.Debug("received HELP", "epoch", m.ID, "proposer", m.Proposer)
+}
+
+// ============================================================================
+// Broadcast Process Helper Functions
+// ============================================================================
+
+// updateCertVectorForProposal updates the cert vector when receiving a proposal
+func (n *Node) updateCertVectorForProposal(proposerID, epoch uint64, block *Block, prevThresholdSig []byte) {
+	n.broadcastLock.Lock()
+	defer n.broadcastLock.Unlock()
+
+	blockDigest := utils.HashBytes([]byte(fmt.Sprintf("%v", block.Transactions)))
+
+	if epoch > 0 && len(prevThresholdSig) > 0 {
+		// For epoch > 0 with threshold sig: update current_j = Epoch (current slot)
+		// The PrevThresholdSig proves Epoch-1 is fixed, so we can advance current_j
+		n.currentCertVector[proposerID] = &CertEntry{
+			Current:      epoch,            // current_j = current slot index
+			Digest:       blockDigest,      // digest of TX_{j,Epoch}
+			ThresholdSig: prevThresholdSig, // Σ_j from previous slot (proof of progress)
+		}
+		n.Logger.Debug("updated cert vector", "proposer", proposerID, "current", epoch)
+	} else if epoch == 0 && n.currentCertVector[proposerID] == nil {
+		// For epoch 0: initialize current_j = 0 (no previous threshold sig)
+		n.currentCertVector[proposerID] = &CertEntry{
+			Current:      0,
+			Digest:       blockDigest,
+			ThresholdSig: []byte{},
+		}
+		n.Logger.Debug("initialized cert vector for epoch 0", "proposer", proposerID)
+	}
+}
+
+// markBlockAsFixed marks a block as fixed (confirmed by quorum)
+func (n *Node) markBlockAsFixed(Epoch uint64, proposerID uint64, thresholdSig []byte) {
+	n.Lock.Lock()
+	defer n.Lock.Unlock()
+
+	if n.ledger.BlockStatus[Epoch] == nil {
+		n.ledger.BlockStatus[Epoch] = make(map[uint64]uint8)
+	}
+	n.ledger.BlockStatus[Epoch][proposerID] = BlockStatusFixed
+
+	n.Logger.Debug("marked block as fixed", "Epoch", Epoch, "proposer", proposerID)
+}
+
+// computePartialSignature computes a partial threshold signature on a block
+func (n *Node) computePartialSignature(block *Block) []byte {
+	// Hash the block data
+	blockData := []byte(fmt.Sprintf("%v", block.Transactions))
+	blockHash := utils.HashBytes(blockData)
+
+	// Sign with threshold signature private key share
+	sigShare := sign.SignTSPartial(n.TsPrivateKey, blockHash)
+
+	return sigShare
+}
+
 // checkAndSignalMVBAReady checks if ready to start next MVBA
 // wait for at least n-f broadcasts deliver new transactions,
 // i.e., current_j > ordered_j for at least n-f distinct j
@@ -370,19 +393,52 @@ func (n *Node) checkAndSignalMVBAReady() {
 }
 
 // ============================================================================
-// SMVBA Message Handlers (delegated to smvba.go)
+// SMVBA Vote Handling Helper Functions
 // ============================================================================
 
-// handleSMVBAPB1Val, handleSMVBAPB1Echo, handleSMVBAPB2Val, handleSMVBAPB2Echo, handleFinishMsg, handleDoneMsg, handlePreVoteMsg, handleVoteMsg, handleHaltMsg, and handleLEShareMsg are implemented in smvba.go
+// waitForVoteShares waits for 2f+1 VOTE messages using channel notification
+func (n *Node) waitForVoteShares(Epoch uint64) {
+	// Create channel for this Epoch if needed
+	n.broadcastLock.Lock()
+	if n.voteReady[Epoch] == nil {
+		n.voteReady[Epoch] = make(chan struct{}, 1)
+	}
+	voteChan := n.voteReady[Epoch]
+	n.broadcastLock.Unlock()
 
-// handleCallHelpMsg handles CALLHELP messages
-func (n *Node) handleCallHelpMsg(m *CALLHELPMsg) {
-	// Recovery mechanism - not implemented in basic version
-	n.Logger.Debug("received CALLHELP", "epoch", m.ID, "proposer", m.Proposer)
+	// Wait for notification or timeout
+	select {
+	case <-voteChan:
+		n.Logger.Debug("received vote ready signal", "Epoch", Epoch)
+	case <-time.After(5 * time.Second):
+		n.Logger.Warn("timeout waiting for vote shares", "Epoch", Epoch)
+	}
 }
 
-// handleHelpMsg handles HELP messages
-func (n *Node) handleHelpMsg(m *HELPMsg) {
-	// Recovery mechanism - not implemented in basic version
-	n.Logger.Debug("received HELP", "epoch", m.ID, "proposer", m.Proposer)
+// aggregateThresholdSigLocked aggregates threshold signature shares (caller must hold lock)
+func (n *Node) aggregateThresholdSigLocked(Epoch uint64, proposerID uint64) {
+	if n.broadcastVoteSigs[Epoch] == nil || n.broadcastVoteSigs[Epoch][proposerID] == nil {
+		return
+	}
+
+	sigShares := n.broadcastVoteSigs[Epoch][proposerID]
+	shares := make([][]byte, 0, len(sigShares))
+	for _, share := range sigShares {
+		shares = append(shares, share)
+	}
+
+	// Aggregate shares into threshold signature
+	// For now, we concatenate shares (in real implementation, would use threshold sig scheme)
+	thresholdSig := make([]byte, 0)
+	for _, share := range shares {
+		thresholdSig = append(thresholdSig, share...)
+	}
+
+	if n.thresholdSigs[Epoch] == nil {
+		n.thresholdSigs[Epoch] = make(map[uint64][]byte)
+	}
+	n.thresholdSigs[Epoch][proposerID] = thresholdSig
+
+	n.Logger.Debug("aggregated threshold signature", "Epoch", Epoch, "proposer", proposerID,
+		"sigLen", len(thresholdSig))
 }

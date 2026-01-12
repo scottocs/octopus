@@ -27,6 +27,7 @@ type Node struct {
 	// Provable Broadcast instances (one per epoch, for main broadcast)
 	pbInstances map[uint64]*pb.ProvableBroadcaster
 	pbLock      sync.RWMutex
+	pbListeners map[uint64]bool // track if listener is started for each epoch
 
 	// SMVBA components (epoch -> view -> instance)
 	smvbaPB1Instances map[uint64]map[uint64]*pb.ProvableBroadcaster
@@ -82,6 +83,7 @@ func NewNode(conf *config.Config) *Node {
 
 	n.mvbaInstances = make(map[uint64]*MVBAInstance)
 	n.pbInstances = make(map[uint64]*pb.ProvableBroadcaster)
+	n.pbListeners = make(map[uint64]bool)
 	n.smvbaPB1Instances = make(map[uint64]map[uint64]*pb.ProvableBroadcaster)
 	n.smvbaPB2Instances = make(map[uint64]map[uint64]*pb.ProvableBroadcaster)
 	n.smvbaLEInstances = make(map[uint64]map[uint64]*le.LeaderElection)
@@ -119,9 +121,6 @@ func (n *Node) RunLoop() {
 		// Broadcast this node's block
 		go n.broadcastBlock(epoch, n.Index)
 
-		// Start listeners for this epoch's PB instance
-		go n.startPBListeners(epoch)
-
 		// Wait for epoch to complete
 		<-n.nextEpoch
 	}
@@ -129,23 +128,8 @@ func (n *Node) RunLoop() {
 	// Wait for all blocks to commit
 	n.waitUntilAllBlocksCommitted()
 
-	// Calculate statistics using common method
-	n.Lock.Lock()
-	metrics := n.stats.CalculateMetrics(n.BatchSize)
-	n.Lock.Unlock()
-
-	if metrics.BlockNum == 0 {
-		n.Logger.Warn("no committed blocks; skipping metrics", "rounds", n.roundNumber)
-		return
-	}
-
-	n.Logger.Info("the average", "latency", metrics.Latency, "throughput", metrics.Throughput)
-	n.Logger.Info("the total commit", "block number", metrics.BlockNum, "time", metrics.PastTime)
-
-	n.statisticsFinish <- true
+	n.calculateAndLogStatistics()
 }
-
-// verifySigED25519, IsFaultyNode, StartP2PListen, EstablishP2PConns are now inherited from BaseNode
 
 // waitUntilAllBlocksCommitted waits until all expected blocks are committed
 // For sDumbo, we wait for all epochs to be decided (each epoch commits leader's block)
@@ -177,6 +161,93 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 
 	// Use common wait logic
 	n.WaitUntilCondition(conditionFn, logProgressFn, 100*time.Millisecond, 5*time.Second)
+}
+
+// calculateAndLogStatistics calculates and logs performance metrics
+func (n *Node) calculateAndLogStatistics() {
+	// Call base method for common statistics
+	n.BaseNode.CalculateAndLogStatistics(n.stats, n.BatchSize, n.roundNumber, n.statisticsFinish)
+}
+
+// NewBlock creates a new block for the given epoch
+func (n *Node) NewBlock(epoch uint64) *Block {
+	var batch [][]byte
+	tx := utils.GenerateTX(20)
+	for i := 0; i < n.BatchSize; i++ {
+		batch = append(batch, tx)
+	}
+	timestamp := time.Now().UnixNano()
+	return &Block{
+		Proposer:     n.Name,
+		Transactions: batch,
+		Timestamp:    timestamp,
+		Epoch:        epoch,
+		ProposerID:   n.Index,
+	}
+}
+
+// receiveBlock marks a block as received (via PB)
+func (n *Node) receiveBlock(epoch uint64, block *Block) {
+	n.Lock.Lock()
+	defer n.Lock.Unlock()
+
+	// Ensure maps exist for this epoch
+	if _, exists := n.ledger.Blocks[epoch]; !exists {
+		n.ledger.Blocks[epoch] = make(map[uint64]*Block)
+	}
+	if _, exists := n.ledger.BlockStatus[epoch]; !exists {
+		n.ledger.BlockStatus[epoch] = make(map[uint64]uint8)
+	}
+
+	proposerID := block.ProposerID
+
+	// Store as received if not already stored
+	if _, exists := n.ledger.Blocks[epoch][proposerID]; !exists {
+		n.ledger.Blocks[epoch][proposerID] = block
+		n.ledger.BlockStatus[epoch][proposerID] = BlockStatusReceived
+		//n.Logger.Debug("received block", "epoch", epoch, "proposer", block.Proposer, "proposerID", proposerID)
+	}
+}
+
+// commitBlock commits a block to the ledger
+func (n *Node) commitBlock(epoch uint64, block *Block) {
+	n.Lock.Lock()
+	defer n.Lock.Unlock()
+
+	// Ensure maps exist for this epoch
+	if _, exists := n.ledger.Blocks[epoch]; !exists {
+		n.ledger.Blocks[epoch] = make(map[uint64]*Block)
+	}
+	if _, exists := n.ledger.BlockStatus[epoch]; !exists {
+		n.ledger.BlockStatus[epoch] = make(map[uint64]uint8)
+	}
+
+	proposerID := block.ProposerID
+
+	// Check if already committed
+	if status, exists := n.ledger.BlockStatus[epoch][proposerID]; exists && status == BlockStatusCommitted {
+		return
+	}
+
+	// Store the block
+	n.ledger.Blocks[epoch][proposerID] = block
+	n.ledger.BlockStatus[epoch][proposerID] = BlockStatusCommitted
+
+	// Update ledger heights
+	if n.ledger.HList[proposerID] < epoch+1 {
+		n.ledger.HList[proposerID] = epoch + 1
+	}
+
+	// Update global height to current epoch
+	if n.ledger.H < epoch+1 {
+		n.ledger.H = epoch + 1
+	}
+
+	latency := time.Now().UnixNano() - block.Timestamp
+	n.stats.BlockLatencies = append(n.stats.BlockLatencies, latency)
+	n.stats.CommitTimes = append(n.stats.CommitTimes, time.Now().UnixNano())
+
+	n.Logger.Debug("committed block", "epoch", epoch, "proposer", block.Proposer, "proposerID", proposerID)
 }
 
 // getOrCreateMVBAInstance returns or creates an MVBA instance for the given epoch
@@ -238,86 +309,26 @@ func (n *Node) getOrCreatePBInstance(epoch uint64) *pb.ProvableBroadcaster {
 	)
 
 	n.pbInstances[epoch] = inst
+
+	// Start listeners for this instance if not already started
+	if !n.pbListeners[epoch] {
+		n.pbListeners[epoch] = true
+		valueCh := inst.ReturnValueChan()
+		lockCh := inst.ReturnLockChan()
+
+		// Start listener goroutines
+		go func() {
+			for value := range valueCh {
+				n.onPBValueReceived(epoch, value.Proposer, value.Data)
+			}
+		}()
+
+		go func() {
+			for lock := range lockCh {
+				n.onPBLockReceived(epoch, lock.Proposer, lock.ValueHash, lock.LockSig)
+			}
+		}()
+	}
+
 	return inst
-}
-
-// NewBlock creates a new block for the given epoch
-func (n *Node) NewBlock(epoch uint64) *Block {
-	var batch [][]byte
-	tx := utils.GenerateTX(20)
-	for i := 0; i < n.BatchSize; i++ {
-		batch = append(batch, tx)
-	}
-	timestamp := time.Now().UnixNano()
-	return &Block{
-		Proposer:     n.Name,
-		Transactions: batch,
-		Timestamp:    timestamp,
-		Epoch:        epoch,
-		ProposerID:   n.Index,
-	}
-}
-
-// startPBListeners starts listeners for PB outputs for a given epoch
-func (n *Node) startPBListeners(epoch uint64) {
-	pbInst := n.getOrCreatePBInstance(epoch)
-	valueCh := pbInst.ReturnValueChan()
-	lockCh := pbInst.ReturnLockChan()
-
-	// Use separate goroutines to read value and lock channels continuously
-	go func() {
-		for value := range valueCh {
-			n.onPBValueReceived(epoch, value.Proposer, value.Data)
-		}
-	}()
-
-	go func() {
-		for lock := range lockCh {
-			n.onPBLockReceived(epoch, lock.Proposer, lock.ValueHash, lock.LockSig)
-		}
-	}()
-}
-
-// onPBValueReceived is called when a PB value output is received (moved from msg_handle.go)
-func (n *Node) onPBValueReceived(epoch uint64, proposer string, data []byte) {
-	// Decode and store the received block
-	var block Block
-	if err := utils.Decode(data, &block); err != nil {
-		n.Logger.Error("failed to decode block from PB value", "epoch", epoch, "proposer", proposer, "error", err)
-		return
-	}
-
-	// Store the block as received
-	n.receiveBlock(epoch, &block)
-
-	// Get or create MVBA instance (this function has its own lock)
-	mvbaInst := n.getOrCreateMVBAInstance(epoch)
-
-	// Now acquire lock to update the instance
-	n.mvbaLock.Lock()
-	mvbaInst.PB1ValueReceived[proposer] = true
-	//receivedCount := len(mvbaInst.PB1ValueReceived)
-	n.mvbaLock.Unlock()
-
-	// // Check if we have n-f values
-	// if receivedCount >= n.QuorumNum {
-	// 	n.Logger.Debug("received n-f PB values, ready for SMVBA", "epoch", epoch)
-	// }
-}
-
-// onPBLockReceived is called when a PB lock output is received (moved from msg_handle.go)
-func (n *Node) onPBLockReceived(epoch uint64, proposer string, hash []byte, sig []byte) {
-	// Send FINAL message
-	finalMsg := FINALMsg{
-		Proposer: proposer,
-		ID:       epoch,
-		H_i:      hash,
-		Sigma_i:  sig,
-	}
-
-	if err := n.broadcastFinalMsg(&finalMsg); err != nil {
-		n.Logger.Error("failed to broadcast FINAL", "epoch", epoch, "error", err)
-	}
-
-	//n.Logger.Debug("broadcasted FINAL message", "epoch", epoch, "proposer", proposer)
 }

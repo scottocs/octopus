@@ -294,6 +294,48 @@ func (n *Node) Stop() {
 	}
 }
 
+// calculateAndLogStatistics calculates and logs performance metrics
+func (n *Node) calculateAndLogStatistics() {
+	// Call base method for common statistics
+	n.BaseNode.CalculateAndLogStatistics(n.stats, n.BatchSize, uint64(n.rounds), n.statisticsFinish)
+}
+
+// NewBlock creates a new block for the given epoch
+// Each block contains TX with format "TX_nodeIndex_blockIndex"
+func (n *Node) NewBlock(epoch uint64) *Block {
+	var batch [][]byte
+	// Generate TX with format: TX_nodeIndex_blockIndex
+	txName := fmt.Sprintf("TX_%d_%d", n.Index, epoch)
+	for i := 0; i < n.BatchSize; i++ {
+		batch = append(batch, []byte(txName))
+	}
+	timestamp := time.Now().UnixNano()
+	return &Block{
+		Proposer:     n.Name,
+		Transactions: batch,
+		Timestamp:    timestamp,
+		Epoch:        epoch,
+		ProposerID:   n.Index,
+	}
+}
+
+// NewBlockWithSlot creates a new block for the given Epoch with previous threshold signature
+func (n *Node) NewBlockWithSlot(Epoch uint64, prevThresholdSig []byte) *Block {
+	tx := utils.GenerateTX(20)
+	batch := make([][]byte, n.BatchSize)
+	for i := 0; i < n.BatchSize; i++ {
+		batch[i] = tx
+	}
+	return &Block{
+		Proposer:         n.Name,
+		Transactions:     batch,
+		Timestamp:        time.Now().UnixNano(),
+		Epoch:            Epoch,
+		ProposerID:       n.Index,
+		PrevThresholdSig: prevThresholdSig,
+	}
+}
+
 // receiveBlock stores a received block
 func (n *Node) receiveBlock(epoch uint64, block *Block) {
 	n.Lock.Lock()
@@ -365,105 +407,4 @@ func (n *Node) getOrCreateSMVBAPB2(epoch uint64, view uint64) *pb.ProvableBroadc
 // getOrCreateSMVBALE returns or creates a leader election instance for SMVBA (epoch, view)
 func (n *Node) getOrCreateSMVBALE(epoch uint64, view uint64) *le.LeaderElection {
 	return n.smvbaFactory.GetOrCreateLE(epoch, view)
-}
-
-// NewBlock creates a new block for the given epoch
-// Each block contains TX with format "TX_nodeIndex_blockIndex"
-func (n *Node) NewBlock(epoch uint64) *Block {
-	var batch [][]byte
-	// Generate TX with format: TX_nodeIndex_blockIndex
-	txName := fmt.Sprintf("TX_%d_%d", n.Index, epoch)
-	for i := 0; i < n.BatchSize; i++ {
-		batch = append(batch, []byte(txName))
-	}
-	timestamp := time.Now().UnixNano()
-	return &Block{
-		Proposer:     n.Name,
-		Transactions: batch,
-		Timestamp:    timestamp,
-		Epoch:        epoch,
-		ProposerID:   n.Index,
-	}
-}
-
-// NewBlockWithSlot creates a new block for the given Epoch with previous threshold signature
-func (n *Node) NewBlockWithSlot(Epoch uint64, prevThresholdSig []byte) *Block {
-	tx := utils.GenerateTX(20)
-	batch := make([][]byte, n.BatchSize)
-	for i := 0; i < n.BatchSize; i++ {
-		batch[i] = tx
-	}
-	return &Block{
-		Proposer:         n.Name,
-		Transactions:     batch,
-		Timestamp:        time.Now().UnixNano(),
-		Epoch:            Epoch,
-		ProposerID:       n.Index,
-		PrevThresholdSig: prevThresholdSig,
-	}
-}
-
-// waitForVoteShares waits for 2f+1 VOTE messages using channel notification
-func (n *Node) waitForVoteShares(Epoch uint64) {
-	// Create channel for this Epoch if needed
-	n.broadcastLock.Lock()
-	if n.voteReady[Epoch] == nil {
-		n.voteReady[Epoch] = make(chan struct{}, 1)
-	}
-	voteChan := n.voteReady[Epoch]
-	n.broadcastLock.Unlock()
-
-	// Wait for notification or timeout
-	select {
-	case <-voteChan:
-		n.Logger.Debug("received vote ready signal", "Epoch", Epoch)
-	case <-time.After(5 * time.Second):
-		n.Logger.Warn("timeout waiting for vote shares", "Epoch", Epoch)
-	}
-}
-
-// aggregateThresholdSigLocked aggregates threshold signature shares (caller must hold lock)
-func (n *Node) aggregateThresholdSigLocked(Epoch uint64, proposerID uint64) {
-	if n.broadcastVoteSigs[Epoch] == nil || n.broadcastVoteSigs[Epoch][proposerID] == nil {
-		return
-	}
-
-	sigShares := n.broadcastVoteSigs[Epoch][proposerID]
-	shares := make([][]byte, 0, len(sigShares))
-	for _, share := range sigShares {
-		shares = append(shares, share)
-	}
-
-	// Aggregate shares into threshold signature
-	// For now, we concatenate shares (in real implementation, would use threshold sig scheme)
-	thresholdSig := make([]byte, 0)
-	for _, share := range shares {
-		thresholdSig = append(thresholdSig, share...)
-	}
-
-	if n.thresholdSigs[Epoch] == nil {
-		n.thresholdSigs[Epoch] = make(map[uint64][]byte)
-	}
-	n.thresholdSigs[Epoch][proposerID] = thresholdSig
-
-	n.Logger.Debug("aggregated threshold signature", "Epoch", Epoch, "proposer", proposerID,
-		"sigLen", len(thresholdSig))
-}
-
-// calculateAndLogStatistics calculates and logs performance metrics
-func (n *Node) calculateAndLogStatistics() {
-	// Calculate statistics using common method
-	n.Lock.Lock()
-	metrics := n.stats.CalculateMetrics(n.BatchSize)
-	n.Lock.Unlock()
-
-	if metrics.BlockNum == 0 {
-		n.Logger.Warn("no committed blocks; skipping metrics", "rounds", n.rounds)
-		return
-	}
-
-	n.Logger.Info("the average", "latency", metrics.Latency, "throughput", metrics.Throughput)
-	n.Logger.Info("the total commit", "block number", metrics.BlockNum, "time", metrics.PastTime)
-
-	n.statisticsFinish <- true
 }
