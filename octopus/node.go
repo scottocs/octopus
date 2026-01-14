@@ -85,7 +85,7 @@ func NewNode(conf *config.Config) *Node {
 	// FIXME - avoid magic number and make it configurable
 	n.producerSpace = 20
 	n.producerBroadcastCurHeight = 0
-	n.producerBroadcastMaxHeight = 19 // producerSpace - 1
+	n.producerBroadcastMaxHeight = n.producerSpace - 1
 
 	n.roundNumber = uint64(conf.Round)
 	n.nextHeight = make(chan uint64, 1)
@@ -212,7 +212,7 @@ func (n *Node) calculateAndLogStatistics() {
 // NewBlock creates a new block for the given height and proposer index
 func (n *Node) NewBlock(height uint64, proposerIndex uint64) *Block {
 	var batch [][]byte
-	tx := utils.GenerateTX(20)
+	tx := utils.GenerateTX(200)
 	for i := 0; i < n.BatchSize; i++ {
 		batch = append(batch, tx)
 	}

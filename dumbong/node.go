@@ -319,7 +319,7 @@ func (n *Node) NewBlock(epoch uint64) *Block {
 
 // NewBlockWithSlot creates a new block for the given Epoch with previous threshold signature
 func (n *Node) NewBlockWithSlot(Epoch uint64, prevThresholdSig []byte) *Block {
-	tx := utils.GenerateTX(20)
+	tx := utils.GenerateTX(200)
 	batch := make([][]byte, n.BatchSize)
 	for i := 0; i < n.BatchSize; i++ {
 		batch[i] = tx

@@ -172,7 +172,7 @@ func (n *Node) calculateAndLogStatistics() {
 // NewBlock creates a new block for the given epoch
 func (n *Node) NewBlock(epoch uint64) *Block {
 	var batch [][]byte
-	tx := utils.GenerateTX(20)
+	tx := utils.GenerateTX(200)
 	for i := 0; i < n.BatchSize; i++ {
 		batch = append(batch, tx)
 	}
