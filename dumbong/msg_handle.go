@@ -445,12 +445,17 @@ func (n *Node) aggregateThresholdSigLocked(Epoch uint64, proposerID uint64) {
 		shares = append(shares, share)
 	}
 
-	// Aggregate shares into threshold signature
-	// For now, we concatenate shares (in real implementation, would use threshold sig scheme)
-	thresholdSig := make([]byte, 0)
-	for _, share := range shares {
-		thresholdSig = append(thresholdSig, share...)
+	// Recover the block data to sign
+	if n.receivedBlocks[Epoch] == nil || n.receivedBlocks[Epoch][proposerID] == nil {
+		n.Logger.Error("cannot aggregate threshold sig: block not found", "Epoch", Epoch, "proposerID", proposerID)
+		return
 	}
+	block := n.receivedBlocks[Epoch][proposerID]
+	blockData := []byte(fmt.Sprintf("%v", block.Transactions))
+	blockHash := utils.HashBytes(blockData)
+
+	// Aggregate shares into threshold signature using proper TBLS recovery
+	thresholdSig := sign.AssembleIntactTSPartial(shares, n.TsPublicKey, blockHash, n.QuorumNum, n.NodeNum)
 
 	if n.thresholdSigs[Epoch] == nil {
 		n.thresholdSigs[Epoch] = make(map[uint64][]byte)
