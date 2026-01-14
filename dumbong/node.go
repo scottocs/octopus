@@ -197,7 +197,14 @@ func (n *Node) BroadcastProcess() {
 
 		// Check if we've produced enough blocks (rounds limit)
 		if n.rounds >= 0 && Epoch > uint64(n.rounds) {
-			return
+			// Don't stop immediately - check if all nodes have finished
+			if n.allNodesCompletedRounds() {
+				n.Logger.Info("all nodes completed rounds, stopping broadcast")
+				return
+			}
+			// Continue broadcasting to help other nodes finish
+			// Wait a bit before re-broadcasting to avoid excessive messages
+			time.Sleep(10 * time.Millisecond)
 		}
 
 		// Get previous threshold signature 鍗盻{s-1} if Epoch > 0
@@ -267,6 +274,24 @@ func (n *Node) AgreementProcess() {
 			n.checkAndSignalMVBAReady()
 		}
 	}
+}
+
+// allNodesCompletedRounds checks if all nodes have reached their rounds limit
+func (n *Node) allNodesCompletedRounds() bool {
+	if n.rounds < 0 {
+		return false
+	}
+
+	n.broadcastLock.RLock()
+	defer n.broadcastLock.RUnlock()
+
+	// Check if all proposers have been ordered up to rounds
+	for pid := uint64(0); pid < uint64(n.NodeNum); pid++ {
+		if n.orderedIndices[pid] < uint64(n.rounds) {
+			return false
+		}
+	}
+	return true
 }
 
 // hasCommittedAllBlocks checks if all expected blocks have been committed
