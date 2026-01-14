@@ -212,9 +212,9 @@ func (n *Node) handleBroadcastProposal(m *BroadcastProposalMsg) {
 	// Compute partial signature Σs on received proposal TX_{j,s}
 	sigShare := n.computePartialSignature(m.Block)
 
-	// Send VOTE message carrying Σs to proposer
-	if err := n.broadcastVote(Epoch, proposerID, sigShare); err != nil {
-		n.Logger.Error("failed to broadcast vote", "Epoch", Epoch, "error", err)
+	// Send VOTE message carrying Σs to proposer (unicast, not broadcast)
+	if err := n.sendVoteToProposer(Epoch, proposerID, sigShare); err != nil {
+		n.Logger.Error("failed to send vote to proposer", "Epoch", Epoch, "proposerID", proposerID, "error", err)
 	}
 
 	// Check if ready to start next MVBA: at least n-f broadcasts deliver new transactions
@@ -229,6 +229,11 @@ func (n *Node) handleBroadcastVote(m *BroadcastVoteMsg) {
 
 	Epoch := m.Epoch
 	proposerID := m.ProposerID
+
+	if proposerID != n.Index {
+		n.broadcastLock.Unlock()
+		return
+	}
 
 	// Initialize vote tracking structures
 	if _, exists := n.broadcastVotes[Epoch]; !exists {
@@ -271,7 +276,7 @@ func (n *Node) handleBroadcastVote(m *BroadcastVoteMsg) {
 		// After aggregating threshold signature, check if ready for next MVBA
 		// This is important because the threshold signature might enable progress
 		n.broadcastLock.Unlock()
-		go n.checkAndSignalMVBAReady()
+		//go n.checkAndSignalMVBAReady()
 		return
 	}
 

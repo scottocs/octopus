@@ -222,7 +222,9 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 	}
 	committedRange := fmt.Sprintf("%v->%v", lastFinalSlots, currentFinalSlots)
 
-	n.Logger.Info("completed MVBA output processing", "committedBlocks", committedRange)
+	if n.Index == 0 {
+		n.Logger.Info("completed MVBA output processing", "committedBlocks", committedRange)
+	}
 }
 
 // getBlockToCommit retrieves a block for commitment, preferring fixedTX over receivedBlocks

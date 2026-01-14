@@ -26,15 +26,23 @@ func (n *Node) broadcastProposal(block *Block, prevThresholdSig []byte) error {
 	return n.broadcastMessage(msg, BroadcastProposalTag)
 }
 
-// broadcastVote broadcasts a vote with threshold signature share for a block
-func (n *Node) broadcastVote(Epoch uint64, proposerID uint64, sigShare []byte) error {
+// sendVoteToProposer sends a vote with threshold signature share to the proposer only
+func (n *Node) sendVoteToProposer(Epoch uint64, proposerID uint64, sigShare []byte) error {
 	msg := &BroadcastVoteMsg{
 		Proposer:   n.Name,
 		Epoch:      Epoch,
 		ProposerID: proposerID,
 		SigShare:   sigShare,
 	}
-	return n.broadcastMessage(msg, BroadcastVoteTag)
+	// Get proposer name from cluster index
+	var proposerName string
+	for name, idx := range n.ClusterIndex {
+		if idx == proposerID {
+			proposerName = name
+			break
+		}
+	}
+	return network.SendMessage(msg, BroadcastVoteTag, proposerName, n.PrivateKey, n.ClusterAddr, n.ClusterPort, n.Trans)
 }
 
 // ============================================================================
