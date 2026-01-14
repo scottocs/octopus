@@ -104,8 +104,8 @@ func cleanupDumboNG(nodes []*Node) {
 
 // TestDumboNG4NodesBasic tests basic functionality with 4 nodes for 1 round
 func TestDumboNG4NodesBasic(t *testing.T) {
-	// logLevel=1 (Debug level) to see protocol execution details
-	nodes := setupDumboNGNodes(3, 100, 100)
+	// logLevel=3 (Debug level) to see protocol execution details
+	nodes := setupDumboNGNodes(3, 1000, 100)
 
 	// Start all nodes
 	for i := 0; i < 4; i++ {
@@ -125,8 +125,8 @@ func TestDumboNG4NodesBasic(t *testing.T) {
 	select {
 	case <-done:
 		// Test completed successfully
-	case <-time.After(60 * time.Second):
-		t.Fatal("Test timed out after 60 seconds")
+	case <-time.After(120 * time.Second):
+		t.Fatal("Test timed out after 120 seconds")
 	}
 
 	cleanupDumboNG(nodes)

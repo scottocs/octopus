@@ -531,9 +531,19 @@ func (m *SMVBAManager) sendVoteYes(epoch uint64, leader uint64, v []byte, sigma1
 
 	m.context.Logger.Debug("sending Vote-Yes", "epoch", epoch, "leader", leader)
 
-	digestBytes, err := m.encodeStage2Digest(epoch, 0, leader, v)
+	// Use PB EchoDigest format for Stage2Share (same as LOCK signature)
+	leaderName := m.context.ClusterName[leader]
+	leaderDataSN := epoch*uint64(m.context.NodeNum) + leader
+
+	echoDigest := pb.EchoDigest{
+		Tag:       "LOCK",
+		Proposer:  leaderName,
+		DataSN:    leaderDataSN,
+		ValueHash: v,
+	}
+	digestBytes, err := utils.Encode(echoDigest)
 	if err != nil {
-		m.context.Logger.Error("failed to encode digest for Stage2Share", "epoch", epoch, "error", err)
+		m.context.Logger.Error("failed to encode PB Echo digest for Stage2Share", "epoch", epoch, "error", err)
 		return
 	}
 
@@ -653,8 +663,12 @@ func (m *SMVBAManager) HandleVoteMsg(msg *VOTEMsg, mvbaInst interface{}) {
 	var decidedValue []byte
 	if yesCount >= threshold {
 		stage2Shares := mi.GetAllStage2Shares()
-		for _, share := range stage2Shares {
-			stage2ShareList = append(stage2ShareList, share)
+		// Sort shares by node index to ensure proper TBLS recovery order
+		for i := uint64(0); i < uint64(m.context.NodeNum); i++ {
+			nodeName := m.context.ClusterName[i]
+			if share, exists := stage2Shares[nodeName]; exists {
+				stage2ShareList = append(stage2ShareList, share)
+			}
 		}
 		decidedValue = mi.GetDecidedValue()
 	}
@@ -687,9 +701,19 @@ func (m *SMVBAManager) sendHaltWithAggregation(epoch uint64, leader uint64, v []
 
 	var sigma2 []byte
 	if len(stage2Shares) > 0 {
-		digestBytes, err := m.encodeStage2Digest(epoch, 0, leader, v)
+		// Use PB EchoDigest format for σ2 (same as LOCK signature)
+		leaderName := m.context.ClusterName[leader]
+		leaderDataSN := epoch*uint64(m.context.NodeNum) + leader
+
+		echoDigest := pb.EchoDigest{
+			Tag:       "LOCK",
+			Proposer:  leaderName,
+			DataSN:    leaderDataSN,
+			ValueHash: v,
+		}
+		digestBytes, err := utils.Encode(echoDigest)
 		if err != nil {
-			m.context.Logger.Error("failed to encode digest for σ2 aggregation", "epoch", epoch, "error", err)
+			m.context.Logger.Error("failed to encode PB Echo digest for σ2 aggregation", "epoch", epoch, "error", err)
 			return
 		}
 
@@ -724,6 +748,7 @@ func (m *SMVBAManager) sendHaltWithAggregation(epoch uint64, leader uint64, v []
 
 	m.protocol.CommitBlocksFromWi(epoch, leaderWiData)
 
+	// Signal completion to move to next epoch
 	select {
 	case m.context.NextEpoch <- epoch + 1:
 	default:
@@ -885,6 +910,7 @@ func (m *SMVBAManager) HandleHaltMsg(msg *HALTMsg, mvbaInst interface{}) {
 
 		m.protocol.CommitBlocksFromWi(msg.ID, leaderWiData)
 
+		// Signal completion to move to next epoch
 		select {
 		case m.context.NextEpoch <- msg.ID + 1:
 		default:

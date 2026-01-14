@@ -59,7 +59,7 @@ func (n *Node) PrepareWiData(epoch uint64) ([]byte, error) {
 //	Each block has its own slot index (Block.Epoch), which may differ from MVBA epoch
 func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 	if len(wiData) == 0 {
-		n.Logger.Warn("no Wi data to decode, cannot commit blocks", "epoch", epoch)
+		n.Logger.Debug("no Wi data available, skipping block commit (consensus reached via HALT)", "epoch", epoch)
 		return
 	}
 
