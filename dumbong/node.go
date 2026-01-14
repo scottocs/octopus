@@ -372,6 +372,9 @@ func (n *Node) receiveBlock(epoch uint64, block *Block) {
 	proposerID := n.ClusterIndex[block.Proposer]
 	n.ledger.Blocks[epoch][proposerID] = block
 	n.ledger.BlockStatus[epoch][proposerID] = BlockStatusReceived
+
+	dataSN := epoch*uint64(n.NodeNum) + proposerID
+	n.stats.BroadcastEndTimes[dataSN] = time.Now().UnixNano()
 }
 
 // commitBlock commits a block to the ledger
