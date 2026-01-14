@@ -367,8 +367,13 @@ func (n *Node) checkAndSignalMVBAReady() {
 	// Count how many proposers have new transactions (current_j > ordered_j)
 	// Special case for MVBA epoch 0: count proposers that have current_j == 0 (have slot 0)
 	readyCount := 0
+	currentValues := make([]uint64, n.NodeNum)
+	orderedValues := make([]uint64, n.NodeNum)
+
 	for pid := uint64(0); pid < uint64(n.NodeNum); pid++ {
+		orderedValues[pid] = n.orderedIndices[pid]
 		if certEntry, exists := n.currentCertVector[pid]; exists {
+			currentValues[pid] = certEntry.Current
 			ordered := n.orderedIndices[pid]
 			// For MVBA epoch 0: accept current_j == ordered == 0 (have received slot 0)
 			// For MVBA epoch > 0: require current_j > ordered_j (have new slots)
@@ -388,7 +393,9 @@ func (n *Node) checkAndSignalMVBAReady() {
 	if readyCount >= n.QuorumNum {
 		n.mvbaEpochStarted[n.currentMVBAEpoch] = true
 		n.Logger.Debug("MVBA ready condition met", "mvbaEpoch", n.currentMVBAEpoch,
-			"readyCount", readyCount, "required", n.QuorumNum)
+			"readyCount", readyCount, "required", n.QuorumNum,
+			"current", fmt.Sprintf("%v", currentValues),
+			"ordered", fmt.Sprintf("%v", orderedValues))
 
 		// Send non-blocking signal
 		select {

@@ -95,7 +95,11 @@ func (m *SMVBAManager) StartSMVBA(epoch uint64) {
 	// Prepare Wi data (protocol-specific)
 	data, err := m.protocol.PrepareWiData(epoch)
 	if err != nil {
-		m.context.Logger.Error("failed to prepare Wi data for SMVBA", "epoch", epoch, "error", err)
+		m.context.Logger.Warn("skipping SMVBA due to insufficient progress", "epoch", epoch, "error", err)
+		// Reset status to allow retry later
+		m.context.MVBALock.Lock()
+		mi.SetStatus(MVBAStatusInit)
+		m.context.MVBALock.Unlock()
 		return
 	}
 

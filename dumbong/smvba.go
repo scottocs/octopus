@@ -29,9 +29,29 @@ func (n *Node) PrepareWiData(epoch uint64) ([]byte, error) {
 	// Build current-cert vector to pass to MVBA
 	// current-cert = [(current_1, digest_1, Σ_1), ..., (current_n, digest_n, Σ_n)]
 	certVector := make([]*CertEntry, n.NodeNum)
+	currentValues := make([]uint64, n.NodeNum)
+	orderedValues := make([]uint64, n.NodeNum)
+	progressCount := 0 // Count nodes with new data
+
 	for i := 0; i < n.NodeNum; i++ {
+		ordered := n.orderedIndices[uint64(i)]
+		orderedValues[i] = ordered
+
 		if entry, exists := n.currentCertVector[uint64(i)]; exists {
 			certVector[i] = entry
+			currentValues[i] = entry.Current
+			// Check if this node has new data
+			// For MVBA epoch 0: accept current == ordered == 0 (have received slot 0)
+			// For MVBA epoch > 0: require current > ordered (have new slots)
+			if epoch == 0 {
+				if entry.Current >= ordered {
+					progressCount++
+				}
+			} else {
+				if entry.Current > ordered {
+					progressCount++
+				}
+			}
 		} else {
 			// Initialize with zero values if not present
 			certVector[i] = &CertEntry{
@@ -39,7 +59,20 @@ func (n *Node) PrepareWiData(epoch uint64) ([]byte, error) {
 				Digest:       []byte{},
 				ThresholdSig: []byte{},
 			}
+			currentValues[i] = 0
 		}
+	}
+
+	// Check if we have enough nodes with progress (at least n-f)
+	// This prevents starting MVBA with stale data
+	if progressCount < n.QuorumNum {
+		n.Logger.Debug("insufficient progress for MVBA, skipping",
+			"epoch", epoch,
+			"progressCount", progressCount,
+			"required", n.QuorumNum,
+			"current", fmt.Sprintf("%v", currentValues),
+			"ordered", fmt.Sprintf("%v", orderedValues))
+		return nil, fmt.Errorf("insufficient progress: only %d/%d nodes have new data", progressCount, n.QuorumNum)
 	}
 
 	// Encode current-cert vector
@@ -48,7 +81,11 @@ func (n *Node) PrepareWiData(epoch uint64) ([]byte, error) {
 		return nil, fmt.Errorf("failed to encode current-cert vector: %w", err)
 	}
 
-	n.Logger.Debug("prepared current-cert data for MVBA", "epoch", epoch)
+	n.Logger.Debug("prepared current-cert data for MVBA",
+		"epoch", epoch,
+		"progressCount", progressCount,
+		"current", fmt.Sprintf("%v", currentValues),
+		"ordered", fmt.Sprintf("%v", orderedValues))
 	return data, nil
 }
 

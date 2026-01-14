@@ -1,7 +1,6 @@
 package dumbong
 
 import (
-	"fmt"
 	"sync"
 	"time"
 
@@ -251,9 +250,32 @@ func (n *Node) AgreementProcess() {
 			// Start SMVBA for current MVBA epoch
 			mvbaEpoch := n.currentMVBAEpoch
 
-			n.Logger.Debug("starting SMVBA for MVBA epoch", "mvbaEpoch", mvbaEpoch)
+			n.Logger.Debug("attempting to start SMVBA for MVBA epoch", "mvbaEpoch", mvbaEpoch)
 
 			n.startSMVBA(mvbaEpoch)
+
+			// Check if SMVBA was actually started (status changed from Init)
+			mvbaInst := n.getOrCreateMVBAInstance(mvbaEpoch)
+			n.mvbaLock.RLock()
+			wasSkipped := mvbaInst.Status == MVBAStatusInit
+			n.mvbaLock.RUnlock()
+
+			if wasSkipped {
+				// SMVBA was skipped due to insufficient progress
+				// Reset the epoch started flag and wait briefly before rechecking
+				n.broadcastLock.Lock()
+				n.mvbaEpochStarted[mvbaEpoch] = false
+				n.broadcastLock.Unlock()
+
+				n.Logger.Debug("SMVBA was skipped, will retry shortly", "mvbaEpoch", mvbaEpoch)
+
+				// Wait a bit for new proposals to arrive
+				time.Sleep(10 * time.Millisecond)
+
+				// Recheck ready condition
+				n.checkAndSignalMVBAReady()
+				continue
+			}
 
 			// Wait for this MVBA epoch to complete
 			<-n.nextEpoch
@@ -321,25 +343,6 @@ func (n *Node) Stop() {
 func (n *Node) calculateAndLogStatistics() {
 	// Call base method for common statistics
 	n.BaseNode.CalculateAndLogStatistics(n.stats, n.BatchSize, uint64(n.rounds), n.statisticsFinish)
-}
-
-// NewBlock creates a new block for the given epoch
-// Each block contains TX with format "TX_nodeIndex_blockIndex"
-func (n *Node) NewBlock(epoch uint64) *Block {
-	var batch [][]byte
-	// Generate TX with format: TX_nodeIndex_blockIndex
-	txName := fmt.Sprintf("TX_%d_%d", n.Index, epoch)
-	for i := 0; i < n.BatchSize; i++ {
-		batch = append(batch, []byte(txName))
-	}
-	timestamp := time.Now().UnixNano()
-	return &Block{
-		Proposer:     n.Name,
-		Transactions: batch,
-		Timestamp:    timestamp,
-		Epoch:        epoch,
-		ProposerID:   n.Index,
-	}
 }
 
 // NewBlockWithSlot creates a new block for the given Epoch with previous threshold signature
