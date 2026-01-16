@@ -56,6 +56,9 @@ type AsynchronousBinaryAgreement struct {
 	f int
 	t int // threshold for TS: typically n-f (n=3f+1)
 
+	// crypto control
+	useThresholdCrypto bool
+
 	// keys
 	edPriv ed25519.PrivateKey
 	tsPub  *share.PubPoly
@@ -120,6 +123,7 @@ func NewABA(
 	edPriv ed25519.PrivateKey,
 	tsPub *share.PubPoly,
 	tsPriv *share.PriShare,
+	useThresholdCrypto bool,
 ) *AsynchronousBinaryAgreement {
 	return &AsynchronousBinaryAgreement{
 		name:         name,
@@ -132,27 +136,28 @@ func NewABA(
 		n:            n,
 		f:            f,
 		// REVIEW - threshold signature quorum number
-		t:              t,
-		edPriv:         edPriv,
-		tsPub:          tsPub,
-		tsPriv:         tsPriv,
-		decideCh:       make(chan Decision),
-		round:          make(map[ABAInstanceID]uint64),
-		est:            make(map[ABAInstanceID]bool),
-		decided:        make(map[ABAInstanceID]bool),
-		decisionOnce:   make(map[ABAInstanceID]*sync.Once),
-		bvalFrom:       make(map[ABAInstanceID]map[uint64]map[bool]map[string]bool),
-		bvalSent:       make(map[ABAInstanceID]map[uint64]map[bool]bool),
-		binValues:      make(map[ABAInstanceID]map[uint64]map[bool]bool),
-		auxFromSender:  make(map[ABAInstanceID]map[uint64]map[string]bool),
-		auxValues:      make(map[ABAInstanceID]map[uint64]map[bool]bool),
-		auxSent:        make(map[ABAInstanceID]map[uint64]bool),
-		confFromSender: make(map[ABAInstanceID]map[uint64]map[string]bool),
-		confValues:     make(map[ABAInstanceID]map[uint64]map[bool]bool),
-		confSent:       make(map[ABAInstanceID]map[uint64]bool),
-		coinContainer:  make(map[ABAInstanceID]map[uint64]*utils.CommonCoinContainer),
-		coinBit:        make(map[ABAInstanceID]map[uint64]byte),
-		coinReady:      make(map[ABAInstanceID]map[uint64]bool),
+		t:                  t,
+		edPriv:             edPriv,
+		tsPub:              tsPub,
+		tsPriv:             tsPriv,
+		useThresholdCrypto: useThresholdCrypto,
+		decideCh:           make(chan Decision),
+		round:              make(map[ABAInstanceID]uint64),
+		est:                make(map[ABAInstanceID]bool),
+		decided:            make(map[ABAInstanceID]bool),
+		decisionOnce:       make(map[ABAInstanceID]*sync.Once),
+		bvalFrom:           make(map[ABAInstanceID]map[uint64]map[bool]map[string]bool),
+		bvalSent:           make(map[ABAInstanceID]map[uint64]map[bool]bool),
+		binValues:          make(map[ABAInstanceID]map[uint64]map[bool]bool),
+		auxFromSender:      make(map[ABAInstanceID]map[uint64]map[string]bool),
+		auxValues:          make(map[ABAInstanceID]map[uint64]map[bool]bool),
+		auxSent:            make(map[ABAInstanceID]map[uint64]bool),
+		confFromSender:     make(map[ABAInstanceID]map[uint64]map[string]bool),
+		confValues:         make(map[ABAInstanceID]map[uint64]map[bool]bool),
+		confSent:           make(map[ABAInstanceID]map[uint64]bool),
+		coinContainer:      make(map[ABAInstanceID]map[uint64]*utils.CommonCoinContainer),
+		coinBit:            make(map[ABAInstanceID]map[uint64]byte),
+		coinReady:          make(map[ABAInstanceID]map[uint64]bool),
 		logger: hclog.New(&hclog.LoggerOptions{
 			Name:   abaName,
 			Output: hclog.DefaultOutput,
@@ -233,7 +238,7 @@ func (a *AsynchronousBinaryAgreement) ensureInstanceRound(id ABAInstanceID, r ui
 		a.coinContainer[id] = make(map[uint64]*utils.CommonCoinContainer)
 	}
 	if _, ok := a.coinContainer[id][r]; !ok {
-		a.coinContainer[id][r] = utils.NewCommonCoinContainer(a.t, a.n, a.tsPub)
+		a.coinContainer[id][r] = utils.NewCommonCoinContainer(a.t, a.n, a.tsPub, a.useThresholdCrypto)
 	}
 	if _, ok := a.coinBit[id]; !ok {
 		a.coinBit[id] = make(map[uint64]byte)
@@ -330,7 +335,15 @@ func (a *AsynchronousBinaryAgreement) broadcastCOINShare(id ABAInstanceID, r uin
 	// create TS partial over common coin message
 	instanceID := fmt.Sprintf("%d|%d", id.Start, id.End)
 	coinMsg := utils.ComputeCommonCoinMessage(instanceID, r)
-	part := sign.SignTSPartial(a.tsPriv, coinMsg)
+
+	var part []byte
+	if a.useThresholdCrypto {
+		part = sign.SignTSPartial(a.tsPriv, coinMsg)
+	} else {
+		// Simulation mode: use dummy signature
+		part = []byte("dummy_coin_share")
+	}
+
 	msg := COINSHAREMsg{Abaname: a.abaName, Sender: a.name, Start: id.Start, End: id.End, Round: r, PartialSig: part}
 	_ = a.broadcast("COINSHARE", msg)
 

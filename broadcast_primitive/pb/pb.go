@@ -77,6 +77,9 @@ type ProvableBroadcaster struct {
 	tsPub  *share.PubPoly
 	tsPriv *share.PriShare
 
+	// crypto control
+	useThresholdCrypto bool
+
 	lock sync.Mutex
 
 	valueHandled   map[uint64]map[string]bool
@@ -106,6 +109,7 @@ func NewPBer(
 	f, n, logLevel int,
 	tsPub *share.PubPoly,
 	tsPriv *share.PriShare,
+	useThresholdCrypto bool,
 ) *ProvableBroadcaster {
 	threshold := 2*f + 1
 	if threshold > n {
@@ -126,6 +130,7 @@ func NewPBer(
 		threshold:            threshold,
 		tsPub:                tsPub,
 		tsPriv:               tsPriv,
+		useThresholdCrypto:   useThresholdCrypto,
 		valueHandled:         make(map[uint64]map[string]bool),
 		valueDelivered:       make(map[uint64]map[string]bool),
 		lockDelivered:        make(map[uint64]map[string]bool),
@@ -324,14 +329,20 @@ func (p *ProvableBroadcaster) HandlePBEchoMsg(msg *ECHOMsg) error {
 		return err
 	}
 
-	finalSig := sign.AssembleIntactTSPartial(partials, p.tsPub, digestBytes, p.threshold, p.n)
-	ok, verr := sign.VerifyTS(p.tsPub, digestBytes, finalSig)
-	if verr != nil || !ok {
-		p.resetLockState(msg.DataSN, msg.Proposer)
-		if verr != nil {
-			return verr
+	var finalSig []byte
+	if p.useThresholdCrypto {
+		finalSig = sign.AssembleIntactTSPartial(partials, p.tsPub, digestBytes, p.threshold, p.n)
+		ok, verr := sign.VerifyTS(p.tsPub, digestBytes, finalSig)
+		if verr != nil || !ok {
+			p.resetLockState(msg.DataSN, msg.Proposer)
+			if verr != nil {
+				return verr
+			}
+			return errors.New("invalid lock threshold signature")
 		}
-		return errors.New("invalid lock threshold signature")
+	} else {
+		// Simulation mode: use dummy signature
+		finalSig = []byte("dummy_pb_lock_sig")
 	}
 
 	out := LockOutput{
@@ -347,9 +358,6 @@ func (p *ProvableBroadcaster) HandlePBEchoMsg(msg *ECHOMsg) error {
 }
 
 func (p *ProvableBroadcaster) sendEcho(priKey ed25519.PrivateKey, proposer string, dataSN uint64, valueHash []byte) error {
-	if p.tsPriv == nil {
-		return errors.New("ts private key not set")
-	}
 	msgType, ok := p.msgTypes["ECHO"]
 	if !ok {
 		return errors.New("type of 'ECHO' is not defined")
@@ -359,7 +367,17 @@ func (p *ProvableBroadcaster) sendEcho(priKey ed25519.PrivateKey, proposer strin
 	if err != nil {
 		return err
 	}
-	partialSig := sign.SignTSPartial(p.tsPriv, digestBytes)
+
+	var partialSig []byte
+	if p.useThresholdCrypto {
+		if p.tsPriv == nil {
+			return errors.New("ts private key not set")
+		}
+		partialSig = sign.SignTSPartial(p.tsPriv, digestBytes)
+	} else {
+		// Simulation mode: use dummy signature
+		partialSig = []byte("dummy_pb_echo_sig")
+	}
 
 	echo := ECHOMsg{
 		Pbname:   p.pbName,

@@ -89,19 +89,21 @@ func (c *CommonCoin) GetCoinAt(index int) byte {
 
 // CommonCoinContainer collects partial signatures and reconstructs the intact signature.
 type CommonCoinContainer struct {
-	mu       sync.Mutex
-	t, n     int
-	pub      *share.PubPoly
-	partials map[string][]byte // sender -> partial signature bytes
+	mu                 sync.Mutex
+	t, n               int
+	pub                *share.PubPoly
+	partials           map[string][]byte // sender -> partial signature bytes
+	useThresholdCrypto bool              // whether to use threshold crypto (if false, use simulation)
 }
 
 // NewCommonCoinContainer creates a new container with threshold params and public key.
-func NewCommonCoinContainer(t, n int, pub *share.PubPoly) *CommonCoinContainer {
+func NewCommonCoinContainer(t, n int, pub *share.PubPoly, useThresholdCrypto bool) *CommonCoinContainer {
 	return &CommonCoinContainer{
-		t:        t,
-		n:        n,
-		pub:      pub,
-		partials: make(map[string][]byte),
+		t:                  t,
+		n:                  n,
+		pub:                pub,
+		partials:           make(map[string][]byte),
+		useThresholdCrypto: useThresholdCrypto,
 	}
 }
 
@@ -134,27 +136,39 @@ func (cc *CommonCoinContainer) ReconstructSignatureAndVerify(msg []byte) ([]byte
 	}
 	cc.mu.Unlock()
 
-	var (
-		intact   []byte
-		panicErr error
-	)
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				panicErr = fmt.Errorf("failed to assemble threshold signature: %v", r)
-			}
+	// Simulation mode: generate random value based on message
+	if !cc.useThresholdCrypto {
+		// Generate deterministic random value from message for common coin
+		h := sha256.Sum256(msg)
+		return h[:], nil
+	}
+
+	var intact []byte
+	if cc.useThresholdCrypto {
+		var panicErr error
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					panicErr = fmt.Errorf("failed to assemble threshold signature: %v", r)
+				}
+			}()
+			intact = sign.AssembleIntactTSPartial(parts, cc.pub, msg, cc.t, cc.n)
 		}()
-		intact = sign.AssembleIntactTSPartial(parts, cc.pub, msg, cc.t, cc.n)
-	}()
-	if panicErr != nil {
-		return nil, panicErr
-	}
-	ok, err := sign.VerifyTS(cc.pub, msg, intact)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, errors.New("reconstructed signature failed verification")
+		if panicErr != nil {
+			return nil, panicErr
+		}
+		ok, err := sign.VerifyTS(cc.pub, msg, intact)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, errors.New("reconstructed signature failed verification")
+		}
+	} else {
+		// Simulation mode: generate deterministic random value from message digest
+		// This ensures all nodes derive the same "random" common coin value
+		hash := sha256.Sum256(msg)
+		intact = hash[:]
 	}
 	return intact, nil
 }
@@ -165,7 +179,12 @@ func ComputeCommonCoinMessage(instanceID string, round uint64) []byte {
 }
 
 // SignCommonCoinShare creates a partial threshold signature for the coin message using a private share.
-func SignCommonCoinShare(priv *share.PriShare, coinMsg []byte) ([]byte, error) {
+func SignCommonCoinShare(priv *share.PriShare, coinMsg []byte, useThresholdCrypto bool) ([]byte, error) {
+	// Simulation mode: return dummy signature
+	if !useThresholdCrypto {
+		return []byte("dummy_coin_share"), nil
+	}
+
 	if priv == nil {
 		return nil, errors.New("nil private share")
 	}

@@ -18,6 +18,8 @@ import (
 type Node struct {
 	*base.BaseNode // Embedded base node with common fields
 
+	useThresholdCrypto bool // whether to use threshold crypto
+
 	ledger *Ledger
 
 	rounds       int    // number of blocks each node should produce
@@ -95,7 +97,8 @@ func NewNode(conf *config.Config) *Node {
 	baseNode.ReflectedTypesMap = reflectedTypesMap
 
 	n := Node{
-		BaseNode: baseNode,
+		BaseNode:           baseNode,
+		useThresholdCrypto: conf.UseThresholdCrypto,
 	}
 
 	// Initialize protocol-specific fields
@@ -141,6 +144,7 @@ func NewNode(conf *config.Config) *Node {
 		LogLevel:             int(n.Logger.GetLevel()),
 		TsPublicKey:          conf.TsPublicKey,
 		TsPrivateKey:         conf.TsPrivateKey,
+		UseThresholdCrypto:   conf.UseThresholdCrypto,
 	}
 	n.smvbaFactory = smvba.NewSMVBAComponentFactory(smvbaConfig, smvbaPb1MsgType, smvbaPb2MsgType, smvbaLeMsgType)
 
@@ -197,7 +201,7 @@ func (n *Node) BroadcastProcess() {
 		// Check if we've produced enough blocks (rounds limit)
 		if n.rounds >= 0 && Epoch > uint64(n.rounds) {
 			// Don't stop immediately - check if all nodes have finished
-			if n.allNodesCompletedRounds() {
+			if n.hasCommittedAllBlocks() {
 				n.Logger.Info("all nodes completed rounds, stopping broadcast")
 				return
 			}
@@ -298,24 +302,6 @@ func (n *Node) AgreementProcess() {
 	}
 }
 
-// allNodesCompletedRounds checks if all nodes have reached their rounds limit
-func (n *Node) allNodesCompletedRounds() bool {
-	if n.rounds < 0 {
-		return false
-	}
-
-	n.broadcastLock.RLock()
-	defer n.broadcastLock.RUnlock()
-
-	// Check if all proposers have been ordered up to rounds
-	for pid := uint64(0); pid < uint64(n.NodeNum); pid++ {
-		if n.orderedIndices[pid] < uint64(n.rounds) {
-			return false
-		}
-	}
-	return true
-}
-
 // hasCommittedAllBlocks checks if all expected blocks have been committed
 // For Dumbo-NG, we expect (rounds + 1) * NodeNum blocks total
 func (n *Node) hasCommittedAllBlocks() bool {
@@ -324,7 +310,7 @@ func (n *Node) hasCommittedAllBlocks() bool {
 		return false
 	}
 
-	expectedBlocks := (n.rounds + 1) * n.NodeNum
+	expectedBlocks := (n.rounds) * n.NodeNum
 
 	n.Lock.RLock()
 	defer n.Lock.RUnlock()

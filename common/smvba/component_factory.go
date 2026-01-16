@@ -24,6 +24,7 @@ type ComponentConfig struct {
 	LogLevel             int
 	TsPublicKey          *share.PubPoly
 	TsPrivateKey         *share.PriShare
+	UseThresholdCrypto   bool // whether to use threshold signatures
 }
 
 // SMVBAComponentFactory manages the creation and storage of SMVBA components (PB1, PB2, LE)
@@ -88,6 +89,7 @@ func (f *SMVBAComponentFactory) GetOrCreatePB1(epoch uint64, view uint64) *pb.Pr
 		faultTolerance, f.config.NodeNum, f.config.LogLevel,
 		f.config.TsPublicKey,
 		f.config.TsPrivateKey,
+		f.config.UseThresholdCrypto,
 	)
 
 	f.pb1Instances[epoch][view] = inst
@@ -122,6 +124,7 @@ func (f *SMVBAComponentFactory) GetOrCreatePB2(epoch uint64, view uint64) *pb.Pr
 		faultTolerance, f.config.NodeNum, f.config.LogLevel,
 		f.config.TsPublicKey,
 		f.config.TsPrivateKey,
+		f.config.UseThresholdCrypto,
 	)
 
 	f.pb2Instances[epoch][view] = inst
@@ -156,6 +159,7 @@ func (f *SMVBAComponentFactory) GetOrCreateLE(epoch uint64, view uint64) *le.Lea
 		faultTolerance, f.config.NodeNum, f.config.LogLevel,
 		f.config.TsPublicKey,
 		f.config.TsPrivateKey,
+		f.config.UseThresholdCrypto,
 	)
 
 	f.leInstances[epoch][view] = inst

@@ -53,6 +53,9 @@ type ConsistentBroadcaster struct {
 	f int
 	t int // threshold parameter for TS (t=n-f assume n=3f+1)
 
+	// crypto control
+	useThresholdCrypto bool
+
 	// threshold signature keys
 	tsPub  *share.PubPoly
 	tsPriv *share.PriShare
@@ -81,6 +84,7 @@ func NewCBCer(name, cbcName, addrWithPort string,
 	f, n, t, logLevel int,
 	tsPub *share.PubPoly,
 	tsPriv *share.PriShare,
+	useThresholdCrypto bool,
 ) *ConsistentBroadcaster {
 	return &ConsistentBroadcaster{
 		name:                 name,
@@ -94,14 +98,15 @@ func NewCBCer(name, cbcName, addrWithPort string,
 		f:                    f,
 		n:                    n,
 		// REVIEW - threshold signature quorum number
-		t:              t,
-		tsPub:          tsPub,
-		tsPriv:         tsPriv,
-		echoSigs:       make(map[uint64]map[string][][]byte),
-		echoFromSender: make(map[uint64]map[string]map[string]bool),
-		valCache:       make(map[uint64]map[string][]byte),
-		finalSent:      make(map[uint64]map[string]bool),
-		delivered:      make(map[uint64]map[string]bool),
+		t:                  t,
+		tsPub:              tsPub,
+		tsPriv:             tsPriv,
+		useThresholdCrypto: useThresholdCrypto,
+		echoSigs:           make(map[uint64]map[string][][]byte),
+		echoFromSender:     make(map[uint64]map[string]map[string]bool),
+		valCache:           make(map[uint64]map[string][]byte),
+		finalSent:          make(map[uint64]map[string]bool),
+		delivered:          make(map[uint64]map[string]bool),
 		logger: hclog.New(&hclog.LoggerOptions{
 			Name:   cbcName,
 			Output: hclog.DefaultOutput,
@@ -200,11 +205,17 @@ func (c *ConsistentBroadcaster) HandleCBCValMsg(priKey ed25519.PrivateKey, msg *
 	if err != nil {
 		return err
 	}
-	// create TS partial signature
-	if c.tsPriv == nil {
-		return errors.New("ts private key not set")
+	// create TS partial signature or dummy value
+	var parSig []byte
+	if c.useThresholdCrypto {
+		if c.tsPriv == nil {
+			return errors.New("ts private key not set")
+		}
+		parSig = sign.SignTSPartial(c.tsPriv, digestBytes)
+	} else {
+		// Simulation mode: use dummy signature
+		parSig = []byte("dummy_cbc_echo_sig")
 	}
-	parSig := sign.SignTSPartial(c.tsPriv, digestBytes)
 
 	echo := ECHOMsg{
 		Cbcname:    c.cbcName,
@@ -291,20 +302,27 @@ func (c *ConsistentBroadcaster) HandleCBCEchoMsg(priKey ed25519.PrivateKey, msg 
 		c.lock.Unlock()
 	}
 
+	// Compute digest for threshold signature
 	digestBytes, err := c.echoDigestBytes(msg.Proposer, msg.DataSN, data)
 	if err != nil {
 		resetFinalSent()
 		return err
 	}
 
-	intact := sign.AssembleIntactTSPartial(partials, c.tsPub, digestBytes, c.t, c.n)
-	ok, verr := sign.VerifyTS(c.tsPub, digestBytes, intact)
-	if verr != nil || !ok {
-		resetFinalSent()
-		if verr != nil {
-			return verr
+	var intact []byte
+	if c.useThresholdCrypto {
+		intact = sign.AssembleIntactTSPartial(partials, c.tsPub, digestBytes, c.t, c.n)
+		ok, verr := sign.VerifyTS(c.tsPub, digestBytes, intact)
+		if verr != nil || !ok {
+			resetFinalSent()
+			if verr != nil {
+				return verr
+			}
+			return errors.New("failed to verify assembled TS signature")
 		}
-		return errors.New("failed to verify assembled TS signature")
+	} else {
+		// Simulation mode: use dummy signature
+		intact = []byte("dummy_cbc_final_sig")
 	}
 
 	c.logger.Debug("broadcast FINAL for", "DataSN", msg.DataSN, "proposer", msg.Proposer)
@@ -358,18 +376,21 @@ func (c *ConsistentBroadcaster) HandleCBCFinalMsg(msg *FINALMsg) error {
 		return nil // Silently ignore messages for other instances
 	}
 
-	// verify TS signature over the same digest
+	// Compute digest for threshold signature verification
 	digestBytes, err := c.echoDigestBytes(msg.Proposer, msg.DataSN, msg.Data)
 	if err != nil {
-		c.logger.Error("failed to get digest bytes for FINALMsg", "error", err)
 		return err
 	}
 
-	ok, verr := sign.VerifyTS(c.tsPub, digestBytes, msg.FinalSig)
-	if verr != nil || !ok {
-		c.logger.Error("failed to verify FINAL threshold signature", "error", verr)
-		return errors.New("invalid FINAL threshold signature")
+	// verify TS signature over the same digest
+	if c.useThresholdCrypto {
+		ok, verr := sign.VerifyTS(c.tsPub, digestBytes, msg.FinalSig)
+		if verr != nil || !ok {
+			c.logger.Error("failed to verify FINAL threshold signature", "error", verr)
+			return errors.New("invalid FINAL threshold signature")
+		}
 	}
+	// In simulation mode, skip verification
 
 	c.lock.Lock()
 	c.ensureMaps(msg.DataSN, msg.Proposer)

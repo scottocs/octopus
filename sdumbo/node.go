@@ -17,6 +17,8 @@ import (
 type Node struct {
 	*base.BaseNode // Embedded base node with common fields
 
+	useThresholdCrypto bool // whether to use threshold crypto
+
 	ledger      *Ledger
 	roundNumber uint64 // the number of rounds (epochs) the protocol will run
 
@@ -74,7 +76,8 @@ func NewNode(conf *config.Config) *Node {
 	baseNode.ReflectedTypesMap = reflectedTypesMap
 
 	n := Node{
-		BaseNode: baseNode,
+		BaseNode:           baseNode,
+		useThresholdCrypto: conf.UseThresholdCrypto,
 	}
 
 	// Initialize protocol-specific fields
@@ -101,6 +104,7 @@ func NewNode(conf *config.Config) *Node {
 		LogLevel:             int(n.Logger.GetLevel()),
 		TsPublicKey:          conf.TsPublicKey,
 		TsPrivateKey:         conf.TsPrivateKey,
+		UseThresholdCrypto:   conf.UseThresholdCrypto,
 	}
 	n.smvbaFactory = smvba.NewSMVBAComponentFactory(smvbaConfig, smvbaPb1MsgType, smvbaPb2MsgType, smvbaLeMsgType)
 
@@ -138,7 +142,7 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 		return
 	}
 
-	expectedEpochs := int(n.roundNumber + 1)
+	expectedEpochs := int(n.roundNumber)
 
 	// Condition check function - check committed blocks count
 	conditionFn := func() bool {
@@ -307,6 +311,7 @@ func (n *Node) getOrCreatePBInstance(epoch uint64) *pb.ProvableBroadcaster {
 		f, n.NodeNum, int(n.Logger.GetLevel()),
 		n.TsPublicKey,
 		n.TsPrivateKey,
+		n.useThresholdCrypto,
 	)
 
 	n.pbInstances[epoch] = inst

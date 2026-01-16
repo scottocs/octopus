@@ -98,7 +98,7 @@ func TestLeaderElection4Nodes(t *testing.T) {
 		_ = pub
 		pris[i] = pri
 		les[i] = NewLeaderElection(nodeNames[i], "test-le-"+nodeNames[i], addrs[i], clusterAddr, clusterPort, clusterAddrWithPorts,
-			leMsgTypes, transports[i], f, n, 1, tsPub, shares[i])
+			leMsgTypes, transports[i], f, n, 1, tsPub, shares[i], true)
 		startLEDispatcher(t, ctx, les[i], transports[i])
 	}
 

@@ -118,7 +118,7 @@ func TestPB4Nodes(t *testing.T) {
 		pri, _ := sign.GenED25519Keys()
 		pris[i] = pri
 		pbers[i] = NewPBer(nodeNames[i], "test-pb-"+nodeNames[i], addrs[i], clusterAddr, clusterPort, clusterAddrWithPorts,
-			pbMsgTypes, transports[i], f, n, 1, tsPub, shares[i])
+			pbMsgTypes, transports[i], f, n, 1, tsPub, shares[i], true)
 		startPBDispatcher(t, ctx, pbers[i], transports[i], pri)
 	}
 
@@ -227,7 +227,7 @@ func TestPB4NodesParallel(t *testing.T) {
 		pri, _ := sign.GenED25519Keys()
 		pris[i] = pri
 		pbers[i] = NewPBer(nodeNames[i], "test-pb-"+nodeNames[i], addrs[i], clusterAddr, clusterPort, clusterAddrWithPorts,
-			pbMsgTypes, transports[i], f, n, 1, tsPub, shares[i])
+			pbMsgTypes, transports[i], f, n, 1, tsPub, shares[i], true)
 		startPBDispatcher(t, ctx, pbers[i], transports[i], pri)
 	}
 

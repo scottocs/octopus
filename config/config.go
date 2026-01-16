@@ -20,7 +20,7 @@ import (
 type Config struct {
 	Name                 string
 	MaxPool              int
-	ClusterIndex         map[string]int // map from name to proposer index
+	ClusterIndex         map[string]int    // map from name to proposer index
 	ClusterAddr          map[string]string // map from name to address
 	ClusterPort          map[string]int    // map from name to port
 	ClusterAddrWithPorts map[string]uint8
@@ -35,11 +35,12 @@ type Config struct {
 	BatchSize            int
 	Round                int
 	Protocol             string
+	UseThresholdCrypto   bool // whether to use threshold signatures (default: true)
 }
 
 // NewConfig creates a new variable of type Config for test
 func New(name string, maxPool int, clusterIndex map[string]int, clusterAddr map[string]string, clusterPort map[string]int,
-	rpcPort map[string]int, clusterAddrWithPorts map[string]uint8, rpcAddrWithPorts map[string]uint8, publicKeyMap map[string]ed25519.PublicKey, privateKey ed25519.PrivateKey, tsPublicKey *share.PubPoly, tsPrivateKey *share.PriShare, logLevel int, isFaulty bool, batchSize int, round int) *Config {
+	rpcPort map[string]int, clusterAddrWithPorts map[string]uint8, rpcAddrWithPorts map[string]uint8, publicKeyMap map[string]ed25519.PublicKey, privateKey ed25519.PrivateKey, tsPublicKey *share.PubPoly, tsPrivateKey *share.PriShare, logLevel int, isFaulty bool, batchSize int, round int, useThresholdCrypto bool) *Config {
 	return &Config{
 		Name:                 name,
 		MaxPool:              maxPool,
@@ -57,6 +58,7 @@ func New(name string, maxPool int, clusterIndex map[string]int, clusterAddr map[
 		IsFaulty:             isFaulty,
 		BatchSize:            batchSize,
 		Round:                round,
+		UseThresholdCrypto:   useThresholdCrypto,
 	}
 }
 
@@ -103,16 +105,22 @@ func LoadConfig(configPrefix, configName string) (*Config, error) {
 	}
 
 	conf := &Config{
-		Name:         viperConfig.GetString("name"),
-		MaxPool:      viperConfig.GetInt("max_pool"),
-		PrivateKey:   privKeyED,
-		TsPublicKey:  tsPubKey,
-		TsPrivateKey: tsShareKey,
-		LogLevel:     viperConfig.GetInt("log_level"),
-		IsFaulty:     viperConfig.GetBool("is_faulty"),
-		BatchSize:    viperConfig.GetInt("batch_size"),
-		Round:        viperConfig.GetInt("round"),
-		Protocol:     viperConfig.GetString("protocol"),
+		Name:               viperConfig.GetString("name"),
+		MaxPool:            viperConfig.GetInt("max_pool"),
+		PrivateKey:         privKeyED,
+		TsPublicKey:        tsPubKey,
+		TsPrivateKey:       tsShareKey,
+		LogLevel:           viperConfig.GetInt("log_level"),
+		IsFaulty:           viperConfig.GetBool("is_faulty"),
+		BatchSize:          viperConfig.GetInt("batch_size"),
+		Round:              viperConfig.GetInt("round"),
+		Protocol:           viperConfig.GetString("protocol"),
+		UseThresholdCrypto: viperConfig.GetBool("use_threshold_crypto"),
+	}
+
+	// Default to true if not specified
+	if !viperConfig.IsSet("use_threshold_crypto") {
+		conf.UseThresholdCrypto = true
 	}
 
 	peersP2PPortMapString := viperConfig.GetStringMap("peers_p2p_port")

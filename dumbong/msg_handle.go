@@ -351,8 +351,14 @@ func (n *Node) computePartialSignature(block *Block) []byte {
 	blockData := []byte(fmt.Sprintf("%v", block.Transactions))
 	blockHash := utils.HashBytes(blockData)
 
-	// Sign with threshold signature private key share
-	sigShare := sign.SignTSPartial(n.TsPrivateKey, blockHash)
+	// Sign with threshold signature private key share or use dummy value
+	var sigShare []byte
+	if n.useThresholdCrypto {
+		sigShare = sign.SignTSPartial(n.TsPrivateKey, blockHash)
+	} else {
+		// Simulation mode: use dummy signature
+		sigShare = []byte("dummy_dumbong_vote_sig")
+	}
 
 	return sigShare
 }
@@ -454,8 +460,14 @@ func (n *Node) aggregateThresholdSigLocked(Epoch uint64, proposerID uint64) {
 	blockData := []byte(fmt.Sprintf("%v", block.Transactions))
 	blockHash := utils.HashBytes(blockData)
 
-	// Aggregate shares into threshold signature using proper TBLS recovery
-	thresholdSig := sign.AssembleIntactTSPartial(shares, n.TsPublicKey, blockHash, n.QuorumNum, n.NodeNum)
+	// Aggregate shares into threshold signature using proper TBLS recovery or use dummy value
+	var thresholdSig []byte
+	if n.useThresholdCrypto {
+		thresholdSig = sign.AssembleIntactTSPartial(shares, n.TsPublicKey, blockHash, n.QuorumNum, n.NodeNum)
+	} else {
+		// Simulation mode: use dummy signature
+		thresholdSig = []byte("dummy_dumbong_threshold_sig")
+	}
 
 	if n.thresholdSigs[Epoch] == nil {
 		n.thresholdSigs[Epoch] = make(map[uint64][]byte)

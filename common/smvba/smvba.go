@@ -29,9 +29,10 @@ type SMVBAContext struct {
 	ClusterIndex map[string]uint64
 
 	// Cryptographic keys
-	PrivateKey   ed25519.PrivateKey
-	TsPrivateKey *share.PriShare
-	TsPublicKey  *share.PubPoly
+	PrivateKey         ed25519.PrivateKey
+	TsPrivateKey       *share.PriShare
+	TsPublicKey        *share.PubPoly
+	UseThresholdCrypto bool // whether to use threshold signatures
 
 	// Channels
 	NextEpoch chan uint64
@@ -468,7 +469,13 @@ func (m *SMVBAManager) sendPreVoteNo(epoch uint64, leader uint64) {
 		return
 	}
 
-	noShare := sign.SignTSPartial(m.context.TsPrivateKey, noDigestBytes)
+	var noShare []byte
+	if m.context.UseThresholdCrypto {
+		noShare = sign.SignTSPartial(m.context.TsPrivateKey, noDigestBytes)
+	} else {
+		// Simulation mode: use dummy signature
+		noShare = []byte("dummy_prevote_no_sig")
+	}
 
 	prevoteMsg := &PREVOTEMsg{
 		Proposer: m.context.NodeName,
@@ -551,7 +558,13 @@ func (m *SMVBAManager) sendVoteYes(epoch uint64, leader uint64, v []byte, sigma1
 		return
 	}
 
-	stage2Share := sign.SignTSPartial(m.context.TsPrivateKey, digestBytes)
+	var stage2Share []byte
+	if m.context.UseThresholdCrypto {
+		stage2Share = sign.SignTSPartial(m.context.TsPrivateKey, digestBytes)
+	} else {
+		// Simulation mode: use dummy signature
+		stage2Share = []byte("dummy_vote_yes_sig")
+	}
 
 	voteMsg := &VOTEMsg{
 		Proposer:      m.context.NodeName,
@@ -601,7 +614,12 @@ func (m *SMVBAManager) sendVoteNo(epoch uint64, leader uint64, noShare []byte, m
 			return
 		}
 
-		sigmaPN = sign.AssembleIntactTSPartial(preVoteNoShares, m.context.TsPublicKey, noDigestBytes, m.context.QuorumNum, m.context.NodeNum)
+		if m.context.UseThresholdCrypto {
+			sigmaPN = sign.AssembleIntactTSPartial(preVoteNoShares, m.context.TsPublicKey, noDigestBytes, m.context.QuorumNum, m.context.NodeNum)
+		} else {
+			// Simulation mode: use dummy aggregated signature
+			sigmaPN = []byte("dummy_sigma_pn")
+		}
 		m.context.Logger.Debug("successfully aggregated σPN from PreVote-No shares", "epoch", epoch)
 	} else {
 		m.context.Logger.Warn("insufficient PreVote-No shares for σPN aggregation", "epoch", epoch, "have", len(preVoteNoShares), "need", m.context.QuorumNum)
@@ -614,7 +632,13 @@ func (m *SMVBAManager) sendVoteNo(epoch uint64, leader uint64, noShare []byte, m
 		return
 	}
 
-	unlockedShare := sign.SignTSPartial(m.context.TsPrivateKey, unlockedDigestBytes)
+	var unlockedShare []byte
+	if m.context.UseThresholdCrypto {
+		unlockedShare = sign.SignTSPartial(m.context.TsPrivateKey, unlockedDigestBytes)
+	} else {
+		// Simulation mode: use dummy signature
+		unlockedShare = []byte("dummy_vote_no_sig")
+	}
 
 	voteMsg := &VOTEMsg{
 		Proposer:      m.context.NodeName,
@@ -721,7 +745,12 @@ func (m *SMVBAManager) sendHaltWithAggregation(epoch uint64, leader uint64, v []
 			return
 		}
 
-		sigma2 = sign.AssembleIntactTSPartial(stage2Shares, m.context.TsPublicKey, digestBytes, m.context.QuorumNum, m.context.NodeNum)
+		if m.context.UseThresholdCrypto {
+			sigma2 = sign.AssembleIntactTSPartial(stage2Shares, m.context.TsPublicKey, digestBytes, m.context.QuorumNum, m.context.NodeNum)
+		} else {
+			// Simulation mode: use dummy aggregated signature
+			sigma2 = []byte("dummy_sigma2")
+		}
 	} else {
 		m.context.Logger.Error("no Stage2Shares to aggregate", "epoch", epoch)
 		return
@@ -788,7 +817,12 @@ func (m *SMVBAManager) handleViewChange(epoch uint64, currentView uint64, leader
 			return
 		}
 
-		sigmaVN = sign.AssembleIntactTSPartial(voteNoShares, m.context.TsPublicKey, unlockedDigestBytes, m.context.QuorumNum, m.context.NodeNum)
+		if m.context.UseThresholdCrypto {
+			sigmaVN = sign.AssembleIntactTSPartial(voteNoShares, m.context.TsPublicKey, unlockedDigestBytes, m.context.QuorumNum, m.context.NodeNum)
+		} else {
+			// Simulation mode: use dummy aggregated signature
+			sigmaVN = []byte("dummy_sigma_vn")
+		}
 		m.context.Logger.Debug("aggregated σVN from Vote-No shares", "epoch", epoch, "view", currentView)
 	} else {
 		m.context.Logger.Warn("insufficient Vote-No shares for σVN aggregation", "epoch", epoch, "have", len(voteNoShares), "need", m.context.QuorumNum)
@@ -869,18 +903,21 @@ func (m *SMVBAManager) HandleHaltMsg(msg *HALTMsg, mvbaInst interface{}) {
 		return
 	}
 
-	ok, verifyErr := sign.VerifyTS(m.context.TsPublicKey, digestBytes, msg.Sigma2)
-	if verifyErr != nil || !ok {
-		m.context.Logger.Warn("invalid PB Lock signature σ2 in HALT message",
-			"epoch", msg.ID,
-			"proposer", msg.Proposer,
-			"leader", msg.Leader,
-			"leaderName", leaderName,
-			"ok", ok,
-			"error", verifyErr)
-		m.context.MVBALock.Unlock()
-		return
+	if m.context.UseThresholdCrypto {
+		ok, verifyErr := sign.VerifyTS(m.context.TsPublicKey, digestBytes, msg.Sigma2)
+		if verifyErr != nil || !ok {
+			m.context.Logger.Warn("invalid PB Lock signature σ2 in HALT message",
+				"epoch", msg.ID,
+				"proposer", msg.Proposer,
+				"leader", msg.Leader,
+				"leaderName", leaderName,
+				"ok", ok,
+				"error", verifyErr)
+			m.context.MVBALock.Unlock()
+			return
+		}
 	}
+	// In simulation mode, skip verification
 
 	mi.SetHaltReceived(msg.Proposer, msg)
 	haltCount := mi.GetHaltReceivedCount()

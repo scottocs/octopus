@@ -16,6 +16,8 @@ import (
 type Node struct {
 	*base.BaseNode // Embedded base node with common fields
 
+	useThresholdCrypto bool // whether to use threshold crypto
+
 	ledger                     *Ledger
 	pendingBlocks              map[uint64]map[uint64]*Block // map from block height k to proposer i to block
 	blockSend                  map[uint64]map[uint64]bool   // mark whether have sent pending block at height k from proposer i
@@ -75,7 +77,8 @@ func NewNode(conf *config.Config) *Node {
 	baseNode.ReflectedTypesMap = reflectedTypesMap
 
 	n := Node{
-		BaseNode: baseNode,
+		BaseNode:           baseNode,
+		useThresholdCrypto: conf.UseThresholdCrypto,
 	}
 
 	// Initialize protocol-specific fields
@@ -167,7 +170,7 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 	if n.NodeNum == 0 {
 		return
 	}
-	expectedBlocks := int((n.roundNumber + 1) * uint64(n.NodeNum))
+	expectedBlocks := int((n.roundNumber) * uint64(n.NodeNum))
 
 	// Condition check function
 	conditionFn := func() bool {
@@ -324,6 +327,7 @@ func (n *Node) getOrCreateCBCInstance(height uint64) *cbc.ConsistentBroadcaster 
 		f, nVal, t, int(n.Logger.GetLevel()),
 		n.TsPublicKey,
 		n.TsPrivateKey,
+		n.useThresholdCrypto,
 	)
 
 	n.cbcInstances[height] = inst
@@ -367,6 +371,7 @@ func (n *Node) getOrCreateABAInstance(height uint64) *aba.AsynchronousBinaryAgre
 		n.PrivateKey,
 		n.TsPublicKey,
 		n.TsPrivateKey,
+		n.useThresholdCrypto,
 	)
 
 	n.abaInstances[height] = inst

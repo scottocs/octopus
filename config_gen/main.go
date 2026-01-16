@@ -178,6 +178,7 @@ func main() {
 	round := viperRead.GetInt("round")
 	protocol := viperRead.GetString("protocol")
 	faultyNum := viperRead.GetInt("faulty_number")
+	useThresholdCrypto := viperRead.GetBool("use_threshold_crypto")
 	faultyNode := generateRandomNumber(TotalNodeNum, faultyNum)
 	fmt.Println("FaultyNodes:", faultyNode)
 
@@ -222,6 +223,7 @@ func main() {
 			viperWrite.Set("batch_size", batchSize)
 			viperWrite.Set("PrivKeyED", privKeysED25519["node"+strconv.Itoa(replicaId)])
 			viperWrite.Set("cluster_pubkeyed", pubKeysED25519)
+			viperWrite.Set("use_threshold_crypto", useThresholdCrypto)
 			viperWrite.Set("TSShare", hex.EncodeToString(shareAsBytes))
 			viperWrite.Set("TSPubKey", hex.EncodeToString(tsPubKeyAsBytes))
 			viperWrite.Set("log_level", logLevel)

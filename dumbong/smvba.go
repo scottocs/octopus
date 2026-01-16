@@ -326,16 +326,17 @@ func (n *Node) startSMVBA(epoch uint64) {
 // getSMVBAManager returns the SMVBA manager with proper context
 func (n *Node) getSMVBAManager() *smvba.SMVBAManager {
 	ctx := &smvba.SMVBAContext{
-		NodeName:     n.Name,
-		NodeIndex:    n.Index,
-		NodeNum:      n.NodeNum,
-		QuorumNum:    n.QuorumNum,
-		ClusterName:  n.ClusterName,
-		ClusterIndex: n.ClusterIndex,
-		PrivateKey:   n.PrivateKey,
-		TsPrivateKey: n.TsPrivateKey,
-		TsPublicKey:  n.TsPublicKey,
-		NextEpoch:    n.nextEpoch,
+		NodeName:           n.Name,
+		NodeIndex:          n.Index,
+		NodeNum:            n.NodeNum,
+		QuorumNum:          n.QuorumNum,
+		ClusterName:        n.ClusterName,
+		ClusterIndex:       n.ClusterIndex,
+		PrivateKey:         n.PrivateKey,
+		TsPrivateKey:       n.TsPrivateKey,
+		TsPublicKey:        n.TsPublicKey,
+		UseThresholdCrypto: n.useThresholdCrypto,
+		NextEpoch:          n.nextEpoch,
 		GetOrCreateMVBAInstance: func(epoch uint64) interface{} {
 			return n.getOrCreateMVBAInstance(epoch)
 		},

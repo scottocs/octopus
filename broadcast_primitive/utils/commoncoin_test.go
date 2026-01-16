@@ -22,12 +22,12 @@ func TestCommonCoin4Nodes(t *testing.T) {
 	crashed := 3
 
 	// Collect partial signatures from 3 honest nodes
-	cont := NewCommonCoinContainer(tParam, n, pub)
+	cont := NewCommonCoinContainer(tParam, n, pub, true)
 	for i := 0; i < n; i++ {
 		if i == crashed {
 			continue
 		}
-		part, err := SignCommonCoinShare(shares[i], msg)
+		part, err := SignCommonCoinShare(shares[i], msg, true)
 		if err != nil {
 			t.Fatalf("sign share failed for node %d: %v", i, err)
 		}

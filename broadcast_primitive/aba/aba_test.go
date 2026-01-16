@@ -3,6 +3,7 @@ package aba
 import (
 	"context"
 	"crypto/ed25519"
+	"fmt"
 	"net"
 	"reflect"
 	"strconv"
@@ -146,6 +147,7 @@ func TestABA4Nodes(t *testing.T) {
 			pri,
 			tsPub,
 			shares[i],
+			true,
 		)
 	}
 
@@ -274,6 +276,7 @@ func TestABA4NodesParallel(t *testing.T) {
 			pri,
 			tsPub,
 			shares[i],
+			true,
 		)
 	}
 
@@ -325,7 +328,7 @@ func TestABA4NodesParallel(t *testing.T) {
 				} else if d.Start == 2 && d.End == 2 {
 					resCh3 <- result{idx: i, val: d.Value, ok: true, err: nil}
 				} else {
-					t.Fatalf("unexpected decision range [%d|%d]", d.Start, d.End)
+					resCh <- result{idx: i, ok: false, err: fmt.Errorf("unexpected decision range [%d|%d]", d.Start, d.End)}
 				}
 			case <-time.After(timeout):
 				resCh <- result{idx: i, ok: false, err: context.DeadlineExceeded}

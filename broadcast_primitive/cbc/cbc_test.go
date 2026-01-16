@@ -126,7 +126,7 @@ func TestCBC4Nodes(t *testing.T) {
 		pris[i] = pri
 		name := "node" + strconv.Itoa(i)
 		cbcers[i] = NewCBCer(name, "test-cbc-"+name, addrs[i], clusterAddr, clusterPort, clusterAddrWithPorts,
-			cbcMsgTypes, transports[i], f, n, tParam, 1, tsPub, shares[i])
+			cbcMsgTypes, transports[i], f, n, tParam, 1, tsPub, shares[i], true)
 	}
 
 	// Simulate one crashed (silent) node: do NOT start its dispatcher.
@@ -242,7 +242,7 @@ func TestCBC4NodesParallel(t *testing.T) {
 		pris[i] = pri
 		name := "node" + strconv.Itoa(i)
 		cbcers[i] = NewCBCer(name, "test-cbc-"+name, addrs[i], clusterAddr, clusterPort, clusterAddrWithPorts,
-			cbcMsgTypes, transports[i], f, n, tParam, 1, tsPub, shares[i])
+			cbcMsgTypes, transports[i], f, n, tParam, 1, tsPub, shares[i], true)
 	}
 
 	// Simulate one crashed (silent) node: do NOT start its dispatcher.

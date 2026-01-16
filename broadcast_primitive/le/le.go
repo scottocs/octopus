@@ -50,6 +50,9 @@ type LeaderElection struct {
 	tsPub  *share.PubPoly
 	tsPriv *share.PriShare
 
+	// crypto control
+	useThresholdCrypto bool
+
 	peers []string
 
 	lock sync.Mutex
@@ -73,6 +76,7 @@ func NewLeaderElection(
 	f, n, logLevel int,
 	tsPub *share.PubPoly,
 	tsPriv *share.PriShare,
+	useThresholdCrypto bool,
 ) *LeaderElection {
 	threshold := 2*f + 1
 	if threshold > n {
@@ -99,6 +103,7 @@ func NewLeaderElection(
 		threshold:            threshold,
 		tsPub:                tsPub,
 		tsPriv:               tsPriv,
+		useThresholdCrypto:   useThresholdCrypto,
 		peers:                peerNames,
 		shareFrom:            make(map[uint64]map[string]bool),
 		shareSigs:            make(map[uint64][][]byte),
@@ -117,9 +122,6 @@ func (l *LeaderElection) ReturnDecisionChan() chan LeaderDecision { return l.dec
 
 // StartElection broadcasts the caller's TBLS share for the given instance ID.
 func (l *LeaderElection) StartElection(priKey ed25519.PrivateKey, instanceID uint64) error {
-	if l.tsPriv == nil {
-		return errors.New("ts private key not set")
-	}
 	msgType, ok := l.msgTypes["SHARE"]
 	if !ok {
 		return errors.New("type of 'SHARE' is not defined")
@@ -129,7 +131,17 @@ func (l *LeaderElection) StartElection(priKey ed25519.PrivateKey, instanceID uin
 	if err != nil {
 		return err
 	}
-	partial := sign.SignTSPartial(l.tsPriv, digest)
+
+	var partial []byte
+	if l.useThresholdCrypto {
+		if l.tsPriv == nil {
+			return errors.New("ts private key not set")
+		}
+		partial = sign.SignTSPartial(l.tsPriv, digest)
+	} else {
+		// Simulation mode: use dummy signature
+		partial = []byte("dummy_le_share_sig")
+	}
 
 	share := SHAREMsg{Lename: l.leName, Sender: l.name, InstanceID: instanceID, PartialSig: partial}
 	payload, err := utils.EncodeBytes(share)
@@ -200,13 +212,20 @@ func (l *LeaderElection) HandleShareMsg(msg *SHAREMsg) error {
 		return err
 	}
 
-	intact := sign.AssembleIntactTSPartial(partials, l.tsPub, digest, l.threshold, l.n)
-	ok, verr := sign.VerifyTS(l.tsPub, digest, intact)
-	if verr != nil || !ok {
-		if verr != nil {
-			return verr
+	var intact []byte
+	if l.useThresholdCrypto {
+		intact = sign.AssembleIntactTSPartial(partials, l.tsPub, digest, l.threshold, l.n)
+		ok, verr := sign.VerifyTS(l.tsPub, digest, intact)
+		if verr != nil || !ok {
+			if verr != nil {
+				return verr
+			}
+			return errors.New("invalid leader election threshold signature")
 		}
-		return errors.New("invalid leader election threshold signature")
+	} else {
+		// Simulation mode: generate deterministic random value from instance ID
+		// This ensures all nodes derive the same random leader
+		intact = digest // Use digest as pseudo-random value
 	}
 
 	leader := l.leaderFromSignature(intact)
