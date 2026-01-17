@@ -149,7 +149,7 @@ func (c *ConsistentBroadcaster) echoDigestBytes(proposer string, sn uint64, data
 		Tag:      "ECHO",
 		Proposer: proposer,
 		DataSN:   sn,
-		Data:     data,
+		DataHash: utils.GenMsgHashSum(data),
 	}
 	return utils.EncodeBytes(digest)
 }
@@ -199,6 +199,12 @@ func (c *ConsistentBroadcaster) HandleCBCValMsg(priKey ed25519.PrivateKey, msg *
 	if msgNodeIdx == -1 || myNodeIdx == -1 || msg.Cbcname[:msgNodeIdx] != c.cbcName[:myNodeIdx] {
 		return nil // Silently ignore messages for other instances
 	}
+
+	// Cache the data for later verification when FINAL arrives
+	c.lock.Lock()
+	c.ensureMaps(msg.DataSN, msg.Proposer)
+	c.valCache[msg.DataSN][msg.Proposer] = msg.Data
+	c.lock.Unlock()
 
 	// compute digest to sign
 	digestBytes, err := c.echoDigestBytes(msg.Proposer, msg.DataSN, msg.Data)
@@ -339,7 +345,7 @@ func (c *ConsistentBroadcaster) broadcastFINAL(priKey ed25519.PrivateKey, dataSN
 	if !ok {
 		return errors.New("type of 'FINAL' is not defined")
 	}
-	fin := FINALMsg{Cbcname: c.cbcName, Sender: c.name, Proposer: proposer, DataSN: dataSN, Data: data, FinalSig: finalSig}
+	fin := FINALMsg{Cbcname: c.cbcName, Sender: c.name, Proposer: proposer, DataSN: dataSN, FinalSig: finalSig}
 	payload, err := utils.EncodeBytes(fin)
 	if err != nil {
 		return err
@@ -377,7 +383,7 @@ func (c *ConsistentBroadcaster) HandleCBCFinalMsg(msg *FINALMsg) error {
 	}
 
 	// Compute digest for threshold signature verification
-	digestBytes, err := c.echoDigestBytes(msg.Proposer, msg.DataSN, msg.Data)
+	digestBytes, err := c.echoDigestBytes(msg.Proposer, msg.DataSN, c.valCache[msg.DataSN][msg.Proposer])
 	if err != nil {
 		return err
 	}
@@ -403,7 +409,7 @@ func (c *ConsistentBroadcaster) HandleCBCFinalMsg(msg *FINALMsg) error {
 	c.delivered[msg.DataSN][msg.Proposer] = true
 	c.lock.Unlock()
 	// deliver
-	c.dataCh <- Decision{DataSN: msg.DataSN, Data: msg.Data, FinalSig: msg.FinalSig}
+	c.dataCh <- Decision{DataSN: msg.DataSN, Data: c.valCache[msg.DataSN][msg.Proposer], FinalSig: msg.FinalSig}
 
 	c.logger.Debug("delivered data for", "DataSN", msg.DataSN, "proposer", msg.Proposer)
 
