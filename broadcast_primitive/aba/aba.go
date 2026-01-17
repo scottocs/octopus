@@ -728,7 +728,7 @@ func (a *AsynchronousBinaryAgreement) HandleINITMsg(msg *INITMsg) {
 		// Input unanimity detected! Deliver value immediately and broadcast FINISH
 		val := msg.Value
 		a.fastDecided[id] = true
-		a.logger.Info("fast path triggered", "value", val, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
+		a.logger.Debug("fast path triggered", "value", val, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
 		a.lock.Unlock()
 		// Broadcast FINISH to announce our early delivery
 		a.broadcastFINISH(id, val)
@@ -781,7 +781,7 @@ func (a *AsynchronousBinaryAgreement) HandleFINISHMsg(msg *FINISHMsg) {
 			a.decisionOnce[id].Do(func() {
 				d := Decision{Start: id.Start, End: id.End, Value: val}
 				go func() { a.decideCh <- d }()
-				a.logger.Info("finalized via fast path", "decision", val, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
+				a.logger.Debug("finalized via fast path", "decision", val, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
 			})
 		}
 	}

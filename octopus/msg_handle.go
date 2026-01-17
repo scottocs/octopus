@@ -133,6 +133,30 @@ func (n *Node) HandleMsgLoop() {
 				abaInst := n.getOrCreateABAInstance(height)
 				handle = func() { go abaInst.HandleDECIDE(&m) }
 			}
+		case ABA_INITTag:
+			if m, ok := msgWithSig.Msg.(aba.INITMsg); ok {
+				signer = m.Sender
+				onVerifyFail = func() {
+					n.Logger.Error("fail to verify the INITMsg's signature", "instanceID", m.Abaname,
+						"sender", m.Sender)
+				}
+				// Calculate block height from Start
+				height := m.Start / uint64(n.NodeNum)
+				abaInst := n.getOrCreateABAInstance(height)
+				handle = func() { go abaInst.HandleINITMsg(&m) }
+			}
+		case ABA_FINISHTag:
+			if m, ok := msgWithSig.Msg.(aba.FINISHMsg); ok {
+				signer = m.Sender
+				onVerifyFail = func() {
+					n.Logger.Error("fail to verify the FINISHMsg's signature", "instanceID", m.Abaname,
+						"sender", m.Sender)
+				}
+				// Calculate block height from Start
+				height := m.Start / uint64(n.NodeNum)
+				abaInst := n.getOrCreateABAInstance(height)
+				handle = func() { go abaInst.HandleFINISHMsg(&m) }
+			}
 		case PullRequestTag:
 			if m, ok := msgWithSig.Msg.(PullRequestMsg); ok {
 				signer = m.Sender

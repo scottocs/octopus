@@ -16,6 +16,8 @@ const (
 	ABA_CONFTag
 	ABA_COINSHARETag
 	ABA_DECIDETag
+	ABA_INITTag
+	ABA_FINISHTag
 	PullRequestTag
 	PullResponseTag
 )
@@ -52,6 +54,8 @@ var abaAUXMsg aba.AUXMsg
 var abaCONFMsg aba.CONFMsg
 var abaCOINSHAREMsg aba.COINSHAREMsg
 var abaDECIDEMsg aba.DECIDEMsg
+var abaINITMsg aba.INITMsg
+var abaFINISHMsg aba.FINISHMsg
 var pullRequestMsg PullRequestMsg
 var pullResponseMsg PullResponseMsg
 
@@ -64,6 +68,8 @@ var reflectedTypesMap = map[uint8]reflect.Type{
 	ABA_CONFTag:      reflect.TypeOf(abaCONFMsg),
 	ABA_COINSHARETag: reflect.TypeOf(abaCOINSHAREMsg),
 	ABA_DECIDETag:    reflect.TypeOf(abaDECIDEMsg),
+	ABA_INITTag:      reflect.TypeOf(abaINITMsg),
+	ABA_FINISHTag:    reflect.TypeOf(abaFINISHMsg),
 	PullRequestTag:   reflect.TypeOf(pullRequestMsg),
 	PullResponseTag:  reflect.TypeOf(pullResponseMsg),
 }
@@ -80,4 +86,6 @@ var abaMsgType = map[string]uint8{
 	"CONF":      ABA_CONFTag,
 	"COINSHARE": ABA_COINSHARETag,
 	"DECIDE":    ABA_DECIDETag,
+	"INIT":      ABA_INITTag,
+	"FINISH":    ABA_FINISHTag,
 }
