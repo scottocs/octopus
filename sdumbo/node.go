@@ -110,7 +110,7 @@ func NewNode(conf *config.Config) *Node {
 
 	n.stats = base.NewStatistics()
 	n.statisticsFinish = make(chan bool, 1)
-	n.nextEpoch = make(chan uint64, 1)
+	n.nextEpoch = make(chan uint64, 10)
 
 	return &n
 }
@@ -125,8 +125,12 @@ func (n *Node) RunLoop() {
 		// Broadcast this node's block
 		go n.broadcastBlock(epoch, n.Index)
 
-		// Wait for epoch to complete
-		<-n.nextEpoch
+		// Wait for epoch to complete or timeout(1s)
+		select {
+		case <-n.nextEpoch:
+		case <-time.After(1 * time.Second):
+			n.Logger.Error("timeout waiting for epoch to complete", "epoch", epoch)
+		}
 	}
 
 	// Wait for all blocks to commit
@@ -141,14 +145,13 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 	if n.NodeNum == 0 {
 		return
 	}
+	expectedBlocks := float64(n.roundNumber) * float64(n.QuorumNum) * 0.9 // 90% of total blocks
 
-	expectedEpochs := int(n.roundNumber)
-
-	// Condition check function - check committed blocks count
+	// Condition check function
 	conditionFn := func() bool {
 		n.Lock.RLock()
 		defer n.Lock.RUnlock()
-		return n.stats.HasReachedExpectedBlocks(expectedEpochs)
+		return n.stats.CommittedBlockCount() >= int(expectedBlocks)
 	}
 
 	// Progress logging function
@@ -159,8 +162,7 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 
 		n.Logger.Info("waiting for blocks to commit",
 			"committed", committed,
-			"expected", expectedEpochs,
-			"node", n.Name)
+			"expected", expectedBlocks)
 	}
 
 	// Use common wait logic

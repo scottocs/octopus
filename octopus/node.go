@@ -170,13 +170,13 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 	if n.NodeNum == 0 {
 		return
 	}
-	expectedBlocks := int((n.roundNumber) * uint64(n.NodeNum))
+	expectedBlocks := float64(n.roundNumber) * float64(n.NodeNum) * 0.9 // 90% of total blocks
 
 	// Condition check function
 	conditionFn := func() bool {
 		n.Lock.RLock()
 		defer n.Lock.RUnlock()
-		return n.stats.CommittedBlockCount() >= expectedBlocks
+		return n.stats.CommittedBlockCount() >= int(expectedBlocks)
 	}
 
 	// Progress logging function

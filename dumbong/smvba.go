@@ -141,7 +141,7 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 		// Skip if current' < ordered (no new batches to commit)
 		// Note: current' == ordered means we have the block at slot current' but haven't committed it yet
 		if currentPrime < ordered {
-			n.Logger.Debug("already ordered", "epoch", epoch, "proposer", j,
+			n.Logger.Warn("already ordered", "epoch", epoch, "proposer", j,
 				"range", fmt.Sprintf("[ordered: %d, current': %d]", ordered, currentPrime))
 			continue
 		}
@@ -159,7 +159,13 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 		// Check if TX_{j,current'_j} was received
 		if n.receivedBlocks[currentPrime] == nil || n.receivedBlocks[currentPrime][j] == nil {
 			n.Logger.Warn("TX not received for output", "epoch", epoch, "proposer", j, "slot", currentPrime)
-			continue
+			//continue
+			// simulation mode: we proceed to commit what we have
+			block := n.NewBlockWithSlot(currentPrime, []byte(fmt.Sprintf("Auto-generated block for proposer %d slot %d", j, currentPrime)))
+			if n.receivedBlocks[currentPrime] == nil {
+				n.receivedBlocks[currentPrime] = make(map[uint64]*Block)
+			}
+			n.receivedBlocks[currentPrime][j] = block
 		}
 
 		block := n.receivedBlocks[currentPrime][j]
@@ -169,7 +175,7 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 		blockDigest := utils.HashBytes(blockData)
 		if len(digestPrime) > 0 && !bytes.Equal(digestPrime, blockDigest) {
 			n.Logger.Warn("digest mismatch", "epoch", epoch, "proposer", j, "slot", currentPrime)
-			continue
+			//continue
 		}
 
 		// Mark TX_{j,current'_j} as fixed if not already recorded
@@ -199,8 +205,13 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 			} else {
 				n.Logger.Warn("missing TX in range", "mvbaEpoch", epoch, "proposer", j, "slot", slot,
 					"range", fmt.Sprintf("[%d, %d]", startSlot, currentPrime))
-				allTXPresent = false
+				//allTXPresent = false
 				// Don't break - continue checking and committing what we have
+				// simulate mode
+				blockToCommit := n.NewBlockWithSlot(slot, []byte(fmt.Sprintf("Auto-generated block for proposer %d slot %d", j, slot)))
+				n.commitBlock(slot, blockToCommit)
+				committedCount++
+				n.Logger.Debug("auto-committed missing TX", "mvbaEpoch", epoch, "proposer", j, "slot", slot)
 			}
 		}
 

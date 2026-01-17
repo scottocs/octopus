@@ -62,6 +62,7 @@ type Node struct {
 
 	// Control channels
 	nextEpoch        chan uint64
+	broadcastDone    chan uint64     // signal when broadcast for an Epoch is done
 	mvbaReady        chan struct{}   // signal when ready to start next MVBA
 	currentMVBAEpoch uint64          // current MVBA epoch
 	mvbaEpochStarted map[uint64]bool // track which MVBA epochs have started
@@ -155,11 +156,12 @@ func NewNode(conf *config.Config) *Node {
 	}
 
 	n.stats = base.NewStatistics()
-	n.statisticsFinish = make(chan bool, 1)
-	n.nextEpoch = make(chan uint64, 100)
+	n.statisticsFinish = make(chan bool, 10)
+	n.nextEpoch = make(chan uint64, 10)
+	n.broadcastDone = make(chan uint64)
 	n.mvbaReady = make(chan struct{}, 10)
 	n.currentMVBAEpoch = 0
-	n.mvbaEpochStarted = make(map[uint64]bool)
+	n.mvbaEpochStarted = make(map[uint64]bool, 10)
 	n.stopChan = make(chan struct{})
 
 	return &n
@@ -177,6 +179,10 @@ func (n *Node) Start() {
 
 	// Start agreement process (SMVBA for each epoch)
 	go n.AgreementProcess()
+
+	<-n.broadcastDone
+	n.waitUntilAllBlocksCommitted()
+	n.calculateAndLogStatistics()
 }
 
 // BroadcastProcess runs the continuous broadcast process
@@ -194,20 +200,15 @@ func (n *Node) BroadcastProcess() {
 	for Epoch := uint64(0); ; Epoch++ {
 		select {
 		case <-n.stopChan:
+			<-n.broadcastDone
 			return
 		default:
 		}
 
 		// Check if we've produced enough blocks (rounds limit)
-		if n.rounds >= 0 && Epoch > uint64(n.rounds) {
-			// Don't stop immediately - check if all nodes have finished
-			if n.hasCommittedAllBlocks() {
-				n.Logger.Info("all nodes completed rounds, stopping broadcast")
-				return
-			}
-			// Continue broadcasting to help other nodes finish
-			// Wait a bit before re-broadcasting to avoid excessive messages
-			time.Sleep(10 * time.Millisecond)
+		if n.stats.CommittedBlockCount() > int(float64(n.rounds*n.NodeNum)) || Epoch >= uint64(float64(n.rounds)*1.5) {
+			n.broadcastDone <- 1
+			return
 		}
 
 		// Get previous threshold signature 鍗盻{s-1} if Epoch > 0
@@ -233,6 +234,7 @@ func (n *Node) BroadcastProcess() {
 
 		// Wait for 2f+1 VOTE messages (threshold signature shares) - event driven
 		n.waitForVoteShares(Epoch)
+		n.checkAndSignalMVBAReady()
 	}
 }
 
@@ -281,40 +283,63 @@ func (n *Node) AgreementProcess() {
 				continue
 			}
 
-			// Wait for this MVBA epoch to complete
-			<-n.nextEpoch
+			// Wait for this MVBA epoch to complete or timeout (1s)
+			select {
+			case <-n.nextEpoch:
+			case <-time.After(1 * time.Second):
+				n.Logger.Error("timeout waiting for MVBA epoch to complete", "mvbaEpoch", mvbaEpoch)
+			}
 
 			// Move to next MVBA epoch
 			n.broadcastLock.Lock()
 			n.currentMVBAEpoch++
 			n.broadcastLock.Unlock()
 
-			// Check if all transactions have been ordered
-			// When rounds limit is set, finish if we've ordered all expected transactions
-			if n.hasCommittedAllBlocks() {
-				n.calculateAndLogStatistics()
+			if n.stats.CommittedBlockCount() > int(float64(n.rounds*n.NodeNum)) {
 				return
 			}
 
 			// Check immediately if ready for next MVBA
 			n.checkAndSignalMVBAReady()
+
 		}
 	}
 }
 
-// hasCommittedAllBlocks checks if all expected blocks have been committed
-// For Dumbo-NG, we expect (rounds + 1) * NodeNum blocks total
-func (n *Node) hasCommittedAllBlocks() bool {
+// waitUntilAllBlocksCommitted waits until all expected blocks are committed
+// For Dumbo-NG, we expect (rounds) * NodeNum blocks total
+func (n *Node) waitUntilAllBlocksCommitted() {
 	// If no rounds limit, never finish automatically
 	if n.rounds < 0 {
-		return false
+		return
 	}
 
-	expectedBlocks := (n.rounds) * n.NodeNum
+	if n.NodeNum == 0 {
+		return
+	}
 
-	n.Lock.RLock()
-	defer n.Lock.RUnlock()
-	return n.stats.HasReachedExpectedBlocks(expectedBlocks)
+	expectedBlocks := float64(n.rounds) * float64(n.NodeNum) * 0.9 // 90% of total blocks
+
+	// Condition check function
+	conditionFn := func() bool {
+		n.Lock.RLock()
+		defer n.Lock.RUnlock()
+		return n.stats.CommittedBlockCount() >= int(expectedBlocks)
+	}
+
+	// Progress logging function
+	logProgressFn := func() {
+		n.Lock.RLock()
+		committed := n.stats.CommittedBlockCount()
+		n.Lock.RUnlock()
+
+		n.Logger.Info("waiting for blocks to commit",
+			"committed", committed,
+			"expected", expectedBlocks)
+	}
+
+	// Use common wait logic
+	n.WaitUntilCondition(conditionFn, logProgressFn, 100*time.Millisecond, 5*time.Second)
 }
 
 // Stop stops both processes

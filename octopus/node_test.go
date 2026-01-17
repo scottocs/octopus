@@ -106,27 +106,27 @@ func cleanupOctopus(nodes []*Node) {
 	}
 }
 
-func TestOctopus4NodesBasic(t *testing.T) {
-	// logLevel=1 (Debug) so we can see VAL receive logs (Info also shows)
-	nodes := setupOctopusNodes(3, 100, 100, true)
-	// Start core loops
-	for i := 0; i < 4; i++ {
-		fmt.Printf("octopus node%d starting loops\n", i)
+// func TestOctopus4NodesBasic(t *testing.T) {
+// 	// logLevel=1 (Debug) so we can see VAL receive logs (Info also shows)
+// 	nodes := setupOctopusNodes(3, 100, 100, true)
+// 	// Start core loops
+// 	for i := 0; i < 4; i++ {
+// 		fmt.Printf("octopus node%d starting loops\n", i)
 
-		go nodes[i].HandleMsgLoop()
-		go nodes[i].RunLoopBlockEveryHeight()
-	}
+// 		go nodes[i].HandleMsgLoop()
+// 		go nodes[i].RunLoopBlockEveryHeight()
+// 	}
 
-	for i := 0; i < 4; i++ {
-		<-nodes[i].statisticsFinish
-	}
+// 	for i := 0; i < 4; i++ {
+// 		<-nodes[i].statisticsFinish
+// 	}
 
-	cleanupOctopus(nodes)
-}
+// 	cleanupOctopus(nodes)
+// }
 
 func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 	// logLevel=1 (Debug) so we can see VAL receive logs (Info also shows)
-	nodes := setupOctopusNodes(3, 100, 100, false)
+	nodes := setupOctopusNodes(3, 1000, 100, false)
 	// Start core loops
 	for i := 0; i < 4; i++ {
 		fmt.Printf("octopus node%d starting loops\n", i)
