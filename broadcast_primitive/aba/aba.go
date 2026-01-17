@@ -76,6 +76,15 @@ type AsynchronousBinaryAgreement struct {
 	decided      map[ABAInstanceID]bool
 	decisionOnce map[ABAInstanceID]*sync.Once
 
+	// fast path: input unanimity
+	initFrom    map[ABAInstanceID]map[string]bool // inst -> sender -> value (input)
+	initValues  map[ABAInstanceID]map[bool]int    // inst -> value -> count
+	initSent    map[ABAInstanceID]bool            // inst -> whether we sent INIT
+	finishFrom  map[ABAInstanceID]map[string]bool // inst -> sender set (who sent FINISH)
+	finishSent  map[ABAInstanceID]bool            // inst -> whether we sent FINISH
+	finishValue map[ABAInstanceID]bool            // inst -> the value we finished with
+	fastDecided map[ABAInstanceID]bool            // inst -> whether we decided via fast path
+
 	// BVAL tracking: inst -> round -> value -> sender set; and whether we sent BVAL(value)
 	bvalFrom  map[ABAInstanceID]map[uint64]map[bool]map[string]bool
 	bvalSent  map[ABAInstanceID]map[uint64]map[bool]bool
@@ -146,6 +155,13 @@ func NewABA(
 		est:                make(map[ABAInstanceID]bool),
 		decided:            make(map[ABAInstanceID]bool),
 		decisionOnce:       make(map[ABAInstanceID]*sync.Once),
+		initFrom:           make(map[ABAInstanceID]map[string]bool),
+		initValues:         make(map[ABAInstanceID]map[bool]int),
+		initSent:           make(map[ABAInstanceID]bool),
+		finishFrom:         make(map[ABAInstanceID]map[string]bool),
+		finishSent:         make(map[ABAInstanceID]bool),
+		finishValue:        make(map[ABAInstanceID]bool),
+		fastDecided:        make(map[ABAInstanceID]bool),
 		bvalFrom:           make(map[ABAInstanceID]map[uint64]map[bool]map[string]bool),
 		bvalSent:           make(map[ABAInstanceID]map[uint64]map[bool]bool),
 		binValues:          make(map[ABAInstanceID]map[uint64]map[bool]bool),
@@ -181,6 +197,13 @@ func (a *AsynchronousBinaryAgreement) Propose(start, end uint64, v bool) {
 	}
 	r := a.round[id]
 	a.ensureInstanceRound(id, r)
+	// Fast path: broadcast INIT message with our input
+	if !a.initSent[id] {
+		a.initSent[id] = true
+		a.lock.Unlock()
+		a.broadcastINIT(id, v)
+		a.lock.Lock()
+	}
 	a.lock.Unlock()
 	a.broadcastBVAL(id, r, a.est[id])
 }
@@ -248,6 +271,15 @@ func (a *AsynchronousBinaryAgreement) ensureInstanceRound(id ABAInstanceID, r ui
 	}
 	if _, ok := a.decisionOnce[id]; !ok {
 		a.decisionOnce[id] = &sync.Once{}
+	}
+	if _, ok := a.initFrom[id]; !ok {
+		a.initFrom[id] = make(map[string]bool)
+	}
+	if _, ok := a.initValues[id]; !ok {
+		a.initValues[id] = make(map[bool]int)
+	}
+	if _, ok := a.finishFrom[id]; !ok {
+		a.finishFrom[id] = make(map[string]bool)
 	}
 }
 
@@ -348,6 +380,28 @@ func (a *AsynchronousBinaryAgreement) broadcastCOINShare(id ABAInstanceID, r uin
 	_ = a.broadcast("COINSHARE", msg)
 
 	a.logger.Debug("broadcast", "COINSHARE for ABA instance", fmt.Sprintf("[%d|%d %d]", r, id.Start, id.End))
+}
+
+func (a *AsynchronousBinaryAgreement) broadcastINIT(id ABAInstanceID, v bool) {
+	msg := INITMsg{Abaname: a.abaName, Sender: a.name, Start: id.Start, End: id.End, Value: v}
+	_ = a.broadcast("INIT", msg)
+
+	a.logger.Debug("broadcast", "INIT", v, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
+}
+
+func (a *AsynchronousBinaryAgreement) broadcastFINISH(id ABAInstanceID, v bool) {
+	a.lock.Lock()
+	if a.finishSent[id] {
+		a.lock.Unlock()
+		return
+	}
+	a.finishSent[id] = true
+	a.finishValue[id] = v
+	msg := FINISHMsg{Abaname: a.abaName, Sender: a.name, Start: id.Start, End: id.End, Value: v}
+	a.lock.Unlock()
+	_ = a.broadcast("FINISH", msg)
+
+	a.logger.Debug("broadcast", "FINISH", v, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
 }
 
 // Handlers
@@ -641,5 +695,95 @@ func (a *AsynchronousBinaryAgreement) HandleDECIDE(msg *DECIDEMsg) {
 		go func() { a.decideCh <- d }()
 		a.logger.Debug("finalized from DECIDE", "decision", val, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
 	})
+	a.lock.Unlock()
+}
+
+// HandleINITMsg processes INIT messages for the fast path.
+// When N replicas provide the same input value v, we can deliver v immediately.
+func (a *AsynchronousBinaryAgreement) HandleINITMsg(msg *INITMsg) {
+	// Extract prefix without node identifier
+	msgNodeIdx := strings.LastIndex(msg.Abaname, "-node")
+	myNodeIdx := strings.LastIndex(a.abaName, "-node")
+	if msgNodeIdx == -1 || myNodeIdx == -1 || msg.Abaname[:msgNodeIdx] != a.abaName[:myNodeIdx] {
+		return
+	}
+	a.lock.Lock()
+	id := ABAInstanceID{Start: msg.Start, End: msg.End}
+	if a.decided[id] || a.fastDecided[id] {
+		a.lock.Unlock()
+		return
+	}
+	a.ensureInstanceRound(id, 0)
+	// De-dup sender
+	if _, ok := a.initFrom[id][msg.Sender]; ok {
+		a.lock.Unlock()
+		return
+	}
+	a.initFrom[id][msg.Sender] = msg.Value
+	a.initValues[id][msg.Value]++
+
+	// Check for input unanimity: 2f+1 replicas provide the same value
+	// This guarantees that all correct replicas will eventually see this value
+	if a.initValues[id][msg.Value] >= 2*a.f+1 {
+		// Input unanimity detected! Deliver value immediately and broadcast FINISH
+		val := msg.Value
+		a.fastDecided[id] = true
+		a.logger.Info("fast path triggered", "value", val, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
+		a.lock.Unlock()
+		// Broadcast FINISH to announce our early delivery
+		a.broadcastFINISH(id, val)
+		// Continue executing the ABA protocol normally until receiving 2f+1 FINISH messages
+		// (This ensures all correct replicas can eventually terminate)
+		return
+	}
+	a.lock.Unlock()
+}
+
+// HandleFINISHMsg processes FINISH messages.
+// Upon receiving 2f+1 FINISH messages, we can finalize the decision.
+func (a *AsynchronousBinaryAgreement) HandleFINISHMsg(msg *FINISHMsg) {
+	// Extract prefix without node identifier
+	msgNodeIdx := strings.LastIndex(msg.Abaname, "-node")
+	myNodeIdx := strings.LastIndex(a.abaName, "-node")
+	if msgNodeIdx == -1 || myNodeIdx == -1 || msg.Abaname[:msgNodeIdx] != a.abaName[:myNodeIdx] {
+		return
+	}
+	a.lock.Lock()
+	id := ABAInstanceID{Start: msg.Start, End: msg.End}
+	if a.decided[id] {
+		a.lock.Unlock()
+		return
+	}
+	a.ensureInstanceRound(id, 0)
+	// De-dup sender
+	if a.finishFrom[id][msg.Sender] {
+		a.lock.Unlock()
+		return
+	}
+	a.finishFrom[id][msg.Sender] = true
+	count := len(a.finishFrom[id])
+
+	// Upon receiving 2f+1 FINISH messages, finalize decision
+	if count >= 2*a.f+1 {
+		// All correct replicas can now terminate
+		if !a.decided[id] {
+			a.decided[id] = true
+			var val bool
+			if a.fastDecided[id] {
+				val = a.finishValue[id]
+			} else {
+				// If we haven't fast decided yet, use the value from the FINISH message
+				val = msg.Value
+			}
+			if _, ok := a.decisionOnce[id]; !ok {
+				a.decisionOnce[id] = &sync.Once{}
+			}
+			a.decisionOnce[id].Do(func() {
+				d := Decision{Start: id.Start, End: id.End, Value: val}
+				go func() { a.decideCh <- d }()
+				a.logger.Info("finalized via fast path", "decision", val, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
+			})
+		}
+	}
 	a.lock.Unlock()
 }

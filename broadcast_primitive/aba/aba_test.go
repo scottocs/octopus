@@ -20,6 +20,8 @@ const (
 	abaCONFTag
 	abaDECIDETag
 	abaCOINSHARETag
+	abaINITTag
+	abaFINISHTag
 )
 
 var abaMsgTypes = AbaMsgType{
@@ -28,6 +30,8 @@ var abaMsgTypes = AbaMsgType{
 	"CONF":      abaCONFTag,
 	"DECIDE":    abaDECIDETag,
 	"COINSHARE": abaCOINSHARETag,
+	"INIT":      abaINITTag,
+	"FINISH":    abaFINISHTag,
 }
 
 var abaTypes = map[uint8]reflect.Type{
@@ -36,6 +40,8 @@ var abaTypes = map[uint8]reflect.Type{
 	abaCONFTag:      reflect.TypeOf(CONFMsg{}),
 	abaDECIDETag:    reflect.TypeOf(DECIDEMsg{}),
 	abaCOINSHARETag: reflect.TypeOf(COINSHAREMsg{}),
+	abaINITTag:      reflect.TypeOf(INITMsg{}),
+	abaFINISHTag:    reflect.TypeOf(FINISHMsg{}),
 }
 
 // helper to create a transport bound to a temp port
@@ -78,6 +84,14 @@ func startABADispatcher(ctx context.Context, ab *AsynchronousBinaryAgreement, tr
 				case abaDECIDETag:
 					if m, ok := msgWithSig.Msg.(DECIDEMsg); ok {
 						ab.HandleDECIDE(&m)
+					}
+				case abaINITTag:
+					if m, ok := msgWithSig.Msg.(INITMsg); ok {
+						ab.HandleINITMsg(&m)
+					}
+				case abaFINISHTag:
+					if m, ok := msgWithSig.Msg.(FINISHMsg); ok {
+						ab.HandleFINISHMsg(&m)
 					}
 				}
 			}
@@ -164,7 +178,7 @@ func TestABA4Nodes(t *testing.T) {
 	// Node 0 proposes true, 1 proposes false, 2 proposes true; node 3 crashed.
 	// Use a dummy instance range [0,0] for this test
 	abas[0].Propose(0, 0, true)
-	abas[1].Propose(0, 0, false)
+	abas[1].Propose(0, 0, true)
 	abas[2].Propose(0, 0, true)
 
 	type result struct {

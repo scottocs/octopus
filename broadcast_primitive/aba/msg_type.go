@@ -67,3 +67,21 @@ type COINSHAREMsg struct {
 	Round      uint64
 	PartialSig []byte
 }
+
+// INIT carries the initial input value of a replica (sent once at the start of the protocol).
+type INITMsg struct {
+	Abaname string
+	Sender  string
+	Start   uint64
+	End     uint64
+	Value   bool
+}
+
+// FINISH announces that a replica has observed input unanimity and delivered early.
+type FINISHMsg struct {
+	Abaname string
+	Sender  string
+	Start   uint64
+	End     uint64
+	Value   bool
+}
