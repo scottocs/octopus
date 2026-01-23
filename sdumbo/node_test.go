@@ -103,7 +103,7 @@ func cleanupSDumbo(nodes []*Node) {
 
 func TestSDumbo4NodesBasic(t *testing.T) {
 	// logLevel=3 (Info level) for cleaner output, small batch and rounds for quick test
-	nodes := setupSDumboNodes(3, 1000, 100, false, 200)
+	nodes := setupSDumboNodes(3, 1000, 100, true, 200)
 	// Start core loops
 	for i := 0; i < 4; i++ {
 		fmt.Printf("sdumbo node%d starting loops\n", i)
