@@ -103,8 +103,13 @@ func cleanupSDumbo(nodes []*Node) {
 }
 
 func TestSDumbo4NodesBasic(t *testing.T) {
-	// logLevel=3 (Info level) for cleaner output, small batch and rounds for quick test
-	nodes := setupSDumboNodes(3, 1000, 100, true, 200)
+	txSize := 200
+	batchSize := 1000
+	rounds := 100
+	useThresholdCrypto := true
+
+	logLevel := 3
+	nodes := setupSDumboNodes(logLevel, batchSize, rounds, useThresholdCrypto, txSize)
 	// Start core loops
 	for i := 0; i < 4; i++ {
 		fmt.Printf("sdumbo node%d starting loops\n", i)
@@ -129,13 +134,20 @@ func TestSDumbo4NodesBasic(t *testing.T) {
 		t.Fatal("Test timed out after 60 seconds")
 	}
 
+	// Create stats directory if it doesn't exist
+	_, errDir := exec.Command("mkdir", "-p", "./stats").Output()
+	if errDir != nil {
+		t.Logf("Warning: Failed to create stats directory: %v", errDir)
+	}
 	// Export timing data to CSV and generate plots
-	csvFile := "sdumbo_data_node1.csv"
+	csvFile := "./stats/sdumbo_data_node1.csv"
 	err := nodes[1].stats.ExportTimingDataToCSV(csvFile)
-	if err != nil {
-		t.Logf("Warning: Failed to export timing data: %v", err)
+	logFile := "./stats/sdumbo_data_node1.log"
+	errLog := nodes[1].stats.ExportMetricsToLog(logFile, batchSize)
+	if err != nil || errLog != nil {
+		t.Logf("Warning: Failed to export to %s or %s: %v, %v", csvFile, logFile, err, errLog)
 	} else {
-		fmt.Printf("Timing data exported to %s\n", csvFile)
+		fmt.Printf("Timing data exported to %s and metrics exported to %s\n", csvFile, logFile)
 
 		// Automatically run Python plotting script
 		cmd := exec.Command("python", "../scripts/plot_timing.py", csvFile)

@@ -127,8 +127,13 @@ func cleanupOctopus(nodes []*Node) {
 // }
 
 func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
-	// logLevel=1 (Debug) so we can see VAL receive logs (Info also shows)
-	nodes := setupOctopusNodes(3, 1000, 100, true, 20)
+	txSize := 200
+	batchSize := 1000
+	rounds := 100
+	useThresholdCrypto := true
+
+	logLevel := 3
+	nodes := setupOctopusNodes(logLevel, batchSize, rounds, useThresholdCrypto, txSize)
 	// Start core loops
 	for i := 0; i < 4; i++ {
 		fmt.Printf("octopus node%d starting loops\n", i)
@@ -141,13 +146,20 @@ func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 		<-nodes[i].statisticsFinish
 	}
 
+	// Create stats directory if it doesn't exist
+	_, errDir := exec.Command("mkdir", "-p", "./stats").Output()
+	if errDir != nil {
+		t.Logf("Warning: Failed to create stats directory: %v", errDir)
+	}
 	// Export timing data to CSV and generate plots
-	csvFile := "octopus_data_node1.csv"
+	csvFile := "./stats/octopus_data_node1.csv"
 	err := nodes[1].stats.ExportTimingDataToCSV(csvFile)
-	if err != nil {
-		t.Logf("Warning: Failed to export timing data: %v", err)
+	logFile := "./stats/octopus_data_node1.log"
+	errLog := nodes[1].stats.ExportMetricsToLog(logFile, batchSize)
+	if err != nil || errLog != nil {
+		t.Logf("Warning: Failed to export to %s or %s: %v, %v", csvFile, logFile, err, errLog)
 	} else {
-		fmt.Printf("Timing data exported to %s\n", csvFile)
+		fmt.Printf("Timing data exported to %s and metrics exported to %s\n", csvFile, logFile)
 
 		// Automatically run Python plotting script
 		cmd := exec.Command("python", "../scripts/plot_timing.py", csvFile)

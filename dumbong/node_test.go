@@ -107,8 +107,13 @@ func cleanupDumboNG(nodes []*Node) {
 
 // TestDumboNG4NodesBasic tests basic functionality with 4 nodes for 1 round
 func TestDumboNG4NodesBasic(t *testing.T) {
-	// logLevel=3 (Debug level) to see protocol execution details
-	nodes := setupDumboNGNodes(3, 1000, 100, true, 200)
+	txSize := 200
+	batchSize := 1000
+	rounds := 100
+	useThresholdCrypto := true
+
+	logLevel := 3
+	nodes := setupDumboNGNodes(logLevel, batchSize, rounds, useThresholdCrypto, txSize)
 
 	// Start all nodes
 	for i := 0; i < 4; i++ {
@@ -132,13 +137,20 @@ func TestDumboNG4NodesBasic(t *testing.T) {
 		t.Fatal("Test timed out after 120 seconds")
 	}
 
+	// Create stats directory if it doesn't exist
+	_, errDir := exec.Command("mkdir", "-p", "./stats").Output()
+	if errDir != nil {
+		t.Logf("Warning: Failed to create stats directory: %v", errDir)
+	}
 	// Export timing data to CSV
-	csvFile := "dumbo_data_node1.csv"
+	csvFile := "./stats/dumbo_data_node1.csv"
 	err := nodes[1].stats.ExportTimingDataToCSV(csvFile)
-	if err != nil {
-		t.Logf("Warning: Failed to export timing data: %v", err)
+	logFile := "./stats/dumbo_data_node1.log"
+	errLog := nodes[1].stats.ExportMetricsToLog(logFile, batchSize)
+	if err != nil || errLog != nil {
+		t.Logf("Warning: Failed to export timing or metrics data: %v, %v", err, errLog)
 	} else {
-		fmt.Printf("Timing data exported to %s\n", csvFile)
+		fmt.Printf("Timing data exported to %s and metrics data exported to %s\n", csvFile, logFile)
 
 		// Automatically run Python plotting script
 		cmd := exec.Command("python", "../scripts/plot_timing.py", csvFile)

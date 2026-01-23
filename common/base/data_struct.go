@@ -251,6 +251,58 @@ func (s *Statistics) ExportTimingDataToCSV(filename string) error {
 	return nil
 }
 
+// ExportMetricsToLog exports performance metrics to a log file
+// filename: path to the output log file
+// metrics: the calculated metrics result
+func (s *Statistics) ExportMetricsToLog(filename string, batchSize int) error {
+	file, err := os.Create(filename)
+	if err != nil {
+		return fmt.Errorf("failed to create log file: %w", err)
+	}
+	defer file.Close()
+
+	metrics := s.CalculateMetrics(batchSize) // assuming batch size of 1000 for logging
+
+	// Calculate percentages
+	var broadcastPercent, waitPercent, agreementPercent float64
+	if metrics.TotalCommitTime > 0 {
+		broadcastPercent = (metrics.TotalBroadcastTime / metrics.TotalCommitTime) * 100
+		waitPercent = (metrics.TotalWaitTime / metrics.TotalCommitTime) * 100
+		agreementPercent = (metrics.TotalAgreementTime / metrics.TotalCommitTime) * 100
+	}
+
+	// Format the statistics output
+	statsOutput := fmt.Sprintf("============================================================\n"+
+		"Performance Statistics\n"+
+		"============================================================\n"+
+		"Total committed blocks:\t\t\t%d\n"+
+		"Valid blocks (with complete timing):\t%d\n"+
+		"Throughput:\t\t\t\t%.2f tx/s\n"+
+		"Average latency:\t\t\t%.4f seconds\n"+
+		"Total commit time:\t\t\t%.4f seconds\n"+
+		"Total broadcast time:\t\t\t%.2f%%\n"+
+		"Total wait time:\t\t\t%.2f%%\n"+
+		"Total agreement time:\t\t\t%.2f%%\n"+
+		"============================================================\n",
+		metrics.BlockNum,
+		metrics.ValidBlockNum,
+		metrics.Throughput,
+		metrics.Latency,
+		metrics.TotalCommitTime,
+		broadcastPercent,
+		waitPercent,
+		agreementPercent,
+	)
+
+	// Write to file
+	_, err = file.WriteString(statsOutput)
+	if err != nil {
+		return fmt.Errorf("failed to write to log file: %w", err)
+	}
+
+	return nil
+}
+
 // RecoveryState tracks recovery information (used by dumbong and sdumbo)
 type RecoveryState struct {
 	CallHelpSent  map[uint64]bool
