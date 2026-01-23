@@ -72,7 +72,7 @@ func (n *Node) PrepareWiData(epoch uint64) ([]byte, error) {
 			"required", n.QuorumNum,
 			"current", fmt.Sprintf("%v", currentValues),
 			"ordered", fmt.Sprintf("%v", orderedValues))
-		return nil, fmt.Errorf("insufficient progress: only %d/%d nodes have new data", progressCount, n.QuorumNum)
+		return nil, fmt.Errorf("insufficient progress: only %d nodes have new data", progressCount)
 	}
 
 	// Encode current-cert vector
@@ -143,7 +143,7 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 		if currentPrime < ordered {
 			n.Logger.Warn("already ordered", "epoch", epoch, "proposer", j,
 				"range", fmt.Sprintf("[ordered: %d, current': %d]", ordered, currentPrime))
-			continue
+			return
 		}
 
 		// For current' == ordered: this is valid for the first epoch (both are 0)
