@@ -223,7 +223,6 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 
 	n.Lock.Lock()
 	// Record broadcast end time (when CBC FINAL is received)
-	n.stats.BroadcastEndTimes[dataSN] = time.Now().UnixNano()
 
 	allRQCReceived := n.isAllRQCReceivedLocked(block.Epoch)
 

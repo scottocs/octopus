@@ -3,6 +3,7 @@ package sdumbo
 import (
 	"crypto/ed25519"
 	"fmt"
+	"os/exec"
 	"strconv"
 	"testing"
 	"time"
@@ -126,6 +127,24 @@ func TestSDumbo4NodesBasic(t *testing.T) {
 		// Test completed successfully
 	case <-time.After(60 * time.Second):
 		t.Fatal("Test timed out after 60 seconds")
+	}
+
+	// Export timing data to CSV and generate plots
+	csvFile := "sdumbo_data_node1.csv"
+	err := nodes[1].stats.ExportTimingDataToCSV(csvFile)
+	if err != nil {
+		t.Logf("Warning: Failed to export timing data: %v", err)
+	} else {
+		fmt.Printf("Timing data exported to %s\n", csvFile)
+
+		// Automatically run Python plotting script
+		cmd := exec.Command("python", "../scripts/plot_timing.py", csvFile)
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Logf("Warning: Failed to run plotting script: %v\n%s", err, string(output))
+		} else {
+			fmt.Printf("Plot generated successfully:\n%s\n", string(output))
+		}
 	}
 
 	cleanupSDumbo(nodes)

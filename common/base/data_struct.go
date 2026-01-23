@@ -1,7 +1,11 @@
 package base
 
 import (
+	"encoding/csv"
 	"encoding/hex"
+	"fmt"
+	"os"
+	"sort"
 	"time"
 
 	"github.com/scottocs/octopus/common/utils"
@@ -188,6 +192,63 @@ func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
 	}
 
 	return result
+}
+
+// ExportTimingDataToCSV exports detailed timing data for each block to a CSV file
+// filename: path to the output CSV file
+func (s *Statistics) ExportTimingDataToCSV(filename string) error {
+	file, err := os.Create(filename)
+	if err != nil {
+		return fmt.Errorf("failed to create CSV file: %w", err)
+	}
+	defer file.Close()
+
+	writer := csv.NewWriter(file)
+	defer writer.Flush()
+
+	// Write header
+	header := []string{"DataSN", "BroadcastTime_ms", "WaitTime_ms", "AgreementTime_ms"}
+	if err := writer.Write(header); err != nil {
+		return fmt.Errorf("failed to write CSV header: %w", err)
+	}
+
+	// Collect all dataSNs and sort them
+	dataSNs := make([]uint64, 0, len(s.FinalCommitTimes))
+	for dataSN := range s.FinalCommitTimes {
+		dataSNs = append(dataSNs, dataSN)
+	}
+	sort.Slice(dataSNs, func(i, j int) bool { return dataSNs[i] < dataSNs[j] })
+
+	// Write data for each block
+	for _, dataSN := range dataSNs {
+		commitTime := s.FinalCommitTimes[dataSN]
+		broadcastStart, hasBroadcastStart := s.BroadcastStartTimes[dataSN]
+		broadcastEnd, hasBroadcastEnd := s.BroadcastEndTimes[dataSN]
+		agreementStart, hasAgreementStart := s.AgreementStartTimes[dataSN]
+
+		// Skip if timing data is incomplete
+		if !hasBroadcastStart || !hasBroadcastEnd || !hasAgreementStart {
+			continue
+		}
+
+		// Calculate times in milliseconds
+		broadcastTime := float64(broadcastEnd-broadcastStart) / 1e6
+		waitTime := float64(agreementStart-broadcastEnd) / 1e6
+		agreementTime := float64(commitTime-agreementStart) / 1e6
+
+		// Write row
+		row := []string{
+			fmt.Sprintf("%d", dataSN),
+			fmt.Sprintf("%.2f", broadcastTime),
+			fmt.Sprintf("%.2f", waitTime),
+			fmt.Sprintf("%.2f", agreementTime),
+		}
+		if err := writer.Write(row); err != nil {
+			return fmt.Errorf("failed to write CSV row: %w", err)
+		}
+	}
+
+	return nil
 }
 
 // RecoveryState tracks recovery information (used by dumbong and sdumbo)

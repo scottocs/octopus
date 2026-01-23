@@ -247,6 +247,9 @@ func (n *Node) receiveBlock(height uint64, block *Block) {
 
 	// Store/update block (octopus needs unconditional update to save RQC and status)
 	n.pendingBlocks[height][proposerID] = block
+	dataSN := height*uint64(n.NodeNum) + proposerID
+	n.stats.BroadcastEndTimes[dataSN] = time.Now().UnixNano()
+
 	//n.Logger.Debug("received block", "height", height, "proposer", block.Proposer, "proposerID", proposerID)
 }
 

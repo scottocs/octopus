@@ -3,6 +3,7 @@ package octopus
 import (
 	"crypto/ed25519"
 	"fmt"
+	"os/exec"
 	"strconv"
 	"testing"
 	"time"
@@ -127,7 +128,7 @@ func cleanupOctopus(nodes []*Node) {
 
 func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 	// logLevel=1 (Debug) so we can see VAL receive logs (Info also shows)
-	nodes := setupOctopusNodes(3, 1000, 100, true, 200)
+	nodes := setupOctopusNodes(3, 1000, 100, true, 20)
 	// Start core loops
 	for i := 0; i < 4; i++ {
 		fmt.Printf("octopus node%d starting loops\n", i)
@@ -138,6 +139,24 @@ func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 
 	for i := 0; i < 4; i++ {
 		<-nodes[i].statisticsFinish
+	}
+
+	// Export timing data to CSV and generate plots
+	csvFile := "octopus_data_node1.csv"
+	err := nodes[1].stats.ExportTimingDataToCSV(csvFile)
+	if err != nil {
+		t.Logf("Warning: Failed to export timing data: %v", err)
+	} else {
+		fmt.Printf("Timing data exported to %s\n", csvFile)
+
+		// Automatically run Python plotting script
+		cmd := exec.Command("python", "../scripts/plot_timing.py", csvFile)
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Logf("Warning: Failed to run plotting script: %v\n%s", err, string(output))
+		} else {
+			fmt.Printf("Plot generated successfully:\n%s\n", string(output))
+		}
 	}
 
 	cleanupOctopus(nodes)

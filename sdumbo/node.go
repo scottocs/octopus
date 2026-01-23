@@ -212,6 +212,8 @@ func (n *Node) receiveBlock(epoch uint64, block *Block) {
 	if _, exists := n.ledger.Blocks[epoch][proposerID]; !exists {
 		n.ledger.Blocks[epoch][proposerID] = block
 		n.ledger.BlockStatus[epoch][proposerID] = BlockStatusReceived
+		dataSN := epoch*uint64(n.NodeNum) + proposerID
+		n.stats.BroadcastEndTimes[dataSN] = time.Now().UnixNano()
 		//n.Logger.Debug("received block", "epoch", epoch, "proposer", block.Proposer, "proposerID", proposerID)
 	}
 }
