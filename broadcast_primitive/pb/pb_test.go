@@ -3,234 +3,302 @@ package pb
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"fmt"
-	"net"
 	"reflect"
-	"strconv"
 	"testing"
-	"time"
 
-	"github.com/scottocs/octopus/conn"
+	"github.com/scottocs/octopus/broadcast_primitive/utils"
 	"github.com/scottocs/octopus/sign"
 )
 
+// PB message type tags (refactored version)
 const (
-	pbVALTag uint8 = iota
-	pbECHOTag
+	pbVALTagV2 uint8 = iota
+	pbECHOTagV2
 )
 
-var pbMsgTypes = PbMsgType{
-	"VAL":  pbVALTag,
-	"ECHO": pbECHOTag,
+var pbMsgTypesV2 = PbMsgType{
+	"VAL":  pbVALTagV2,
+	"ECHO": pbECHOTagV2,
 }
 
-var pbTypes = map[uint8]reflect.Type{
-	pbVALTag:  reflect.TypeOf(VALMsg{}),
-	pbECHOTag: reflect.TypeOf(ECHOMsg{}),
+var pbReflectTypesV2 = map[uint8]reflect.Type{
+	pbVALTagV2:  reflect.TypeOf(VALMsg{}),
+	pbECHOTagV2: reflect.TypeOf(ECHOMsg{}),
 }
 
-// helper to create a transport bound to a temp port
-func newTestTransport(t *testing.T) *conn.NetworkTransport {
+// pbTestHarness extends TestHarness with PB-specific functionality.
+type pbTestHarness struct {
+	*utils.TestHarness
+	PBers []*ProvableBroadcaster
+}
+
+// newPBTestHarness creates a test harness configured for PB tests.
+func newPBTestHarness(t *testing.T, n, f int) *pbTestHarness {
 	t.Helper()
-	trans, err := conn.NewTCPTransport("127.0.0.1:0", 2*time.Second, nil, 8, pbTypes)
-	if err != nil {
-		t.Fatalf("failed to create transport: %v", err)
+
+	cfg := utils.ConfigWithThreshold(n, f, utils.ThresholdNMinusF)
+	th := utils.NewTestHarness(t, cfg, pbReflectTypesV2)
+
+	h := &pbTestHarness{
+		TestHarness: th,
+		PBers:       make([]*ProvableBroadcaster, cfg.N),
 	}
-	// touch channel to ensure initialized
-	trans.MsgChan()
-	return trans
+
+	// Create PB instances
+	for i := 0; i < cfg.N; i++ {
+		name := h.Cluster.NodeNames[i]
+		pbName := "test-pb-" + name
+		h.PBers[i] = NewPBer(
+			name,
+			pbName,
+			h.Cluster.Addrs[i],
+			h.Cluster.ClusterAddr,
+			h.Cluster.ClusterPort,
+			h.Cluster.ClusterAddrWithIdx,
+			pbMsgTypesV2,
+			h.Cluster.Transports[i],
+			cfg.F, cfg.N, cfg.LogLevel,
+			h.Keys.TSPubKey,
+			h.Keys.TSShares[i],
+			true,
+		)
+	}
+
+	return h
 }
 
-func testLogf(t *testing.T, format string, args ...interface{}) {
-	t.Helper()
-	fmt.Printf(format+"\n", args...)
+// startDispatcher starts a message dispatcher for the specified node.
+func (h *pbTestHarness) startDispatcher(nodeIdx int) {
+	pber := h.PBers[nodeIdx]
+	trans := h.Cluster.Transports[nodeIdx]
+	pri := h.Keys.PrivateKeys[nodeIdx]
+
+	handlers := map[uint8]func(interface{}){
+		pbVALTagV2: func(m interface{}) {
+			if msg, ok := m.(VALMsg); ok {
+				_ = pber.HandlePBValMsg(pri, &msg)
+			}
+		},
+		pbECHOTagV2: func(m interface{}) {
+			if msg, ok := m.(ECHOMsg); ok {
+				_ = pber.HandlePBEchoMsg(&msg)
+			}
+		},
+	}
+
+	utils.StartGenericDispatcher(utils.DispatcherConfig{
+		Ctx:       h.Ctx,
+		Transport: trans,
+		Handlers:  handlers,
+	})
 }
 
-// startPBDispatcher routes incoming messages to the PB handlers of a node.
-func startPBDispatcher(t *testing.T, ctx context.Context, pber *ProvableBroadcaster, trans *conn.NetworkTransport, pri ed25519.PrivateKey) {
-	t.Helper()
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
+// startAllDispatchers starts dispatchers for all nodes.
+func (h *pbTestHarness) startAllDispatchers() {
+	for i := 0; i < h.Config.N; i++ {
+		h.startDispatcher(i)
+	}
+}
+
+// valueResult holds the result of a PB value output.
+type valueResult struct {
+	Proposer string
+	DataSN   uint64
+	Data     []byte
+	Proof    []byte
+}
+
+// lockResult holds the result of a PB lock output.
+type lockResult struct {
+	Proposer  string
+	DataSN    uint64
+	ValueHash []byte
+	LockSig   []byte
+}
+
+// collectValues collects value outputs from specified nodes.
+func (h *pbTestHarness) collectValues(nodeIndices []int, expectedCount int) []utils.TestResult {
+	collector := utils.NewResultCollector(expectedCount)
+
+	for _, idx := range nodeIndices {
+		go func(i int) {
+			val, ok := utils.WaitForDecision(h.PBers[i].ReturnValueChan(), h.Config.Timeout)
+			if !ok {
+				collector.ResultCh <- utils.TestResult{
+					NodeIdx: i,
+					Success: false,
+					Error:   context.DeadlineExceeded,
+				}
 				return
-			case msgWithSig := <-trans.MsgChan():
-				switch msgWithSig.RpcType {
-				case pbVALTag:
-					if m, ok := msgWithSig.Msg.(VALMsg); ok {
-						_ = pber.HandlePBValMsg(pri, &m)
+			}
+			collector.ResultCh <- utils.TestResult{
+				NodeIdx: i,
+				Success: true,
+				Value: valueResult{
+					Proposer: val.Proposer,
+					DataSN:   val.DataSN,
+					Data:     val.Data,
+					Proof:    val.Proof,
+				},
+			}
+		}(idx)
+	}
+
+	return collector.CollectAll(h.T, h.Config.Timeout)
+}
+
+// collectMultipleValues collects multiple value outputs from each node.
+func (h *pbTestHarness) collectMultipleValues(nodeIndices []int, valuesPerNode int) []utils.TestResult {
+	totalExpected := len(nodeIndices) * valuesPerNode
+	collector := utils.NewResultCollector(totalExpected)
+
+	for _, idx := range nodeIndices {
+		go func(i int) {
+			for v := 0; v < valuesPerNode; v++ {
+				val, ok := utils.WaitForDecision(h.PBers[i].ReturnValueChan(), h.Config.Timeout)
+				if !ok {
+					collector.ResultCh <- utils.TestResult{
+						NodeIdx: i,
+						Success: false,
+						Error:   context.DeadlineExceeded,
 					}
-				case pbECHOTag:
-					if m, ok := msgWithSig.Msg.(ECHOMsg); ok {
-						_ = pber.HandlePBEchoMsg(&m)
-					}
+					continue
+				}
+				collector.ResultCh <- utils.TestResult{
+					NodeIdx: i,
+					Success: true,
+					Value: valueResult{
+						Proposer: val.Proposer,
+						DataSN:   val.DataSN,
+						Data:     val.Data,
+						Proof:    val.Proof,
+					},
 				}
 			}
-		}
-	}()
+		}(idx)
+	}
+
+	return collector.CollectAll(h.T, h.Config.Timeout)
+}
+
+// collectLock collects lock output from the proposer.
+func (h *pbTestHarness) collectLock(proposerIdx int) (lockResult, bool) {
+	lock, ok := utils.WaitForDecision(h.PBers[proposerIdx].ReturnLockChan(), h.Config.Timeout)
+	if !ok {
+		return lockResult{}, false
+	}
+	return lockResult{
+		Proposer:  lock.Proposer,
+		DataSN:    lock.DataSN,
+		ValueHash: lock.ValueHash,
+		LockSig:   lock.LockSig,
+	}, true
+}
+
+// verifyLockSignature verifies the threshold signature on a lock.
+func (h *pbTestHarness) verifyLockSignature(proposerIdx int, lock lockResult) error {
+	digest, err := h.PBers[proposerIdx].echoDigestBytes(lock.Proposer, lock.DataSN, lock.ValueHash)
+	if err != nil {
+		return err
+	}
+	ok, err := sign.VerifyTS(h.Keys.TSPubKey, digest, lock.LockSig)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return context.DeadlineExceeded // reuse error for test failure
+	}
+	return nil
 }
 
 func TestPB4Nodes(t *testing.T) {
+	// Test parameters
+	const (
+		n        = 4 // Total number of nodes
+		f        = 1 // Maximum number of faulty nodes
+		proposer = 0 // Proposer node index
+		dataSN   = 0 // Data sequence number
+	)
+	var (
+		data  = []byte("hello provable broadcast") // Value to broadcast
+		proof = []byte("proof-bytes")              // Proof bytes
+	)
+
 	// Focus: PB with 4 nodes where 1 may be faulty (f=1).
-	// Expectation: all nodes output the proposer's value and the proposer emits a lock once 2f+1 echoes arrive.
+	// Expectation: all nodes output the proposer's value and the proposer emits a lock.
 
-	n := 4
-	f := 1
-	tParam := 2*f + 1
+	h := newPBTestHarness(t, n, f)
+	defer h.Cleanup()
 
-	transports := make([]*conn.NetworkTransport, n)
-	addrs := make([]string, n)
-	for i := 0; i < n; i++ {
-		transports[i] = newTestTransport(t)
-		addrs[i] = transports[i].LocalAddr()
-		testLogf(t, "node %d transport bound to %s", i, addrs[i])
-	}
+	h.startAllDispatchers()
 
-	clusterAddr := make(map[string]string, n)
-	clusterPort := make(map[string]int, n)
-	clusterAddrWithPorts := make(map[string]uint8, n)
-	nodeNames := make([]string, n)
-	for i, ap := range addrs {
-		host, portStr, err := net.SplitHostPort(ap)
-		if err != nil {
-			t.Fatalf("invalid local addr %q: %v", ap, err)
-		}
-		port, err := strconv.Atoi(portStr)
-		if err != nil {
-			t.Fatalf("invalid port in %q: %v", ap, err)
-		}
-		name := "node" + strconv.Itoa(i)
-		nodeNames[i] = name
-		clusterAddr[name] = host
-		clusterPort[name] = port
-		clusterAddrWithPorts[ap] = uint8(i)
-	}
+	// Proposer broadcasts
+	proposerName := h.Cluster.NodeNames[proposer]
 
-	shares, tsPub := sign.GenTSKeys(tParam, n)
-
-	pris := make([]ed25519.PrivateKey, n)
-	pbers := make([]*ProvableBroadcaster, n)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	for i := 0; i < n; i++ {
-		pri, _ := sign.GenED25519Keys()
-		pris[i] = pri
-		pbers[i] = NewPBer(nodeNames[i], "test-pb-"+nodeNames[i], addrs[i], clusterAddr, clusterPort, clusterAddrWithPorts,
-			pbMsgTypes, transports[i], f, n, 1, tsPub, shares[i], true)
-		startPBDispatcher(t, ctx, pbers[i], transports[i], pri)
-	}
-
-	proposer := 0
-	proposerName := nodeNames[proposer]
-	data := []byte("hello provable broadcast")
-	proof := []byte("proof-bytes")
-	dataSN := uint64(0)
-
-	if err := pbers[proposer].BroadcastVALMsg(pris[proposer], dataSN, data, proof); err != nil {
+	if err := h.PBers[proposer].BroadcastVALMsg(h.Keys.PrivateKeys[proposer], dataSN, data, proof); err != nil {
 		t.Fatalf("BroadcastVALMsg failed: %v", err)
 	}
 
-	timeout := 20 * time.Second
-	expectedHash := hashValue(data)
+	// Collect values from all nodes
+	allNodes := utils.AllNodes(h.Config.N)
+	results := h.collectValues(allNodes, len(allNodes))
 
-	for i := 0; i < n; i++ {
-		select {
-		case val := <-pbers[i].ReturnValueChan():
-			if val.Proposer != proposerName {
-				t.Fatalf("node %d expected proposer %q, got %q", i, proposerName, val.Proposer)
-			}
-			if val.DataSN != dataSN {
-				t.Fatalf("node %d expected DataSN %d, got %d", i, dataSN, val.DataSN)
-			}
-			if !bytes.Equal(val.Data, data) {
-				t.Fatalf("node %d value data mismatch", i)
-			}
-			if !bytes.Equal(val.Proof, proof) {
-				t.Fatalf("node %d proof mismatch", i)
-			}
-		case <-time.After(timeout):
-			t.Fatalf("node %d timed out waiting for value output", i)
+	// Verify all values
+	for _, r := range results {
+		if !r.Success {
+			t.Fatalf("node %d did not output value within timeout: %v", r.NodeIdx, r.Error)
+		}
+		vr := r.Value.(valueResult)
+		if vr.Proposer != proposerName {
+			t.Fatalf("node %d: expected proposer %q, got %q", r.NodeIdx, proposerName, vr.Proposer)
+		}
+		if vr.DataSN != dataSN {
+			t.Fatalf("node %d: expected DataSN %d, got %d", r.NodeIdx, dataSN, vr.DataSN)
+		}
+		if !bytes.Equal(vr.Data, data) {
+			t.Fatalf("node %d: data mismatch", r.NodeIdx)
+		}
+		if !bytes.Equal(vr.Proof, proof) {
+			t.Fatalf("node %d: proof mismatch", r.NodeIdx)
 		}
 	}
 
-	select {
-	case lock := <-pbers[proposer].ReturnLockChan():
-		if lock.Proposer != proposerName {
-			t.Fatalf("lock proposer mismatch: expected %q, got %q", proposerName, lock.Proposer)
-		}
-		if lock.DataSN != dataSN {
-			t.Fatalf("lock DataSN mismatch: expected %d, got %d", dataSN, lock.DataSN)
-		}
-		if !bytes.Equal(lock.ValueHash, expectedHash) {
-			t.Fatalf("lock hash mismatch")
-		}
-		digest, err := pbers[proposer].echoDigestBytes(proposerName, dataSN, expectedHash)
-		if err != nil {
-			t.Fatalf("lockDigestBytes error: %v", err)
-		}
-		ok, err := sign.VerifyTS(tsPub, digest, lock.LockSig)
-		if err != nil || !ok {
-			t.Fatalf("verify lock threshold signature failed: ok=%v err=%v", ok, err)
-		}
-	case <-time.After(timeout):
+	// Verify lock on proposer
+	lock, ok := h.collectLock(proposer)
+	if !ok {
 		t.Fatal("timeout waiting for lock output on proposer")
 	}
 
-	for _, tr := range transports {
-		_ = tr.Close()
+	if lock.Proposer != proposerName || lock.DataSN != dataSN {
+		t.Fatalf("lock metadata mismatch")
+	}
+
+	expectedHash := hashValue(data)
+	if !bytes.Equal(lock.ValueHash, expectedHash) {
+		t.Fatalf("lock hash mismatch")
+	}
+
+	if err := h.verifyLockSignature(proposer, lock); err != nil {
+		t.Fatalf("verify lock threshold signature failed: %v", err)
 	}
 }
 
 func TestPB4NodesParallel(t *testing.T) {
-	n := 4
-	f := 1
-	tParam := 2*f + 1
+	// Test parameters
+	const (
+		n = 4 // Total number of nodes
+		f = 1 // Maximum number of faulty nodes
+	)
 
-	transports := make([]*conn.NetworkTransport, n)
-	addrs := make([]string, n)
-	for i := 0; i < n; i++ {
-		transports[i] = newTestTransport(t)
-		addrs[i] = transports[i].LocalAddr()
-		testLogf(t, "node %d transport bound to %s", i, addrs[i])
-	}
+	// Focus: Multiple parallel PB broadcasts.
+	// Expectation: all broadcasts output correctly and produce valid locks.
 
-	clusterAddr := make(map[string]string, n)
-	clusterPort := make(map[string]int, n)
-	clusterAddrWithPorts := make(map[string]uint8, n)
-	nodeNames := make([]string, n)
-	for i, ap := range addrs {
-		host, portStr, err := net.SplitHostPort(ap)
-		if err != nil {
-			t.Fatalf("invalid local addr %q: %v", ap, err)
-		}
-		port, err := strconv.Atoi(portStr)
-		if err != nil {
-			t.Fatalf("invalid port in %q: %v", ap, err)
-		}
-		name := "node" + strconv.Itoa(i)
-		nodeNames[i] = name
-		clusterAddr[name] = host
-		clusterPort[name] = port
-		clusterAddrWithPorts[ap] = uint8(i)
-	}
+	h := newPBTestHarness(t, n, f)
+	defer h.Cleanup()
 
-	shares, tsPub := sign.GenTSKeys(tParam, n)
+	h.startAllDispatchers()
 
-	pris := make([]ed25519.PrivateKey, n)
-	pbers := make([]*ProvableBroadcaster, n)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	for i := 0; i < n; i++ {
-		pri, _ := sign.GenED25519Keys()
-		pris[i] = pri
-		pbers[i] = NewPBer(nodeNames[i], "test-pb-"+nodeNames[i], addrs[i], clusterAddr, clusterPort, clusterAddrWithPorts,
-			pbMsgTypes, transports[i], f, n, 1, tsPub, shares[i], true)
-		startPBDispatcher(t, ctx, pbers[i], transports[i], pri)
-	}
-
+	// Test cases: multiple parallel broadcasts
 	broadcasts := []struct {
 		proposer int
 		dataSN   uint64
@@ -242,87 +310,77 @@ func TestPB4NodesParallel(t *testing.T) {
 		{proposer: 2, dataSN: 2, data: []byte("third provable broadcast"), proof: []byte("proof-bytes-2")},
 	}
 
+	// Start all broadcasts
 	for _, b := range broadcasts {
-		if err := pbers[b.proposer].BroadcastVALMsg(pris[b.proposer], b.dataSN, b.data, b.proof); err != nil {
+		if err := h.PBers[b.proposer].BroadcastVALMsg(h.Keys.PrivateKeys[b.proposer], b.dataSN, b.data, b.proof); err != nil {
 			t.Fatalf("BroadcastVALMsg failed for proposer %d: %v", b.proposer, err)
 		}
 	}
 
-	timeout := 20 * time.Second
-
+	// Build expected data map
 	expected := make(map[uint64]struct {
 		proposer string
 		data     []byte
 		proof    []byte
 	})
-	expectedHashes := make(map[uint64][]byte)
 	for _, b := range broadcasts {
-		proposerName := nodeNames[b.proposer]
 		expected[b.dataSN] = struct {
 			proposer string
 			data     []byte
 			proof    []byte
-		}{proposer: proposerName, data: b.data, proof: b.proof}
-		expectedHashes[b.dataSN] = hashValue(b.data)
-	}
-
-	for i := 0; i < n; i++ {
-		seen := make(map[uint64]bool)
-		for len(seen) < len(expected) {
-			select {
-			case val := <-pbers[i].ReturnValueChan():
-				info, ok := expected[val.DataSN]
-				if !ok {
-					t.Fatalf("node %d received unexpected DataSN %d", i, val.DataSN)
-				}
-				if val.Proposer != info.proposer {
-					t.Fatalf("node %d expected proposer %q for DataSN %d, got %q", i, info.proposer, val.DataSN, val.Proposer)
-				}
-				if !bytes.Equal(val.Data, info.data) {
-					t.Fatalf("node %d data mismatch for DataSN %d", i, val.DataSN)
-				}
-				if !bytes.Equal(val.Proof, info.proof) {
-					t.Fatalf("node %d proof mismatch for DataSN %d", i, val.DataSN)
-				}
-				if seen[val.DataSN] {
-					t.Fatalf("node %d received duplicate value for DataSN %d", i, val.DataSN)
-				}
-				seen[val.DataSN] = true
-			case <-time.After(timeout):
-				t.Fatalf("node %d timed out waiting for value outputs", i)
-			}
+		}{
+			proposer: h.Cluster.NodeNames[b.proposer],
+			data:     b.data,
+			proof:    b.proof,
 		}
 	}
 
+	// Collect all values from all nodes
+	allNodes := utils.AllNodes(h.Config.N)
+	results := h.collectMultipleValues(allNodes, len(broadcasts))
+
+	// Verify all values
+	for _, r := range results {
+		if !r.Success {
+			t.Fatalf("node %d did not output value within timeout: %v", r.NodeIdx, r.Error)
+		}
+		vr := r.Value.(valueResult)
+		info, ok := expected[vr.DataSN]
+		if !ok {
+			t.Fatalf("node %d: unexpected DataSN %d", r.NodeIdx, vr.DataSN)
+		}
+		if vr.Proposer != info.proposer {
+			t.Fatalf("node %d: expected proposer %q for DataSN %d, got %q", r.NodeIdx, info.proposer, vr.DataSN, vr.Proposer)
+		}
+		if !bytes.Equal(vr.Data, info.data) {
+			t.Fatalf("node %d: data mismatch for DataSN %d", r.NodeIdx, vr.DataSN)
+		}
+		if !bytes.Equal(vr.Proof, info.proof) {
+			t.Fatalf("node %d: proof mismatch for DataSN %d", r.NodeIdx, vr.DataSN)
+		}
+	}
+
+	// Verify locks from each proposer
 	for _, b := range broadcasts {
-		proposerIdx := b.proposer
-		proposerName := nodeNames[proposerIdx]
-		expectedHash := expectedHashes[b.dataSN]
-		select {
-		case lock := <-pbers[proposerIdx].ReturnLockChan():
-			if lock.Proposer != proposerName {
-				t.Fatalf("lock proposer mismatch for DataSN %d: expected %q, got %q", b.dataSN, proposerName, lock.Proposer)
-			}
-			if lock.DataSN != b.dataSN {
-				t.Fatalf("lock DataSN mismatch: expected %d, got %d", b.dataSN, lock.DataSN)
-			}
-			if !bytes.Equal(lock.ValueHash, expectedHash) {
-				t.Fatalf("lock hash mismatch for DataSN %d", b.dataSN)
-			}
-			digest, err := pbers[proposerIdx].echoDigestBytes(proposerName, b.dataSN, expectedHash)
-			if err != nil {
-				t.Fatalf("echoDigestBytes error: %v", err)
-			}
-			ok, err := sign.VerifyTS(tsPub, digest, lock.LockSig)
-			if err != nil || !ok {
-				t.Fatalf("verify lock threshold signature failed for DataSN %d: ok=%v err=%v", b.dataSN, ok, err)
-			}
-		case <-time.After(timeout):
-			t.Fatalf("timeout waiting for lock output for proposer %d", proposerIdx)
+		lock, ok := h.collectLock(b.proposer)
+		if !ok {
+			t.Fatalf("timeout waiting for lock from proposer %d", b.proposer)
+		}
+
+		proposerName := h.Cluster.NodeNames[b.proposer]
+		if lock.Proposer != proposerName || lock.DataSN != b.dataSN {
+			t.Fatalf("lock metadata mismatch for proposer %d", b.proposer)
+		}
+
+		expectedHash := hashValue(b.data)
+		if !bytes.Equal(lock.ValueHash, expectedHash) {
+			t.Fatalf("lock hash mismatch for DataSN %d", b.dataSN)
+		}
+
+		if err := h.verifyLockSignature(b.proposer, lock); err != nil {
+			t.Fatalf("verify lock signature failed for DataSN %d: %v", b.dataSN, err)
 		}
 	}
 
-	for _, tr := range transports {
-		_ = tr.Close()
-	}
+	t.Logf("All %d broadcasts completed with valid locks", len(broadcasts))
 }

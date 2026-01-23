@@ -1,17 +1,15 @@
 package rbc
 
 import (
+	"bytes"
 	"context"
-	"crypto/ed25519"
 	"reflect"
-	"strconv"
 	"testing"
-	"time"
 
-	"github.com/scottocs/octopus/conn"
-	"github.com/scottocs/octopus/sign"
+	"github.com/scottocs/octopus/broadcast_primitive/utils"
 )
 
+// RBC message type tags
 const (
 	rbcVALTag uint8 = iota
 	rbcECHOTag
@@ -24,152 +22,218 @@ var rbcMsgTypes = RbcMsgType{
 	"READY": rbcREADYTag,
 }
 
-var rbcTypes = map[uint8]reflect.Type{
+var rbcReflectTypes = map[uint8]reflect.Type{
 	rbcVALTag:   reflect.TypeOf(VALMsg{}),
 	rbcECHOTag:  reflect.TypeOf(ECHOMsg{}),
 	rbcREADYTag: reflect.TypeOf(READYMsg{}),
 }
 
-// helper to create a transport bound to a temp port
-func newTestTransport(t *testing.T) *conn.NetworkTransport {
-	t.Helper()
-	trans, err := conn.NewTCPTransport("127.0.0.1:0", 2*time.Second, nil, 8, rbcTypes)
-	if err != nil {
-		t.Fatalf("failed to create transport: %v", err)
-	}
-	// ensure types map is set (defensive, mirroring conn tests)
-	trans.MsgChan() // touch to ensure initialized
-	return trans
+// rbcTestHarness extends TestHarness with RBC-specific functionality.
+type rbcTestHarness struct {
+	*utils.TestHarness
+	RBCers    []*ReliableBroadcaster
+	NameToIdx map[string]uint8
+	AddrToIdx map[string]uint8
 }
 
-// start a per-node dispatcher that routes incoming messages to the proper RBC handlers
-func startDispatcher(ctx context.Context, rbcer *ReliableBroadcaster, trans *conn.NetworkTransport, pri ed25519.PrivateKey, cluster map[string]uint8) {
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case msgWithSig := <-trans.MsgChan():
-				switch msgWithSig.RpcType {
-				case rbcVALTag:
-					if m, ok := msgWithSig.Msg.(VALMsg); ok {
-						_ = rbcer.HandleRBCValMsg(pri, &m)
-					}
-				case rbcECHOTag:
-					if m, ok := msgWithSig.Msg.(ECHOMsg); ok {
-						idx := int(cluster[m.Sender])
-						_ = rbcer.HandleRBCEchoMsg(pri, idx, &m)
-					}
-				case rbcREADYTag:
-					if m, ok := msgWithSig.Msg.(READYMsg); ok {
-						_ = rbcer.HandleRBCReadyMsg(pri, &m)
-					}
-				}
+// newRBCTestHarness creates a test harness configured for RBC tests.
+func newRBCTestHarness(t *testing.T, n, f int) *rbcTestHarness {
+	t.Helper()
+
+	cfg := utils.ConfigWithThreshold(n, f, utils.ThresholdNMinusF)
+	th := utils.NewTestHarness(t, cfg, rbcReflectTypes)
+
+	h := &rbcTestHarness{
+		TestHarness: th,
+		RBCers:      make([]*ReliableBroadcaster, cfg.N),
+		NameToIdx:   make(map[string]uint8, cfg.N),
+		AddrToIdx:   make(map[string]uint8, cfg.N),
+	}
+
+	// Build name and address to index mappings
+	for i := 0; i < cfg.N; i++ {
+		name := h.Cluster.NodeNames[i]
+		h.NameToIdx[name] = uint8(i)
+		h.AddrToIdx[h.Cluster.Addrs[i]] = uint8(i)
+	}
+
+	// Create RBC instances
+	for i := 0; i < cfg.N; i++ {
+		name := h.Cluster.NodeNames[i]
+		rbcName := "test-rbc-" + name
+		h.RBCers[i] = NewRBCer(
+			name,
+			rbcName,
+			h.Cluster.Addrs[i],
+			h.AddrToIdx,
+			rbcMsgTypes,
+			h.Cluster.Transports[i],
+			cfg.F, cfg.N,
+			cfg.LogLevel,
+		)
+	}
+
+	return h
+}
+
+// startDispatcher starts a message dispatcher for the specified node.
+func (h *rbcTestHarness) startDispatcher(nodeIdx int) {
+	rbcer := h.RBCers[nodeIdx]
+	trans := h.Cluster.Transports[nodeIdx]
+	pri := h.Keys.PrivateKeys[nodeIdx]
+	nameToIdx := h.NameToIdx
+
+	handlers := map[uint8]func(interface{}){
+		rbcVALTag: func(m interface{}) {
+			if msg, ok := m.(VALMsg); ok {
+				_ = rbcer.HandleRBCValMsg(pri, &msg)
 			}
+		},
+		rbcECHOTag: func(m interface{}) {
+			if msg, ok := m.(ECHOMsg); ok {
+				idx := int(nameToIdx[msg.Sender])
+				_ = rbcer.HandleRBCEchoMsg(pri, idx, &msg)
+			}
+		},
+		rbcREADYTag: func(m interface{}) {
+			if msg, ok := m.(READYMsg); ok {
+				_ = rbcer.HandleRBCReadyMsg(pri, &msg)
+			}
+		},
+	}
+
+	utils.StartGenericDispatcher(utils.DispatcherConfig{
+		Ctx:       h.Ctx,
+		Transport: trans,
+		Handlers:  handlers,
+	})
+}
+
+// startDispatchersExcept starts dispatchers for all nodes except the specified ones.
+func (h *rbcTestHarness) startDispatchersExcept(exclude ...int) {
+	excludeSet := make(map[int]bool)
+	for _, idx := range exclude {
+		excludeSet[idx] = true
+	}
+
+	for i := 0; i < h.Config.N; i++ {
+		if !excludeSet[i] {
+			h.startDispatcher(i)
 		}
-	}()
+	}
+}
+
+// collectCommits collects commit messages from specified nodes.
+func (h *rbcTestHarness) collectCommits(nodeIndices []int) []utils.TestResult {
+	collector := utils.NewResultCollector(len(nodeIndices))
+
+	for _, idx := range nodeIndices {
+		go func(i int) {
+			data, ok := utils.WaitForDecision(h.RBCers[i].ReturnDataChan(), h.Config.Timeout)
+			if !ok {
+				collector.ResultCh <- utils.TestResult{
+					NodeIdx: i,
+					Success: false,
+					Error:   context.DeadlineExceeded,
+				}
+				return
+			}
+			collector.ResultCh <- utils.TestResult{
+				NodeIdx: i,
+				Success: true,
+				Value:   data,
+			}
+		}(idx)
+	}
+
+	return collector.CollectAll(h.T, h.Config.Timeout)
 }
 
 func TestRBC4Nodes(t *testing.T) {
+	// Test parameters
+	const (
+		n          = 4 // Total number of nodes
+		f          = 1 // Maximum number of faulty nodes
+		proposer   = 0 // Proposer node index
+		crashedIdx = 3 // Index of crashed node
+		dataSN     = 1 // Data sequence number
+	)
+	var data = []byte("hello reliable broadcast") // Data to broadcast
+
 	// Focus: ReliableBroadcast with 3 correct nodes and 1 crashed node.
 	// Expectation: all 3 correct nodes eventually commit the proposer message.
 
-	n := 4
-	f := 1
+	h := newRBCTestHarness(t, n, f)
+	defer h.Cleanup()
 
-	// create transports and collect addresses
-	transports := make([]*conn.NetworkTransport, n)
-	addrs := make([]string, n)
-	for i := 0; i < n; i++ {
-		transports[i] = newTestTransport(t)
-		addrs[i] = transports[i].LocalAddr()
-	}
+	h.startDispatchersExcept(crashedIdx)
 
-	// shared cluster map: address -> shard index
-	cluster := make(map[string]uint8, n)
-	for i, a := range addrs {
-		cluster[a] = uint8(i)
-	}
+	// Proposer broadcasts
 
-	// name to index mapping for dispatcher
-	nameToIdx := make(map[string]uint8, n)
-	for i := 0; i < n; i++ {
-		name := "node" + strconv.Itoa(i)
-		nameToIdx[name] = uint8(i)
-	}
-
-	// keys and rbc instances
-	pris := make([]ed25519.PrivateKey, n)
-	rbcers := make([]*ReliableBroadcaster, n)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	for i := 0; i < n; i++ {
-		pri, _ := sign.GenED25519Keys()
-		pris[i] = pri
-		name := "node" + strconv.Itoa(i)
-		rbcName := "test-rbc-node" + strconv.Itoa(i)
-		rbcers[i] = NewRBCer(name, rbcName, addrs[i], cluster, rbcMsgTypes, transports[i], f, n, 4)
-	}
-
-	// Simulate one crashed (silent) node: do NOT start its dispatcher.
-	crashedIdx := 3
-	for i := 0; i < n; i++ {
-		if i == crashedIdx {
-			continue
-		}
-		startDispatcher(ctx, rbcers[i], transports[i], pris[i], nameToIdx)
-	}
-
-	// proposer broadcasts from a correct node
-	proposer := 0
-	data := []byte("hello reliable broadcast")
-	dataSN := uint64(1)
-	if err := rbcers[proposer].BroadcastVALMsg(pris[proposer], dataSN, data); err != nil {
+	if err := h.RBCers[proposer].BroadcastVALMsg(h.Keys.PrivateKeys[proposer], dataSN, data); err != nil {
 		t.Fatalf("BroadcastVALMsg failed: %v", err)
 	}
 
-	// Verify the 3 correct nodes eventually commit (receive on dataCh).
-	// Data equality is not the focus; success is receiving any reconstruction signal.
-	type result struct {
-		idx int
-		ok  bool
-		err error
-	}
-	resCh := make(chan result, n-1)
-	timeout := 8 * time.Second
+	// Collect commits from active nodes
+	activeNodes := utils.SkipNode(h.Config.N, crashedIdx)
+	results := h.collectCommits(activeNodes)
 
-	for i := 0; i < n; i++ {
-		if i == crashedIdx {
-			continue
+	// Verify all succeeded with correct data
+	for _, r := range results {
+		if !r.Success {
+			t.Fatalf("node %d did not commit within timeout: %v", r.NodeIdx, r.Error)
 		}
-		i := i
-		go func() {
-			select {
-			case commitMsg := <-rbcers[i].ReturnDataChan(): // committed(data reconstructed)
-				// verify committed data correctness
-				if !reflect.DeepEqual(commitMsg, data) {
-					resCh <- result{idx: i, ok: false, err: nil}
-					return
-				}
-				resCh <- result{idx: i, ok: true, err: nil}
-			case <-time.After(timeout): // timeout
-				resCh <- result{idx: i, ok: false, err: context.DeadlineExceeded}
-			}
-		}()
-	}
-
-	committed := 0
-	for committed < n-1 { // expect 3 commits
-		r := <-resCh
-		if !r.ok {
-			t.Fatalf("node %d did not commit within timeout: %v", r.idx, r.err)
+		committedData := r.Value.([]byte)
+		if !bytes.Equal(committedData, data) {
+			t.Fatalf("node %d committed wrong data", r.NodeIdx)
 		}
-		committed++
 	}
 
-	// cleanup transports
-	for _, tr := range transports {
-		_ = tr.Close()
+	t.Log("All correct nodes committed the broadcast message")
+}
+
+func TestRBC4NodesAllCorrect(t *testing.T) {
+	// Test parameters
+	const (
+		n        = 4 // Total number of nodes
+		f        = 1 // Maximum number of faulty nodes
+		proposer = 0 // Proposer node index
+		dataSN   = 1 // Data sequence number
+	)
+	var data = []byte("hello reliable broadcast") // Data to broadcast
+
+	// Focus: ReliableBroadcast with all 4 nodes correct.
+	// Expectation: all 4 nodes eventually commit the proposer message.
+
+	h := newRBCTestHarness(t, n, f)
+	defer h.Cleanup()
+
+	// Start all dispatchers
+	for i := 0; i < h.Config.N; i++ {
+		h.startDispatcher(i)
 	}
+
+	// Proposer broadcasts
+	data = []byte("hello reliable broadcast - all correct")
+
+	if err := h.RBCers[proposer].BroadcastVALMsg(h.Keys.PrivateKeys[proposer], dataSN, data); err != nil {
+		t.Fatalf("BroadcastVALMsg failed: %v", err)
+	}
+
+	// Collect commits from all nodes
+	allNodes := utils.AllNodes(h.Config.N)
+	results := h.collectCommits(allNodes)
+
+	// Verify all succeeded with correct data
+	for _, r := range results {
+		if !r.Success {
+			t.Fatalf("node %d did not commit within timeout: %v", r.NodeIdx, r.Error)
+		}
+		committedData := r.Value.([]byte)
+		if !bytes.Equal(committedData, data) {
+			t.Fatalf("node %d committed wrong data", r.NodeIdx)
+		}
+	}
+
+	t.Log("All nodes committed the broadcast message")
 }

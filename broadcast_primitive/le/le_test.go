@@ -2,17 +2,14 @@ package le
 
 import (
 	"context"
-	"crypto/ed25519"
-	"net"
 	"reflect"
-	"strconv"
 	"testing"
-	"time"
 
-	"github.com/scottocs/octopus/conn"
+	"github.com/scottocs/octopus/broadcast_primitive/utils"
 	"github.com/scottocs/octopus/sign"
 )
 
+// LE message type tags
 const (
 	leShareTag uint8 = iota
 )
@@ -21,122 +18,239 @@ var leMsgTypes = LeMsgType{
 	"SHARE": leShareTag,
 }
 
-var leTypes = map[uint8]reflect.Type{
+var leReflectTypes = map[uint8]reflect.Type{
 	leShareTag: reflect.TypeOf(SHAREMsg{}),
 }
 
-func newTestTransport(t *testing.T) *conn.NetworkTransport {
-	t.Helper()
-	trans, err := conn.NewTCPTransport("127.0.0.1:0", 2*time.Second, nil, 8, leTypes)
-	if err != nil {
-		t.Fatalf("failed to create transport: %v", err)
-	}
-	trans.MsgChan()
-	return trans
+// leTestHarness extends TestHarness with LE-specific functionality.
+type leTestHarness struct {
+	*utils.TestHarness
+	LEs []*LeaderElection
 }
 
-func startLEDispatcher(t *testing.T, ctx context.Context, le *LeaderElection, trans *conn.NetworkTransport) {
+// newLETestHarness creates a test harness configured for LE tests.
+func newLETestHarness(t *testing.T, n, f int) *leTestHarness {
 	t.Helper()
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case msgWithSig := <-trans.MsgChan():
-				switch msgWithSig.RpcType {
-				case leShareTag:
-					if m, ok := msgWithSig.Msg.(SHAREMsg); ok {
-						_ = le.HandleShareMsg(&m)
-					}
-				}
+
+	cfg := utils.ConfigWithThreshold(n, f, utils.Threshold2FPlus1)
+	th := utils.NewTestHarness(t, cfg, leReflectTypes)
+
+	h := &leTestHarness{
+		TestHarness: th,
+		LEs:         make([]*LeaderElection, cfg.N),
+	}
+
+	// Create LE instances
+	for i := 0; i < cfg.N; i++ {
+		name := h.Cluster.NodeNames[i]
+		leName := "test-le-" + name
+		h.LEs[i] = NewLeaderElection(
+			name,
+			leName,
+			h.Cluster.Addrs[i],
+			h.Cluster.ClusterAddr,
+			h.Cluster.ClusterPort,
+			h.Cluster.ClusterAddrWithIdx,
+			leMsgTypes,
+			h.Cluster.Transports[i],
+			cfg.F, cfg.N, cfg.LogLevel,
+			h.Keys.TSPubKey,
+			h.Keys.TSShares[i],
+			true,
+		)
+	}
+
+	return h
+}
+
+// startDispatcher starts a message dispatcher for the specified node.
+func (h *leTestHarness) startDispatcher(nodeIdx int) {
+	le := h.LEs[nodeIdx]
+	trans := h.Cluster.Transports[nodeIdx]
+
+	handlers := map[uint8]func(interface{}){
+		leShareTag: func(m interface{}) {
+			if msg, ok := m.(SHAREMsg); ok {
+				_ = le.HandleShareMsg(&msg)
 			}
-		}
-	}()
+		},
+	}
+
+	utils.StartGenericDispatcher(utils.DispatcherConfig{
+		Ctx:       h.Ctx,
+		Transport: trans,
+		Handlers:  handlers,
+	})
+}
+
+// startAllDispatchers starts dispatchers for all nodes.
+func (h *leTestHarness) startAllDispatchers() {
+	for i := 0; i < h.Config.N; i++ {
+		h.startDispatcher(i)
+	}
+}
+
+// decisionResult holds the result of a leader election.
+type decisionResult struct {
+	InstanceID uint64
+	Leader     string
+	Proof      []byte
+}
+
+// collectDecisions collects leader election decisions from all nodes.
+func (h *leTestHarness) collectDecisions(nodeIndices []int, instanceID uint64) []utils.TestResult {
+	collector := utils.NewResultCollector(len(nodeIndices))
+
+	for _, idx := range nodeIndices {
+		go func(i int) {
+			decision, ok := utils.WaitForDecision(h.LEs[i].ReturnDecisionChan(), h.Config.Timeout)
+			if !ok {
+				collector.ResultCh <- utils.TestResult{
+					NodeIdx: i,
+					Success: false,
+					Error:   context.DeadlineExceeded,
+				}
+				return
+			}
+			if decision.InstanceID != instanceID {
+				collector.ResultCh <- utils.TestResult{
+					NodeIdx: i,
+					Success: false,
+					Error:   context.DeadlineExceeded,
+				}
+				return
+			}
+			collector.ResultCh <- utils.TestResult{
+				NodeIdx: i,
+				Success: true,
+				Value: decisionResult{
+					InstanceID: decision.InstanceID,
+					Leader:     decision.Leader,
+					Proof:      decision.Proof,
+				},
+			}
+		}(idx)
+	}
+
+	return collector.CollectAll(h.T, h.Config.Timeout)
+}
+
+// verifyLeaderProof verifies the threshold signature proof for a leader election.
+func (h *leTestHarness) verifyLeaderProof(nodeIdx int, instanceID uint64, proof []byte) error {
+	digest, err := h.LEs[nodeIdx].shareDigestBytes(instanceID)
+	if err != nil {
+		return err
+	}
+	ok, err := sign.VerifyTS(h.Keys.TSPubKey, digest, proof)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 func TestLeaderElection4Nodes(t *testing.T) {
-	const n = 4
-	const f = 1
-	threshold := 2*f + 1
+	// Test parameters
+	const (
+		n          = 4     // Total number of nodes
+		f          = 1     // Maximum number of faulty nodes
+		instanceID = 12345 // Election instance ID
+	)
 
-	transports := make([]*conn.NetworkTransport, n)
-	addrs := make([]string, n)
-	for i := 0; i < n; i++ {
-		transports[i] = newTestTransport(t)
-		addrs[i] = transports[i].LocalAddr()
-	}
+	// Focus: Leader election with 4 nodes.
+	// Expectation: all nodes agree on the same leader with a valid proof.
 
-	clusterAddr := make(map[string]string, n)
-	clusterPort := make(map[string]int, n)
-	clusterAddrWithPorts := make(map[string]uint8, n)
-	nodeNames := make([]string, n)
-	for i, ap := range addrs {
-		host, portStr, err := net.SplitHostPort(ap)
-		if err != nil {
-			t.Fatalf("invalid local addr %q: %v", ap, err)
-		}
-		port, err := strconv.Atoi(portStr)
-		if err != nil {
-			t.Fatalf("invalid port in %q: %v", ap, err)
-		}
-		name := "node" + strconv.Itoa(i)
-		nodeNames[i] = name
-		clusterAddr[name] = host
-		clusterPort[name] = port
-		clusterAddrWithPorts[ap] = uint8(i)
-	}
+	h := newLETestHarness(t, n, f)
+	defer h.Cleanup()
 
-	shares, tsPub := sign.GenTSKeys(threshold, n)
+	h.startAllDispatchers()
 
-	pris := make([]ed25519.PrivateKey, n)
-	les := make([]*LeaderElection, n)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	for i := 0; i < n; i++ {
-		pri, pub := sign.GenED25519Keys()
-		_ = pub
-		pris[i] = pri
-		les[i] = NewLeaderElection(nodeNames[i], "test-le-"+nodeNames[i], addrs[i], clusterAddr, clusterPort, clusterAddrWithPorts,
-			leMsgTypes, transports[i], f, n, 1, tsPub, shares[i], true)
-		startLEDispatcher(t, ctx, les[i], transports[i])
-	}
-
-	const instanceID uint64 = 12345
-	for i := 0; i < n; i++ {
-		if err := les[i].StartElection(pris[i], instanceID); err != nil {
+	// Start election on all nodes
+	for i := 0; i < h.Config.N; i++ {
+		if err := h.LEs[i].StartElection(h.Keys.PrivateKeys[i], instanceID); err != nil {
 			t.Fatalf("StartElection failed for node %d: %v", i, err)
 		}
 	}
 
-	timeout := 15 * time.Second
-	var electedLeader string
+	// Collect decisions from all nodes
+	allNodes := utils.AllNodes(h.Config.N)
+	results := h.collectDecisions(allNodes, instanceID)
 
-	for i := 0; i < n; i++ {
-		select {
-		case decision := <-les[i].ReturnDecisionChan():
-			if decision.InstanceID != instanceID {
-				t.Fatalf("node %d expected instance %d, got %d", i, instanceID, decision.InstanceID)
-			}
-			digest, err := les[i].shareDigestBytes(instanceID)
-			if err != nil {
-				t.Fatalf("shareDigestBytes error: %v", err)
-			}
-			ok, err := sign.VerifyTS(tsPub, digest, decision.Proof)
-			if err != nil || !ok {
-				t.Fatalf("verify aggregated signature failed: ok=%v err=%v", ok, err)
-			}
-			if electedLeader == "" {
-				electedLeader = decision.Leader
-			} else if decision.Leader != electedLeader {
-				t.Fatalf("leader mismatch: expected %q, got %q", electedLeader, decision.Leader)
-			}
-		case <-time.After(timeout):
-			t.Fatalf("node %d timed out waiting for decision", i)
+	// Verify all succeeded
+	var electedLeader string
+	for _, r := range results {
+		if !r.Success {
+			t.Fatalf("node %d did not decide within timeout: %v", r.NodeIdx, r.Error)
+		}
+		dr := r.Value.(decisionResult)
+
+		// Verify proof
+		if err := h.verifyLeaderProof(r.NodeIdx, instanceID, dr.Proof); err != nil {
+			t.Fatalf("node %d: verify proof failed: %v", r.NodeIdx, err)
+		}
+
+		// Verify consensus on leader
+		if electedLeader == "" {
+			electedLeader = dr.Leader
+		} else if dr.Leader != electedLeader {
+			t.Fatalf("leader mismatch: node %d got %q, expected %q", r.NodeIdx, dr.Leader, electedLeader)
 		}
 	}
 
-	for _, tr := range transports {
-		_ = tr.Close()
+	t.Logf("All nodes agreed on leader: %s", electedLeader)
+}
+
+func TestLeaderElection4NodesParallel(t *testing.T) {
+	// Test parameters
+	const (
+		n = 4 // Total number of nodes
+		f = 1 // Maximum number of faulty nodes
+	)
+
+	// Focus: Multiple parallel leader elections.
+	// Expectation: each instance reaches consensus independently.
+
+	h := newLETestHarness(t, n, f)
+	defer h.Cleanup()
+
+	h.startAllDispatchers()
+
+	// Test multiple election instances
+	instanceIDs := []uint64{100, 200, 300}
+
+	for _, instID := range instanceIDs {
+		// Start election on all nodes
+		for i := 0; i < h.Config.N; i++ {
+			if err := h.LEs[i].StartElection(h.Keys.PrivateKeys[i], instID); err != nil {
+				t.Fatalf("StartElection failed for node %d, instance %d: %v", i, instID, err)
+			}
+		}
+
+		// Collect decisions
+		allNodes := utils.AllNodes(h.Config.N)
+		results := h.collectDecisions(allNodes, instID)
+
+		// Verify consensus
+		var electedLeader string
+		for _, r := range results {
+			if !r.Success {
+				t.Fatalf("instance %d: node %d did not decide within timeout: %v", instID, r.NodeIdx, r.Error)
+			}
+			dr := r.Value.(decisionResult)
+
+			if err := h.verifyLeaderProof(r.NodeIdx, instID, dr.Proof); err != nil {
+				t.Fatalf("instance %d: node %d verify proof failed: %v", instID, r.NodeIdx, err)
+			}
+
+			if electedLeader == "" {
+				electedLeader = dr.Leader
+			} else if dr.Leader != electedLeader {
+				t.Fatalf("instance %d: leader mismatch: got %q, expected %q", instID, dr.Leader, electedLeader)
+			}
+		}
+
+		t.Logf("Instance %d: all nodes agreed on leader %s", instID, electedLeader)
 	}
 }

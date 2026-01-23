@@ -1,336 +1,280 @@
 package cbc
 
 import (
+	"bytes"
 	"context"
-	"crypto/ed25519"
-	"fmt"
-	"net"
 	"reflect"
-	"strconv"
 	"testing"
-	"time"
 
-	"github.com/scottocs/octopus/conn"
-	"github.com/scottocs/octopus/sign"
+	"github.com/scottocs/octopus/broadcast_primitive/utils"
 )
 
+// CBC message type tags
 const (
-	CBCVALTag uint8 = iota
-	CBCECHOTag
-	CBCFINALTag
+	cbcVALTag uint8 = iota
+	cbcECHOTag
+	cbcFINALTag
 )
 
 var cbcMsgTypes = CbcMsgType{
-	"VAL":   CBCVALTag,
-	"ECHO":  CBCECHOTag,
-	"FINAL": CBCFINALTag,
+	"VAL":   cbcVALTag,
+	"ECHO":  cbcECHOTag,
+	"FINAL": cbcFINALTag,
 }
 
-var cbcTypes = map[uint8]reflect.Type{
-	CBCVALTag:   reflect.TypeOf(VALMsg{}),
-	CBCECHOTag:  reflect.TypeOf(ECHOMsg{}),
-	CBCFINALTag: reflect.TypeOf(FINALMsg{}),
+var cbcReflectTypes = map[uint8]reflect.Type{
+	cbcVALTag:   reflect.TypeOf(VALMsg{}),
+	cbcECHOTag:  reflect.TypeOf(ECHOMsg{}),
+	cbcFINALTag: reflect.TypeOf(FINALMsg{}),
 }
 
-// helper to create a transport bound to a temp port
-func newTestTransport(t *testing.T) *conn.NetworkTransport {
+// cbcTestHarness extends TestHarness with CBC-specific functionality.
+type cbcTestHarness struct {
+	*utils.TestHarness
+	CBCers []*ConsistentBroadcaster
+}
+
+// newCBCTestHarness creates a test harness configured for CBC tests.
+func newCBCTestHarness(t *testing.T, n, f int) *cbcTestHarness {
 	t.Helper()
-	trans, err := conn.NewTCPTransport("127.0.0.1:0", 2*time.Second, nil, 8, cbcTypes)
-	if err != nil {
-		t.Fatalf("failed to create transport: %v", err)
+
+	cfg := utils.ConfigWithThreshold(n, f, utils.ThresholdNMinusF)
+	th := utils.NewTestHarness(t, cfg, cbcReflectTypes)
+
+	h := &cbcTestHarness{
+		TestHarness: th,
+		CBCers:      make([]*ConsistentBroadcaster, cfg.N),
 	}
-	// touch channel to ensure initialized
-	trans.MsgChan()
-	return trans
+
+	// Create CBC instances
+	for i := 0; i < cfg.N; i++ {
+		name := h.Cluster.NodeNames[i]
+		cbcName := "test-cbc-" + name
+		h.CBCers[i] = NewCBCer(
+			name,
+			cbcName,
+			h.Cluster.Addrs[i],
+			h.Cluster.ClusterAddr,
+			h.Cluster.ClusterPort,
+			h.Cluster.ClusterAddrWithIdx,
+			cbcMsgTypes,
+			h.Cluster.Transports[i],
+			cfg.F, cfg.N, cfg.Threshold, cfg.LogLevel,
+			h.Keys.TSPubKey,
+			h.Keys.TSShares[i],
+			true,
+		)
+	}
+
+	return h
 }
 
-func testLogf(t *testing.T, format string, args ...interface{}) {
-	t.Helper()
-	fmt.Printf(format+"\n", args...)
+// startDispatcher starts a message dispatcher for the specified node.
+func (h *cbcTestHarness) startDispatcher(nodeIdx int) {
+	cbcer := h.CBCers[nodeIdx]
+	trans := h.Cluster.Transports[nodeIdx]
+	pri := h.Keys.PrivateKeys[nodeIdx]
+
+	handlers := map[uint8]func(interface{}){
+		cbcVALTag: func(m interface{}) {
+			if msg, ok := m.(VALMsg); ok {
+				_ = cbcer.HandleCBCValMsg(pri, &msg)
+			}
+		},
+		cbcECHOTag: func(m interface{}) {
+			if msg, ok := m.(ECHOMsg); ok {
+				_ = cbcer.HandleCBCEchoMsg(pri, &msg)
+			}
+		},
+		cbcFINALTag: func(m interface{}) {
+			if msg, ok := m.(FINALMsg); ok {
+				_ = cbcer.HandleCBCFinalMsg(&msg)
+			}
+		},
+	}
+
+	utils.StartGenericDispatcher(utils.DispatcherConfig{
+		Ctx:       h.Ctx,
+		Transport: trans,
+		Handlers:  handlers,
+	})
 }
 
-// start a per-node dispatcher that routes incoming messages to the proper CBC handlers
-func startCBCDispatcher(t *testing.T, ctx context.Context, cbcer *ConsistentBroadcaster, trans *conn.NetworkTransport, pri ed25519.PrivateKey) {
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
+// startDispatchersExcept starts dispatchers for all nodes except the specified ones.
+func (h *cbcTestHarness) startDispatchersExcept(exclude ...int) {
+	excludeSet := make(map[int]bool)
+	for _, idx := range exclude {
+		excludeSet[idx] = true
+	}
+
+	for i := 0; i < h.Config.N; i++ {
+		if !excludeSet[i] {
+			h.startDispatcher(i)
+		}
+	}
+}
+
+// commitResult holds the result of a CBC commit.
+type commitResult struct {
+	DataSN uint64
+	Data   []byte
+}
+
+// collectCommits collects commit messages from specified nodes.
+func (h *cbcTestHarness) collectCommits(nodeIndices []int, expectedCount int) []utils.TestResult {
+	collector := utils.NewResultCollector(expectedCount)
+
+	for _, idx := range nodeIndices {
+		go func(i int) {
+			commitMsg, ok := utils.WaitForDecision(h.CBCers[i].ReturnDataChan(), h.Config.Timeout)
+			if !ok {
+				collector.ResultCh <- utils.TestResult{
+					NodeIdx: i,
+					Success: false,
+					Error:   context.DeadlineExceeded,
+				}
 				return
-			case msgWithSig := <-trans.MsgChan():
-				switch msgWithSig.RpcType {
-				case CBCVALTag:
-					if m, ok := msgWithSig.Msg.(VALMsg); ok {
-						_ = cbcer.HandleCBCValMsg(pri, &m)
+			}
+			collector.ResultCh <- utils.TestResult{
+				NodeIdx: i,
+				Success: true,
+				Value:   commitResult{DataSN: commitMsg.DataSN, Data: commitMsg.Data},
+			}
+		}(idx)
+	}
+
+	return collector.CollectAll(h.T, h.Config.Timeout)
+}
+
+// collectMultipleCommits collects multiple commit messages from each node.
+func (h *cbcTestHarness) collectMultipleCommits(nodeIndices []int, commitsPerNode int) []utils.TestResult {
+	totalExpected := len(nodeIndices) * commitsPerNode
+	collector := utils.NewResultCollector(totalExpected)
+
+	for _, idx := range nodeIndices {
+		go func(i int) {
+			for c := 0; c < commitsPerNode; c++ {
+				commitMsg, ok := utils.WaitForDecision(h.CBCers[i].ReturnDataChan(), h.Config.Timeout)
+				if !ok {
+					collector.ResultCh <- utils.TestResult{
+						NodeIdx: i,
+						Success: false,
+						Error:   context.DeadlineExceeded,
 					}
-				case CBCECHOTag:
-					if m, ok := msgWithSig.Msg.(ECHOMsg); ok {
-						_ = cbcer.HandleCBCEchoMsg(pri, &m)
-					}
-				case CBCFINALTag:
-					if m, ok := msgWithSig.Msg.(FINALMsg); ok {
-						_ = cbcer.HandleCBCFinalMsg(&m)
-					}
+					continue
+				}
+				collector.ResultCh <- utils.TestResult{
+					NodeIdx: i,
+					Success: true,
+					Value:   commitResult{DataSN: commitMsg.DataSN, Data: commitMsg.Data},
 				}
 			}
-		}
-	}()
+		}(idx)
+	}
+
+	return collector.CollectAll(h.T, h.Config.Timeout)
 }
 
 func TestCBC4Nodes(t *testing.T) {
+	// Test parameters
+	const (
+		n          = 4  // Total number of nodes
+		f          = 1  // Maximum number of faulty nodes
+		crashedIdx = 3  // Index of the crashed node
+		proposer   = 0  // Proposer node index
+		dataSN     = 0  // Data sequence number
+	)
+
 	// Focus: CBC with 3 correct nodes and 1 crashed node.
-	// Expectation: all 3 correct nodes eventually deliver (commit) the proposer message.
+	// Expectation: all 3 correct nodes eventually deliver the proposer's message.
 
-	n := 4
-	f := 1
-	tParam := n - f // threshold for TS
+	h := newCBCTestHarness(t, n, f)
+	defer h.Cleanup()
 
-	// create transports and collect addresses
-	transports := make([]*conn.NetworkTransport, n)
-	addrs := make([]string, n)
-	for i := 0; i < n; i++ {
-		transports[i] = newTestTransport(t)
-		addrs[i] = transports[i].LocalAddr()
-		testLogf(t, "node %d transport bound to %s", i, addrs[i])
-	}
+	h.startDispatchersExcept(crashedIdx)
 
-	// cluster maps
-	clusterAddr := make(map[string]string, n)         // name -> host
-	clusterPort := make(map[string]int, n)            // name -> port
-	clusterAddrWithPorts := make(map[string]uint8, n) // addr:port -> index
-	for i, ap := range addrs {
-		host, portStr, err := net.SplitHostPort(ap)
-		if err != nil {
-			t.Fatalf("invalid local addr %q: %v", ap, err)
-		}
-		port, err := strconv.Atoi(portStr)
-		if err != nil {
-			t.Fatalf("invalid port in %q: %v", ap, err)
-		}
-		name := "node" + strconv.Itoa(i)
-		clusterAddr[name] = host
-		clusterPort[name] = port
-		clusterAddrWithPorts[ap] = uint8(i)
-	}
-
-	// threshold signature keys
-	shares, tsPub := sign.GenTSKeys(tParam, n)
-
-	// keys and cbc instances
-	pris := make([]ed25519.PrivateKey, n)
-	cbcers := make([]*ConsistentBroadcaster, n)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	for i := range n {
-		pri, _ := sign.GenED25519Keys()
-		pris[i] = pri
-		name := "node" + strconv.Itoa(i)
-		cbcers[i] = NewCBCer(name, "test-cbc-"+name, addrs[i], clusterAddr, clusterPort, clusterAddrWithPorts,
-			cbcMsgTypes, transports[i], f, n, tParam, 1, tsPub, shares[i], true)
-	}
-
-	// Simulate one crashed (silent) node: do NOT start its dispatcher.
-	crashedIdx := 3
-	testLogf(t, "node %d is crashed (dispatcher not started)", crashedIdx)
-	for i := range n {
-		if i == crashedIdx {
-			continue
-		}
-		testLogf(t, "starting dispatcher for node %d", i)
-		startCBCDispatcher(t, ctx, cbcers[i], transports[i], pris[i])
-	}
-
-	// proposer broadcasts from a correct node
-	proposer := 0
+	// Proposer broadcasts
 	data := []byte("hello consistent broadcast")
-	dataSN := uint64(0)
-	if err := cbcers[proposer].BroadcastVALMsg(pris[proposer], dataSN, data); err != nil {
+
+	if err := h.CBCers[proposer].BroadcastVALMsg(h.Keys.PrivateKeys[proposer], dataSN, data); err != nil {
 		t.Fatalf("BroadcastVALMsg failed: %v", err)
 	}
 
-	// Verify the 3 correct nodes eventually deliver (receive on dataCh).
-	type result struct {
-		idx int
-		ok  bool
-		err error
-	}
-	resCh := make(chan result, n-1)
-	timeout := 20 * time.Second
+	// Collect commits from active nodes
+	activeNodes := utils.SkipNode(h.Config.N, crashedIdx)
+	results := h.collectCommits(activeNodes, len(activeNodes))
 
-	for i := 0; i < n; i++ {
-		if i == crashedIdx {
-			continue
+	// Verify all succeeded with correct data
+	for _, r := range results {
+		if !r.Success {
+			t.Fatalf("node %d did not commit within timeout: %v", r.NodeIdx, r.Error)
 		}
-		i := i
-		go func() {
-			select {
-			case commitMsg := <-cbcers[i].ReturnDataChan():
-				// verify committed data correctness
-				if !reflect.DeepEqual(commitMsg.Data, data) {
-					resCh <- result{idx: i, ok: false, err: nil}
-					return
-				}
-				resCh <- result{idx: i, ok: true, err: nil}
-			case <-time.After(timeout):
-				resCh <- result{idx: i, ok: false, err: context.DeadlineExceeded}
-			}
-		}()
-	}
-
-	committed := 0
-	for committed < n-1 { // expect 3 commits
-		r := <-resCh
-		if !r.ok {
-			testLogf(t, "node %d failed to deliver: %v", r.idx, r.err)
+		cr := r.Value.(commitResult)
+		if !bytes.Equal(cr.Data, data) {
+			t.Fatalf("node %d committed wrong data", r.NodeIdx)
 		}
-		committed++
-	}
-
-	// cleanup transports
-	for _, tr := range transports {
-		_ = tr.Close()
 	}
 }
 
 func TestCBC4NodesParallel(t *testing.T) {
-	// Focus: CBC with 3 correct nodes and 1 crashed node.
-	// Expectation: all 3 correct nodes eventually deliver (commit) the proposer message.
+	// Test parameters
+	const (
+		n          = 4  // Total number of nodes
+		f          = 1  // Maximum number of faulty nodes
+		crashedIdx = 3  // Index of the crashed node
+	)
 
-	n := 4
-	f := 1
-	tParam := n - f // threshold for TS
+	// Focus: Multiple parallel CBC broadcasts with 3 correct nodes and 1 crashed node.
+	// Expectation: all broadcasts are delivered to all correct nodes.
 
-	// create transports and collect addresses
-	transports := make([]*conn.NetworkTransport, n)
-	addrs := make([]string, n)
-	for i := 0; i < n; i++ {
-		transports[i] = newTestTransport(t)
-		addrs[i] = transports[i].LocalAddr()
-		testLogf(t, "node %d transport bound to %s", i, addrs[i])
+	h := newCBCTestHarness(t, n, f)
+	defer h.Cleanup()
+
+	h.startDispatchersExcept(crashedIdx)
+
+	activeNodes := utils.SkipNode(h.Config.N, crashedIdx)
+
+	// Test cases: multiple parallel broadcasts
+	broadcasts := []struct {
+		proposer int
+		dataSN   uint64
+		data     []byte
+	}{
+		{proposer: 0, dataSN: 0, data: []byte("hello consistent broadcast")},
+		{proposer: 1, dataSN: 1, data: []byte("second message for consistent broadcast")},
+		{proposer: 2, dataSN: 2, data: []byte("third message for consistent broadcast")},
 	}
 
-	// cluster maps
-	clusterAddr := make(map[string]string, n)         // name -> host
-	clusterPort := make(map[string]int, n)            // name -> port
-	clusterAddrWithPorts := make(map[string]uint8, n) // addr:port -> index
-	for i, ap := range addrs {
-		host, portStr, err := net.SplitHostPort(ap)
-		if err != nil {
-			t.Fatalf("invalid local addr %q: %v", ap, err)
+	// Start all broadcasts
+	for _, b := range broadcasts {
+		if err := h.CBCers[b.proposer].BroadcastVALMsg(h.Keys.PrivateKeys[b.proposer], b.dataSN, b.data); err != nil {
+			t.Fatalf("BroadcastVALMsg failed for proposer %d: %v", b.proposer, err)
 		}
-		port, err := strconv.Atoi(portStr)
-		if err != nil {
-			t.Fatalf("invalid port in %q: %v", ap, err)
+	}
+
+	// Collect all commits
+	results := h.collectMultipleCommits(activeNodes, len(broadcasts))
+
+	// Build expected data map
+	expectedData := make(map[uint64][]byte)
+	for _, b := range broadcasts {
+		expectedData[b.dataSN] = b.data
+	}
+
+	// Verify all results
+	for _, r := range results {
+		if !r.Success {
+			t.Fatalf("node %d did not commit within timeout: %v", r.NodeIdx, r.Error)
 		}
-		name := "node" + strconv.Itoa(i)
-		clusterAddr[name] = host
-		clusterPort[name] = port
-		clusterAddrWithPorts[ap] = uint8(i)
-	}
-
-	// threshold signature keys
-	shares, tsPub := sign.GenTSKeys(tParam, n)
-
-	// keys and cbc instances
-	pris := make([]ed25519.PrivateKey, n)
-	cbcers := make([]*ConsistentBroadcaster, n)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	for i := range n {
-		pri, _ := sign.GenED25519Keys()
-		pris[i] = pri
-		name := "node" + strconv.Itoa(i)
-		cbcers[i] = NewCBCer(name, "test-cbc-"+name, addrs[i], clusterAddr, clusterPort, clusterAddrWithPorts,
-			cbcMsgTypes, transports[i], f, n, tParam, 1, tsPub, shares[i], true)
-	}
-
-	// Simulate one crashed (silent) node: do NOT start its dispatcher.
-	crashedIdx := 3
-	testLogf(t, "node %d is crashed (dispatcher not started)", crashedIdx)
-	for i := range n {
-		if i == crashedIdx {
-			continue
+		cr := r.Value.(commitResult)
+		expected, ok := expectedData[cr.DataSN]
+		if !ok {
+			t.Fatalf("unexpected DataSN %d", cr.DataSN)
 		}
-		testLogf(t, "starting dispatcher for node %d", i)
-		startCBCDispatcher(t, ctx, cbcers[i], transports[i], pris[i])
-	}
-
-	// proposer broadcasts from a correct node
-	proposer_r_0 := 0
-	data_r_0 := []byte("hello consistent broadcast")
-	dataSN_r_0 := uint64(0)
-	if err := cbcers[proposer_r_0].BroadcastVALMsg(pris[proposer_r_0], dataSN_r_0, data_r_0); err != nil {
-		t.Fatalf("BroadcastVALMsg failed: %v", err)
-	}
-	proposer_r_1 := 1
-	data_r_1 := []byte("second message for consistent broadcast")
-	dataSN_r_1 := uint64(1)
-	if err := cbcers[proposer_r_1].BroadcastVALMsg(pris[proposer_r_1], dataSN_r_1, data_r_1); err != nil {
-		t.Fatalf("BroadcastVALMsg failed: %v", err)
-	}
-	proposer_r_2 := 2
-	data_r_2 := []byte("third message for consistent broadcast")
-	dataSN_r_2 := uint64(2)
-	if err := cbcers[proposer_r_2].BroadcastVALMsg(pris[proposer_r_2], dataSN_r_2, data_r_2); err != nil {
-		t.Fatalf("BroadcastVALMsg failed: %v", err)
-	}
-
-	// Verify the 3 correct nodes eventually deliver (receive on dataCh).
-	type result struct {
-		idx int
-		ok  bool
-		err error
-	}
-	resCh := make(chan result, n-1)
-	timeout := 20 * time.Second
-
-	for i := 0; i < n*3; i++ {
-		if i == crashedIdx {
-			continue
+		if !bytes.Equal(cr.Data, expected) {
+			t.Fatalf("node %d committed wrong data for DataSN %d", r.NodeIdx, cr.DataSN)
 		}
-		i := i % n
-		go func() {
-			select {
-			case commitMsg := <-cbcers[i].ReturnDataChan():
-				// verify committed data correctness
-				if commitMsg.DataSN == dataSN_r_0 {
-					if !reflect.DeepEqual(commitMsg.Data, data_r_0) {
-						resCh <- result{idx: i, ok: false, err: nil}
-						return
-					}
-				} else if commitMsg.DataSN == dataSN_r_1 {
-					if !reflect.DeepEqual(commitMsg.Data, data_r_1) {
-						resCh <- result{idx: i, ok: false, err: nil}
-						return
-					}
-				} else if commitMsg.DataSN == dataSN_r_2 {
-					if !reflect.DeepEqual(commitMsg.Data, data_r_2) {
-						resCh <- result{idx: i, ok: false, err: nil}
-						return
-					}
-				} else {
-					resCh <- result{idx: i, ok: false, err: nil}
-					return
-				}
-				resCh <- result{idx: i, ok: true, err: nil}
-			case <-time.After(timeout):
-				resCh <- result{idx: i, ok: false, err: context.DeadlineExceeded}
-			}
-		}()
 	}
 
-	committed := 0
-	for committed < 3*(n-1) { // expect 9 commits
-		r := <-resCh
-		if !r.ok {
-			testLogf(t, "node %d failed to deliver: %v", r.idx, r.err)
-		}
-		committed++
-	}
-
-	// cleanup transports
-	for _, tr := range transports {
-		_ = tr.Close()
-	}
+	t.Logf("All %d broadcasts delivered successfully", len(broadcasts))
 }
