@@ -179,6 +179,10 @@ func main() {
 	protocol := viperRead.GetString("protocol")
 	faultyNum := viperRead.GetInt("faulty_number")
 	useThresholdCrypto := viperRead.GetBool("use_threshold_crypto")
+	txSize := viperRead.GetInt("tx_size")
+	if txSize == 0 {
+		txSize = 200 // default value
+	}
 	faultyNode := generateRandomNumber(TotalNodeNum, faultyNum)
 	fmt.Println("FaultyNodes:", faultyNode)
 
@@ -231,6 +235,7 @@ func main() {
 			viperWrite.Set("cluster_index", clusterIndex)
 			viperWrite.Set("round", round)
 			viperWrite.Set("protocol", protocol)
+			viperWrite.Set("tx_size", txSize)
 
 			if judgeWhetherInSlice(replicaId, faultyNode) {
 				viperWrite.Set("is_faulty", 1)

@@ -70,6 +70,7 @@ func NewNode(conf *config.Config) *Node {
 		conf.IsFaulty,
 		conf.MaxPool,
 		conf.BatchSize,
+		conf.TxSize,
 		conf.LogLevel,
 		"Octopus",
 	)
@@ -215,7 +216,7 @@ func (n *Node) calculateAndLogStatistics() {
 // NewBlock creates a new block for the given height and proposer index
 func (n *Node) NewBlock(height uint64, proposerIndex uint64) *Block {
 	var batch [][]byte
-	tx := utils.GenerateTX(200)
+	tx := utils.GenerateTX(n.TxSize)
 	for i := 0; i < n.BatchSize; i++ {
 		batch = append(batch, tx)
 	}

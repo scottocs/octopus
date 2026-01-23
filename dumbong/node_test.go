@@ -34,7 +34,7 @@ var testClusterPort = map[string]int{
 }
 
 // setupDumboNGNodes initializes nodes and networking for Dumbo-NG
-func setupDumboNGNodes(logLevel int, batchSize int, rounds int, useThresholdCrypto bool) []*Node {
+func setupDumboNGNodes(logLevel int, batchSize int, rounds int, useThresholdCrypto bool, txSize int) []*Node {
 	names := make([]string, 4)
 	clusterAddrWithPorts := make(map[string]uint8)
 	for name, addr := range testClusterAddr {
@@ -80,6 +80,7 @@ func setupDumboNGNodes(logLevel int, batchSize int, rounds int, useThresholdCryp
 			batchSize,
 			rounds,
 			useThresholdCrypto,
+			txSize,
 		)
 		nodes[i] = NewNode(confs[i])
 		if err := nodes[i].StartP2PListen(); err != nil {
@@ -106,7 +107,7 @@ func cleanupDumboNG(nodes []*Node) {
 // TestDumboNG4NodesBasic tests basic functionality with 4 nodes for 1 round
 func TestDumboNG4NodesBasic(t *testing.T) {
 	// logLevel=3 (Debug level) to see protocol execution details
-	nodes := setupDumboNGNodes(3, 1000, 100, false)
+	nodes := setupDumboNGNodes(3, 1000, 100, true, 200)
 
 	// Start all nodes
 	for i := 0; i < 4; i++ {

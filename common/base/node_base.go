@@ -37,6 +37,7 @@ type BaseNode struct {
 	MaxPool   int
 	Trans     *conn.NetworkTransport
 	BatchSize int
+	TxSize    int // Transaction size in bytes
 
 	// ED25519 signature
 	PublicKeyMap map[string]ed25519.PublicKey
@@ -104,6 +105,7 @@ func NewBaseNode(
 	isFaulty bool,
 	maxPool int,
 	batchSize int,
+	txSize int,
 	logLevel int,
 	protocolName string,
 ) *BaseNode {
@@ -137,6 +139,7 @@ func NewBaseNode(
 		IsFaulty:             isFaulty,
 		MaxPool:              maxPool,
 		BatchSize:            batchSize,
+		TxSize:               txSize,
 		Logger:               logger,
 	}
 }

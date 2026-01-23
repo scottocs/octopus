@@ -28,3 +28,4 @@ round: 50
 faulty_number: 0
 protocol: octopus
 use_threshold_crypto: true  # Set to false to disable threshold signatures
+tx_size: 200  # Transaction size in bytes

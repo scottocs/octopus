@@ -34,7 +34,7 @@ var testClusterPort = map[string]int{
 }
 
 // setupOctopusNodes initializes nodes, networking, CBC, and ABA
-func setupOctopusNodes(logLevel int, batchSize int, rounds int, useThresholdCrypto bool) []*Node {
+func setupOctopusNodes(logLevel int, batchSize int, rounds int, useThresholdCrypto bool, txSize int) []*Node {
 	names := make([]string, 4)
 	clusterAddrWithPorts := make(map[string]uint8)
 	for name, addr := range testClusterAddr {
@@ -80,6 +80,7 @@ func setupOctopusNodes(logLevel int, batchSize int, rounds int, useThresholdCryp
 			batchSize,
 			rounds,
 			useThresholdCrypto,
+			txSize,
 		)
 		nodes[i] = NewNode(confs[i])
 		if err := nodes[i].StartP2PListen(); err != nil {
@@ -126,7 +127,7 @@ func cleanupOctopus(nodes []*Node) {
 
 func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 	// logLevel=1 (Debug) so we can see VAL receive logs (Info also shows)
-	nodes := setupOctopusNodes(3, 1000, 100, false)
+	nodes := setupOctopusNodes(3, 1000, 100, false, 200)
 	// Start core loops
 	for i := 0; i < 4; i++ {
 		fmt.Printf("octopus node%d starting loops\n", i)

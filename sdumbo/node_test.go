@@ -34,7 +34,7 @@ var testClusterPort = map[string]int{
 }
 
 // setupSDumboNodes initializes nodes and networking for sDumbo
-func setupSDumboNodes(logLevel int, batchSize int, rounds int, useThresholdCrypto bool) []*Node {
+func setupSDumboNodes(logLevel int, batchSize int, rounds int, useThresholdCrypto bool, txSize int) []*Node {
 	names := make([]string, 4)
 	clusterAddrWithPorts := make(map[string]uint8)
 	for name, addr := range testClusterAddr {
@@ -80,6 +80,7 @@ func setupSDumboNodes(logLevel int, batchSize int, rounds int, useThresholdCrypt
 			batchSize,
 			rounds,
 			useThresholdCrypto,
+			txSize,
 		)
 		nodes[i] = NewNode(confs[i])
 		if err := nodes[i].StartP2PListen(); err != nil {
@@ -102,7 +103,7 @@ func cleanupSDumbo(nodes []*Node) {
 
 func TestSDumbo4NodesBasic(t *testing.T) {
 	// logLevel=3 (Info level) for cleaner output, small batch and rounds for quick test
-	nodes := setupSDumboNodes(3, 1000, 100, false)
+	nodes := setupSDumboNodes(3, 1000, 100, false, 200)
 	// Start core loops
 	for i := 0; i < 4; i++ {
 		fmt.Printf("sdumbo node%d starting loops\n", i)

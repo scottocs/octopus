@@ -36,11 +36,12 @@ type Config struct {
 	Round                int
 	Protocol             string
 	UseThresholdCrypto   bool // whether to use threshold signatures (default: true)
+	TxSize               int  // transaction size in bytes (default: 200)
 }
 
 // NewConfig creates a new variable of type Config for test
 func New(name string, maxPool int, clusterIndex map[string]int, clusterAddr map[string]string, clusterPort map[string]int,
-	rpcPort map[string]int, clusterAddrWithPorts map[string]uint8, rpcAddrWithPorts map[string]uint8, publicKeyMap map[string]ed25519.PublicKey, privateKey ed25519.PrivateKey, tsPublicKey *share.PubPoly, tsPrivateKey *share.PriShare, logLevel int, isFaulty bool, batchSize int, round int, useThresholdCrypto bool) *Config {
+	rpcPort map[string]int, clusterAddrWithPorts map[string]uint8, rpcAddrWithPorts map[string]uint8, publicKeyMap map[string]ed25519.PublicKey, privateKey ed25519.PrivateKey, tsPublicKey *share.PubPoly, tsPrivateKey *share.PriShare, logLevel int, isFaulty bool, batchSize int, round int, useThresholdCrypto bool, txSize int) *Config {
 	return &Config{
 		Name:                 name,
 		MaxPool:              maxPool,
@@ -59,6 +60,7 @@ func New(name string, maxPool int, clusterIndex map[string]int, clusterAddr map[
 		BatchSize:            batchSize,
 		Round:                round,
 		UseThresholdCrypto:   useThresholdCrypto,
+		TxSize:               txSize,
 	}
 }
 
@@ -116,11 +118,17 @@ func LoadConfig(configPrefix, configName string) (*Config, error) {
 		Round:              viperConfig.GetInt("round"),
 		Protocol:           viperConfig.GetString("protocol"),
 		UseThresholdCrypto: viperConfig.GetBool("use_threshold_crypto"),
+		TxSize:             viperConfig.GetInt("tx_size"),
 	}
 
 	// Default to true if not specified
 	if !viperConfig.IsSet("use_threshold_crypto") {
 		conf.UseThresholdCrypto = true
+	}
+
+	// Default to 200 if not specified
+	if !viperConfig.IsSet("tx_size") {
+		conf.TxSize = 200
 	}
 
 	peersP2PPortMapString := viperConfig.GetStringMap("peers_p2p_port")
