@@ -376,13 +376,14 @@ func (n *Node) checkAndSignalMVBAReady() {
 	n.broadcastLock.Lock()
 	defer n.broadcastLock.Unlock()
 
-	// Check if current MVBA epoch has already started
+	// Check if current MVBA epoch has already been signaled to start by this node
 	if n.mvbaEpochStarted[n.currentMVBAEpoch] {
 		return
 	}
 
 	// Count how many proposers have new transactions (current_j > ordered_j)
-	// Special case for MVBA epoch 0: count proposers that have current_j == 0 (have slot 0)
+	// Special case for MVBA epoch 0: count proposers that have current_j >= 0 (have slot 0)
+	// For MVBA epoch > 0: STRICTLY require current_j > ordered_j (have NEW slots)
 	readyCount := 0
 	currentValues := make([]uint64, n.NodeNum)
 	orderedValues := make([]uint64, n.NodeNum)
@@ -393,12 +394,13 @@ func (n *Node) checkAndSignalMVBAReady() {
 			currentValues[pid] = certEntry.Current
 			ordered := n.orderedIndices[pid]
 			// For MVBA epoch 0: accept current_j == ordered == 0 (have received slot 0)
-			// For MVBA epoch > 0: require current_j > ordered_j (have new slots)
+			// For MVBA epoch > 0: STRICTLY require current_j > ordered_j (have new slots)
 			if n.currentMVBAEpoch == 0 {
 				if certEntry.Current >= ordered {
 					readyCount++
 				}
 			} else {
+				// Only count nodes with strictly new data
 				if certEntry.Current > ordered {
 					readyCount++
 				}
@@ -415,10 +417,8 @@ func (n *Node) checkAndSignalMVBAReady() {
 			"ordered", fmt.Sprintf("%v", orderedValues))
 
 		// Send non-blocking signal
-		select {
-		case n.mvbaReady <- struct{}{}:
-		default:
-		}
+		n.mvbaReady <- struct{}{}
+
 	}
 }
 

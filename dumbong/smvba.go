@@ -31,7 +31,6 @@ func (n *Node) PrepareWiData(epoch uint64) ([]byte, error) {
 	certVector := make([]*CertEntry, n.NodeNum)
 	currentValues := make([]uint64, n.NodeNum)
 	orderedValues := make([]uint64, n.NodeNum)
-	progressCount := 0 // Count nodes with new data
 
 	for i := 0; i < n.NodeNum; i++ {
 		ordered := n.orderedIndices[uint64(i)]
@@ -40,18 +39,6 @@ func (n *Node) PrepareWiData(epoch uint64) ([]byte, error) {
 		if entry, exists := n.currentCertVector[uint64(i)]; exists {
 			certVector[i] = entry
 			currentValues[i] = entry.Current
-			// Check if this node has new data
-			// For MVBA epoch 0: accept current == ordered == 0 (have received slot 0)
-			// For MVBA epoch > 0: require current > ordered (have new slots)
-			if epoch == 0 {
-				if entry.Current >= ordered {
-					progressCount++
-				}
-			} else {
-				if entry.Current > ordered {
-					progressCount++
-				}
-			}
 		} else {
 			// Initialize with zero values if not present
 			certVector[i] = &CertEntry{
@@ -63,8 +50,25 @@ func (n *Node) PrepareWiData(epoch uint64) ([]byte, error) {
 		}
 	}
 
-	// Check if we have enough nodes with progress (at least n-f)
+	// Check if we have enough nodes with progress
+	// For epoch 0: require at least n-f nodes to have slot 0 (current >= ordered == 0)
+	// For epoch > 0: require at least n-f nodes to have NEW data (current > ordered)
 	// This prevents starting MVBA with stale data
+	progressCount := 0
+	for i := 0; i < n.NodeNum; i++ {
+		if epoch == 0 {
+			// For epoch 0: accept current >= ordered (both should be 0, meaning we have slot 0)
+			if currentValues[i] >= orderedValues[i] {
+				progressCount++
+			}
+		} else {
+			// For epoch > 0: strictly require new data (current > ordered)
+			if currentValues[i] > orderedValues[i] {
+				progressCount++
+			}
+		}
+	}
+
 	if progressCount < n.QuorumNum {
 		n.Logger.Debug("insufficient progress for MVBA, skipping",
 			"epoch", epoch,
@@ -81,9 +85,18 @@ func (n *Node) PrepareWiData(epoch uint64) ([]byte, error) {
 		return nil, fmt.Errorf("failed to encode current-cert vector: %w", err)
 	}
 
+	// Log progress info
+	totalNewSlots := 0
+	for i := 0; i < n.NodeNum; i++ {
+		if currentValues[i] > orderedValues[i] {
+			totalNewSlots += int(currentValues[i] - orderedValues[i])
+		}
+	}
+
 	n.Logger.Debug("prepared current-cert data for MVBA",
 		"epoch", epoch,
 		"progressCount", progressCount,
+		"totalNewSlots", totalNewSlots,
 		"current", fmt.Sprintf("%v", currentValues),
 		"ordered", fmt.Sprintf("%v", orderedValues))
 	return data, nil
@@ -143,7 +156,7 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 		if currentPrime < ordered {
 			n.Logger.Warn("already ordered", "epoch", epoch, "proposer", j,
 				"range", fmt.Sprintf("[ordered: %d, current': %d]", ordered, currentPrime))
-			return
+			continue // Skip this proposer, but continue processing others
 		}
 
 		// For current' == ordered: this is valid for the first epoch (both are 0)
@@ -158,14 +171,14 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 
 		// Check if TX_{j,current'_j} was received
 		if n.receivedBlocks[currentPrime] == nil || n.receivedBlocks[currentPrime][j] == nil {
-			n.Logger.Warn("TX not received for output", "epoch", epoch, "proposer", j, "slot", currentPrime)
-			//continue
-			// simulation mode: we proceed to commit what we have
-			block := n.NewBlockWithSlot(currentPrime, []byte(fmt.Sprintf("Auto-generated block for proposer %d slot %d", j, currentPrime)))
-			if n.receivedBlocks[currentPrime] == nil {
-				n.receivedBlocks[currentPrime] = make(map[uint64]*Block)
-			}
-			n.receivedBlocks[currentPrime][j] = block
+			n.Logger.Info("block not found in MVBA output, sending pull request", "epoch", epoch, "proposer", j, "slot", currentPrime)
+			// Send pull request to retrieve the missing block
+			go func(slot, proposerID uint64) {
+				if err := n.broadcastPullRequest(slot, proposerID); err != nil {
+					n.Logger.Error("failed to send pull request", "slot", slot, "proposer", proposerID, "error", err)
+				}
+			}(currentPrime, j)
+			continue // Skip this proposer for now, will process when block arrives
 		}
 
 		block := n.receivedBlocks[currentPrime][j]
@@ -174,8 +187,14 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 		blockData := []byte(fmt.Sprintf("%v", block.Transactions))
 		blockDigest := utils.HashBytes(blockData)
 		if len(digestPrime) > 0 && !bytes.Equal(digestPrime, blockDigest) {
-			n.Logger.Warn("digest mismatch", "epoch", epoch, "proposer", j, "slot", currentPrime)
-			//continue
+			n.Logger.Info("digest mismatch, sending pull request", "epoch", epoch, "proposer", j, "slot", currentPrime)
+			// Send pull request to retrieve the correct block
+			go func(slot, proposerID uint64) {
+				if err := n.broadcastPullRequest(slot, proposerID); err != nil {
+					n.Logger.Error("failed to send pull request", "slot", slot, "proposer", proposerID, "error", err)
+				}
+			}(currentPrime, j)
+			continue // Skip this proposer for now, will process when correct block arrives
 		}
 
 		// Mark TX_{j,current'_j} as fixed if not already recorded
@@ -199,15 +218,16 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 				committedCount++
 				n.Logger.Debug("committed fixed TX", "mvbaEpoch", epoch, "proposer", j, "slot", slot)
 			} else {
-				n.Logger.Warn("missing TX in range", "mvbaEpoch", epoch, "proposer", j, "slot", slot,
+				n.Logger.Info("missing TX in range, sending pull request", "mvbaEpoch", epoch, "proposer", j, "slot", slot,
 					"range", fmt.Sprintf("[%d, %d]", startSlot, currentPrime))
-				//allTXPresent = false
-				// Don't break - continue checking and committing what we have
-				// simulate mode
-				blockToCommit := n.NewBlockWithSlot(slot, []byte(fmt.Sprintf("Auto-generated block for proposer %d slot %d", j, slot)))
-				n.commitBlock(slot, blockToCommit)
-				committedCount++
-				n.Logger.Debug("auto-committed missing TX", "mvbaEpoch", epoch, "proposer", j, "slot", slot)
+				// Send pull request to retrieve the missing block
+				go func(missingSlot, proposerID uint64) {
+					if err := n.broadcastPullRequest(missingSlot, proposerID); err != nil {
+						n.Logger.Error("failed to send pull request", "slot", missingSlot, "proposer", proposerID, "error", err)
+					}
+				}(slot, j)
+				allTXPresent = false
+				// Don't commit anything in this range until we have all blocks
 			}
 		}
 
@@ -322,9 +342,25 @@ func (n *Node) HandleLEShareMsg(m *le.SHAREMsg) {
 // startSMVBA initiates the SMVBA protocol for an epoch
 // This delegates to the common SMVBA manager
 func (n *Node) startSMVBA(epoch uint64) {
-	// Record agreement start time when SMVBA begins
+	// Get MVBA instance and check if already started
 	mvbaInst := n.getOrCreateMVBAInstance(epoch)
+
+	n.mvbaLock.RLock()
+	currentStatus := mvbaInst.GetStatus()
+	n.mvbaLock.RUnlock()
+
+	// If SMVBA already started for this epoch, skip
+	if currentStatus != MVBAStatusInit {
+		n.Logger.Debug("SMVBA already started for epoch, skipping",
+			"epoch", epoch,
+			"currentStatus", currentStatus)
+		return
+	}
+
+	// Record agreement start time when SMVBA begins
 	mvbaInst.AgreementStartTime = time.Now().UnixNano()
+
+	n.Logger.Debug("initiating SMVBA for epoch", "epoch", epoch)
 
 	manager := n.getSMVBAManager()
 	manager.StartSMVBA(epoch)

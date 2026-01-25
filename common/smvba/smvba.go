@@ -87,8 +87,10 @@ func (m *SMVBAManager) StartSMVBA(epoch uint64) {
 	m.context.MVBALock.Lock()
 	if mi.GetStatus() != MVBAStatusInit {
 		m.context.MVBALock.Unlock()
+		m.context.Logger.Debug("SMVBA already in progress", "epoch", epoch, "status", mi.GetStatus())
 		return
 	}
+	// Mark as starting to prevent concurrent starts
 	mi.SetStatus(MVBAStatusPB1)
 	currentView := mi.GetView()
 	m.context.MVBALock.Unlock()
@@ -108,7 +110,7 @@ func (m *SMVBAManager) StartSMVBA(epoch uint64) {
 	pb1Inst := m.context.GetOrCreateSMVBAPB1(epoch, currentView)
 
 	// Start listener for PB1 outputs (before broadcasting)
-	go m.listenSMVBAPB1Outputs(epoch, pb1Inst, mvbaInst)
+	go m.ListenSMVBAPB1Outputs(epoch, pb1Inst, mvbaInst)
 
 	// Calculate unique data sequence number
 	dataSN := epoch*uint64(m.context.NodeNum) + m.context.NodeIndex
@@ -126,7 +128,7 @@ func (m *SMVBAManager) StartSMVBA(epoch uint64) {
 // ============================================================================
 
 // listenSMVBAPB1Outputs listens for SMVBA PB1 outputs
-func (m *SMVBAManager) listenSMVBAPB1Outputs(epoch uint64, pb1Inst *pb.ProvableBroadcaster, mvbaInst interface{}) {
+func (m *SMVBAManager) ListenSMVBAPB1Outputs(epoch uint64, pb1Inst *pb.ProvableBroadcaster, mvbaInst interface{}) {
 	valueCh := pb1Inst.ReturnValueChan()
 	lockCh := pb1Inst.ReturnLockChan()
 
@@ -850,7 +852,7 @@ func (m *SMVBAManager) startNewView(epoch uint64, view uint64, inputValue []byte
 	m.context.Logger.Debug("starting new view with SPB", "epoch", epoch, "view", view)
 
 	pb1Inst := m.context.GetOrCreateSMVBAPB1(epoch, view)
-	go m.listenSMVBAPB1Outputs(epoch, pb1Inst, mvbaInst)
+	go m.ListenSMVBAPB1Outputs(epoch, pb1Inst, mvbaInst)
 
 	dataSN := epoch*uint64(m.context.NodeNum) + m.context.NodeIndex + view*1000
 
