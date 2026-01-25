@@ -290,9 +290,15 @@ func (n *Node) onABADecided(decision aba.Decision) {
 
 		// Broadcast pull requests for any missing blocks
 		n.pullMissingBlocks(epoch, ProposerID_start, ProposerID_end)
+	}
 
-		// Process all blocks (creating dummy blocks for any still missing)
-		n.processDecidedBlocks(epoch, ProposerID_start, ProposerID_end)
+	for epoch := startEpoch; epoch <= endEpoch; epoch++ {
+		// For each epoch, process all proposers
+		ProposerID_start := uint64(0)
+		ProposerID_end := uint64(n.NodeNum - 1)
+
+		// Broadcast pull requests for any missing blocks
+		n.pullMissingBlocks(epoch, ProposerID_start, ProposerID_end)
 	}
 
 	if n.Index == 0 {
