@@ -128,14 +128,14 @@ func cleanupOctopus(nodes []*Node) {
 // }
 
 func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
-	txSize := 200
-	batchSize := 1000
-	rounds := 1000
-	useThresholdCrypto := true
-	abaRowThreshold := 20
-	producerSpace := abaRowThreshold + 10
+	txSize := 200							// Size of each transaction in bytes
+	batchSize := 1000						// Number of transactions per block
+	rounds := 1000							// Number of consensus rounds to run (Total blocks = rounds * numNodes)
+	useThresholdCrypto := true				// Whether to use threshold signatures
+	abaRowThreshold := 20					// How many rounds for 1 ABA instance (ABA blocks = abaRowThreshold * numNodes)
+	producerSpace := abaRowThreshold + 10	// Producer space in number of blocks
 
-	logLevel := 3
+	logLevel := 3							// Log level for nodes: see https://pkg.go.dev/github.com/hashicorp/go-hclog@v1.6.3#Level
 	nodes := setupOctopusNodes(logLevel, batchSize, rounds, useThresholdCrypto, txSize, abaRowThreshold, uint64(producerSpace))
 	// Start core loops
 	for i := 0; i < 4; i++ {

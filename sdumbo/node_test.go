@@ -103,12 +103,12 @@ func cleanupSDumbo(nodes []*Node) {
 }
 
 func TestSDumbo4NodesBasic(t *testing.T) {
-	txSize := 200
-	batchSize := 1000
-	rounds := 500
-	useThresholdCrypto := true
+	txSize := 200     			// Size of each transaction in bytes	
+	batchSize := 1000			// Number of transactions per block
+	rounds := 500				// Number of consensus rounds to run (Total blocks = rounds * numNodes)
+	useThresholdCrypto := true	// Whether to use threshold signatures
 
-	logLevel := 3
+	logLevel := 3				// Log level for nodes: see https://pkg.go.dev/github.com/hashicorp/go-hclog@v1.6.3#Level
 	nodes := setupSDumboNodes(logLevel, batchSize, rounds, useThresholdCrypto, txSize)
 	// Start core loops
 	for i := 0; i < 4; i++ {
