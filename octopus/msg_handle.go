@@ -215,9 +215,7 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 	dataSN := uint64(n.NodeNum)*block.Epoch + block.ProposerID
 
 	// Record broadcast start time using block's timestamp
-	n.Lock.Lock()
-	n.stats.BroadcastStartTimes[dataSN] = block.Timestamp
-	n.Lock.Unlock()
+	n.stats.SetBroadcastStartTime(dataSN, block.Timestamp)
 
 	// Store block in pending blocks
 	n.receiveBlock(block.Epoch, block)
@@ -247,7 +245,7 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 		for epoch := startEpoch; epoch <= endEpoch; epoch++ {
 			for i := 0; i < n.NodeNum; i++ {
 				dataSN := uint64(n.NodeNum)*epoch + uint64(i)
-				n.stats.AgreementStartTimes[dataSN] = agreementStartTime
+				n.stats.SetAgreementStartTime(dataSN, agreementStartTime)
 			}
 		}
 	}

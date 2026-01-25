@@ -195,9 +195,7 @@ func (n *Node) handleBroadcastProposal(m *BroadcastProposalMsg) {
 
 	// Record broadcast start time using block's timestamp
 	dataSN := Epoch*uint64(n.NodeNum) + proposerID
-	n.Lock.Lock()
-	n.stats.BroadcastStartTimes[dataSN] = m.Block.Timestamp
-	n.Lock.Unlock()
+	n.stats.SetBroadcastStartTime(dataSN, m.Block.Timestamp)
 
 	// Store in ledger as received
 	n.receiveBlock(Epoch, m.Block)

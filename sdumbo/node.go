@@ -213,7 +213,7 @@ func (n *Node) receiveBlock(epoch uint64, block *Block) {
 		n.ledger.Blocks[epoch][proposerID] = block
 		n.ledger.BlockStatus[epoch][proposerID] = BlockStatusReceived
 		dataSN := epoch*uint64(n.NodeNum) + proposerID
-		n.stats.BroadcastEndTimes[dataSN] = time.Now().UnixNano()
+		n.stats.SetBroadcastEndTime(dataSN, time.Now().UnixNano())
 		//n.Logger.Debug("received block", "epoch", epoch, "proposer", block.Proposer, "proposerID", proposerID)
 	}
 }
@@ -255,7 +255,7 @@ func (n *Node) commitBlock(epoch uint64, block *Block) {
 	commitTime := time.Now().UnixNano()
 	// Record final commit time
 	dataSN := epoch*uint64(n.NodeNum) + proposerID
-	n.stats.FinalCommitTimes[dataSN] = commitTime
+	n.stats.SetFinalCommitTime(dataSN, commitTime)
 
 	n.Logger.Debug("committed block", "epoch", epoch, "proposer", block.Proposer, "proposerID", proposerID)
 }

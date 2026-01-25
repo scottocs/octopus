@@ -192,12 +192,8 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 			if blockToCommit := n.getBlockToCommit(j, slot); blockToCommit != nil {
 				// Record agreement start time for this block before committing
 				dataSN := slot*uint64(n.NodeNum) + j
-				n.Lock.Lock()
-				// Only record if not already recorded (in case of duplicate processing)
-				if _, exists := n.stats.AgreementStartTimes[dataSN]; !exists {
-					n.stats.AgreementStartTimes[dataSN] = agreementStartTime
-				}
-				n.Lock.Unlock()
+				// SetAgreementStartTime only sets if not already exists
+				n.stats.SetAgreementStartTime(dataSN, agreementStartTime)
 
 				n.commitBlock(slot, blockToCommit)
 				committedCount++

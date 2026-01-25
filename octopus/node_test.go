@@ -130,7 +130,7 @@ func cleanupOctopus(nodes []*Node) {
 func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 	txSize := 200
 	batchSize := 1000
-	rounds := 500
+	rounds := 1000
 	useThresholdCrypto := true
 	abaRowThreshold := 1
 

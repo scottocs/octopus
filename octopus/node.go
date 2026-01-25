@@ -250,7 +250,7 @@ func (n *Node) receiveBlock(height uint64, block *Block) {
 	// Store/update block (octopus needs unconditional update to save RQC and status)
 	n.pendingBlocks[height][proposerID] = block
 	dataSN := height*uint64(n.NodeNum) + proposerID
-	n.stats.BroadcastEndTimes[dataSN] = time.Now().UnixNano()
+	n.stats.SetBroadcastEndTime(dataSN, time.Now().UnixNano())
 
 	//n.Logger.Debug("received block", "height", height, "proposer", block.Proposer, "proposerID", proposerID)
 }
@@ -297,7 +297,7 @@ func (n *Node) commitBlockLocked(height uint64, block *Block) {
 		commitAt := time.Now().UnixNano()
 		// Record final commit time
 		dataSN := uint64(n.NodeNum)*height + proposerID
-		n.stats.FinalCommitTimes[dataSN] = commitAt
+		n.stats.SetFinalCommitTime(dataSN, commitAt)
 	}
 
 	//n.Logger.Debug("committed block", "height", height, "proposer", block.Proposer, "proposerID", proposerID, "status", block.BlockStatus)

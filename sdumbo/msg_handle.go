@@ -182,7 +182,6 @@ func (n *Node) handlePBEcho(m *pb.ECHOMsg) {
 func (n *Node) handleFinalMsg(m *FINALMsg) {
 	//n.Logger.Debug("received FINAL", "epoch", m.ID, "proposer", m.Proposer)
 
-
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
 
 	n.mvbaLock.Lock()
@@ -196,12 +195,10 @@ func (n *Node) handleFinalMsg(m *FINALMsg) {
 		n.Logger.Debug("received n-f FINAL messages, starting SMVBA", "epoch", m.ID)
 		// Record agreement start time for all blocks in this epoch
 		agreementStartTime := time.Now().UnixNano()
-		n.Lock.Lock()
 		for i := 0; i < n.NodeNum; i++ {
 			dataSN := m.ID*uint64(n.NodeNum) + uint64(i)
-			n.stats.AgreementStartTimes[dataSN] = agreementStartTime
+			n.stats.SetAgreementStartTime(dataSN, agreementStartTime)
 		}
-		n.Lock.Unlock()
 		n.mvbaLock.Unlock()
 		go n.startSMVBA(m.ID)
 		return
@@ -220,9 +217,7 @@ func (n *Node) onPBValueReceived(epoch uint64, proposer string, data []byte) {
 
 	// Record broadcast start time using block's timestamp
 	dataSN := epoch*uint64(n.NodeNum) + n.ClusterIndex[proposer]
-	n.Lock.Lock()
-	n.stats.BroadcastStartTimes[dataSN] = block.Timestamp
-	n.Lock.Unlock()
+	n.stats.SetBroadcastStartTime(dataSN, block.Timestamp)
 
 	// Store the block as received
 	n.receiveBlock(epoch, &block)

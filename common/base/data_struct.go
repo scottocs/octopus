@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/scottocs/octopus/common/utils"
@@ -83,6 +84,8 @@ type Statistics struct {
 	BroadcastEndTimes   map[uint64]int64 // dataSN -> broadcast end time (CBC/PB completion)
 	AgreementStartTimes map[uint64]int64 // dataSN -> agreement start time (ABA/SMVBA start)
 	FinalCommitTimes    map[uint64]int64 // dataSN -> final commit time
+
+	mu sync.RWMutex // protects all map fields
 }
 
 // NewStatistics creates a new Statistics instance
@@ -98,12 +101,46 @@ func NewStatistics() *Statistics {
 
 // CommittedBlockCount returns the number of committed blocks
 func (s *Statistics) CommittedBlockCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return len(s.FinalCommitTimes)
 }
 
 // HasReachedExpectedBlocks checks if committed blocks have reached the expected count
 func (s *Statistics) HasReachedExpectedBlocks(expected int) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return len(s.FinalCommitTimes) >= expected
+}
+
+// SetBroadcastStartTime sets the broadcast start time for a block
+func (s *Statistics) SetBroadcastStartTime(dataSN uint64, timestamp int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.BroadcastStartTimes[dataSN] = timestamp
+}
+
+// SetBroadcastEndTime sets the broadcast end time for a block
+func (s *Statistics) SetBroadcastEndTime(dataSN uint64, timestamp int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.BroadcastEndTimes[dataSN] = timestamp
+}
+
+// SetAgreementStartTime sets the agreement start time for a block (only if not already set)
+func (s *Statistics) SetAgreementStartTime(dataSN uint64, timestamp int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.AgreementStartTimes[dataSN]; !exists {
+		s.AgreementStartTimes[dataSN] = timestamp
+	}
+}
+
+// SetFinalCommitTime sets the final commit time for a block
+func (s *Statistics) SetFinalCommitTime(dataSN uint64, timestamp int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.FinalCommitTimes[dataSN] = timestamp
 }
 
 // MetricsResult holds the calculated performance metrics
@@ -122,6 +159,9 @@ type MetricsResult struct {
 // batchSize: number of transactions per block
 // Returns MetricsResult with throughput, latency, and other metrics
 func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	startTime := s.StartTime.UnixNano()
 	blockNum := len(s.FinalCommitTimes)
 

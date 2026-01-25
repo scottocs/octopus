@@ -13,9 +13,7 @@ func (n *Node) broadcastMessage(msg interface{}, msgTag uint8) error {
 func (n *Node) broadcastProposal(block *Block, prevThresholdSig []byte) error {
 	// Record broadcast start time
 	dataSN := block.Epoch*uint64(n.NodeNum) + block.ProposerID
-	n.Lock.Lock()
-	n.stats.BroadcastStartTimes[dataSN] = block.Timestamp
-	n.Lock.Unlock()
+	n.stats.SetBroadcastStartTime(dataSN, block.Timestamp)
 
 	msg := &BroadcastProposalMsg{
 		Proposer:         n.Name,
