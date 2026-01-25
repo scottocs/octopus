@@ -1,6 +1,7 @@
 package octopus
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/scottocs/octopus/broadcast_primitive/aba"
@@ -221,32 +222,44 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 	// Store block in pending blocks
 	n.receiveBlock(block.Epoch, block)
 
+	// Check if we should trigger ABA for multiple rows
 	n.Lock.Lock()
-	// Record broadcast end time (when CBC FINAL is received)
+	// Find the starting epoch for ABA (align to abaRowThreshold boundary)
+	startEpoch := (block.Epoch / uint64(n.abaRowThreshold)) * uint64(n.abaRowThreshold)
+	endEpoch := startEpoch + uint64(n.abaRowThreshold) - 1
 
-	allRQCReceived := n.isAllRQCReceivedLocked(block.Epoch)
+	// Check if all rows in the range are complete
+	allRowsComplete := true
+	for epoch := startEpoch; epoch <= endEpoch; epoch++ {
+		if !n.isAllRQCReceivedLocked(epoch) {
+			allRowsComplete = false
+			break
+		}
+	}
 
-	// Check if ABA has already been started for this height
-	abaAlreadyStarted := n.abaStarted[block.Epoch]
-	if allRQCReceived && !abaAlreadyStarted {
+	// Check if ABA has already been started for this range
+	abaAlreadyStarted := n.abaStarted[startEpoch]
+	if allRowsComplete && !abaAlreadyStarted {
 		// Mark as started before releasing lock
-		n.abaStarted[block.Epoch] = true
-		// Record agreement start time for all blocks in this epoch
+		n.abaStarted[startEpoch] = true
+		// Record agreement start time for all blocks in these epochs
 		agreementStartTime := time.Now().UnixNano()
-		for i := 0; i < n.NodeNum; i++ {
-			dataSN := uint64(n.NodeNum)*block.Epoch + uint64(i)
-			n.stats.AgreementStartTimes[dataSN] = agreementStartTime
+		for epoch := startEpoch; epoch <= endEpoch; epoch++ {
+			for i := 0; i < n.NodeNum; i++ {
+				dataSN := uint64(n.NodeNum)*epoch + uint64(i)
+				n.stats.AgreementStartTimes[dataSN] = agreementStartTime
+			}
 		}
 	}
 	n.Lock.Unlock()
 
-	if allRQCReceived && !abaAlreadyStarted {
-		// start ABA for this block height
-		start := uint64(n.NodeNum) * block.Epoch
-		end := start + uint64(n.NodeNum) - 1
+	if allRowsComplete && !abaAlreadyStarted {
+		// start ABA for multiple block heights
+		start := uint64(n.NodeNum) * startEpoch
+		end := uint64(n.NodeNum)*endEpoch + uint64(n.NodeNum) - 1
 
-		// Get or create ABA instance (listener auto-started)
-		abaInst := n.getOrCreateABAInstance(block.Epoch)
+		// Get or create ABA instance (use startEpoch as the ABA identifier)
+		abaInst := n.getOrCreateABAInstance(startEpoch)
 
 		abaInst.Propose(start, end, true)
 	}
@@ -262,21 +275,32 @@ func (n *Node) isAllRQCReceivedLocked(blockHeight uint64) bool {
 }
 
 func (n *Node) onABADecided(decision aba.Decision) {
-	Epoch := decision.Start / uint64(n.NodeNum)
-	ProposerID_start := decision.Start % uint64(n.NodeNum)
-	ProposerID_end := decision.End % uint64(n.NodeNum)
+	startEpoch := decision.Start / uint64(n.NodeNum)
+	endEpoch := decision.End / uint64(n.NodeNum)
 
 	if !decision.Value {
-		n.Logger.Info("ABA decided false for blocks", "height", Epoch,
-			"startIndex", ProposerID_start, "endIndex", ProposerID_end)
+		n.Logger.Info("ABA decided false for blocks", "startEpoch", startEpoch,
+			"endEpoch", endEpoch)
 		return
 	}
 
-	// Broadcast pull requests for any missing blocks
-	n.pullMissingBlocks(Epoch, ProposerID_start, ProposerID_end)
+	// Process all epochs in the range
+	for epoch := startEpoch; epoch <= endEpoch; epoch++ {
+		// For each epoch, process all proposers
+		ProposerID_start := uint64(0)
+		ProposerID_end := uint64(n.NodeNum - 1)
 
-	// Process all blocks (creating dummy blocks for any still missing)
-	n.processDecidedBlocks(Epoch, ProposerID_start, ProposerID_end)
+		// Broadcast pull requests for any missing blocks
+		n.pullMissingBlocks(epoch, ProposerID_start, ProposerID_end)
+
+		// Process all blocks (creating dummy blocks for any still missing)
+		n.processDecidedBlocks(epoch, ProposerID_start, ProposerID_end)
+	}
+
+	if n.Index == 0 {
+		blockInterval := fmt.Sprintf("[%d,%d]", decision.Start, decision.End)
+		n.Logger.Info("ABA decided true for blocks", "epoch", blockInterval)
+	}
 }
 
 // pullMissingBlocks broadcasts pull requests for any missing blocks and updates statistics

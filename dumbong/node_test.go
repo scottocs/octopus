@@ -109,7 +109,7 @@ func cleanupDumboNG(nodes []*Node) {
 func TestDumboNG4NodesBasic(t *testing.T) {
 	txSize := 200
 	batchSize := 1000
-	rounds := 100
+	rounds := 500
 	useThresholdCrypto := true
 
 	logLevel := 3
@@ -143,10 +143,10 @@ func TestDumboNG4NodesBasic(t *testing.T) {
 		t.Logf("Warning: Failed to create stats directory: %v", errDir)
 	}
 	// Export timing data to CSV
-	csvFile := "./stats/dumbo_data_node1.csv"
-	err := nodes[1].stats.ExportTimingDataToCSV(csvFile)
-	logFile := "./stats/dumbo_data_node1.log"
-	errLog := nodes[1].stats.ExportMetricsToLog(logFile, batchSize)
+	csvFile := "./stats/dumbo_data_node0.csv"
+	err := nodes[0].stats.ExportTimingDataToCSV(csvFile)
+	logFile := "./stats/dumbo_data_node0.log"
+	errLog := nodes[0].stats.ExportMetricsToLog(logFile, batchSize)
 	if err != nil || errLog != nil {
 		t.Logf("Warning: Failed to export timing or metrics data: %v, %v", err, errLog)
 	} else {

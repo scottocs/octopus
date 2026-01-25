@@ -35,7 +35,7 @@ var testClusterPort = map[string]int{
 }
 
 // setupOctopusNodes initializes nodes, networking, CBC, and ABA
-func setupOctopusNodes(logLevel int, batchSize int, rounds int, useThresholdCrypto bool, txSize int) []*Node {
+func setupOctopusNodes(logLevel int, batchSize int, rounds int, useThresholdCrypto bool, txSize int, abaRowThreshold int) []*Node {
 	names := make([]string, 4)
 	clusterAddrWithPorts := make(map[string]uint8)
 	for name, addr := range testClusterAddr {
@@ -84,6 +84,7 @@ func setupOctopusNodes(logLevel int, batchSize int, rounds int, useThresholdCryp
 			txSize,
 		)
 		nodes[i] = NewNode(confs[i])
+		nodes[i].abaRowThreshold = abaRowThreshold
 		if err := nodes[i].StartP2PListen(); err != nil {
 			panic(err)
 		}
@@ -129,11 +130,12 @@ func cleanupOctopus(nodes []*Node) {
 func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 	txSize := 200
 	batchSize := 1000
-	rounds := 100
+	rounds := 500
 	useThresholdCrypto := true
+	abaRowThreshold := 1
 
 	logLevel := 3
-	nodes := setupOctopusNodes(logLevel, batchSize, rounds, useThresholdCrypto, txSize)
+	nodes := setupOctopusNodes(logLevel, batchSize, rounds, useThresholdCrypto, txSize, abaRowThreshold)
 	// Start core loops
 	for i := 0; i < 4; i++ {
 		fmt.Printf("octopus node%d starting loops\n", i)
@@ -152,10 +154,10 @@ func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 		t.Logf("Warning: Failed to create stats directory: %v", errDir)
 	}
 	// Export timing data to CSV and generate plots
-	csvFile := "./stats/octopus_data_node1.csv"
-	err := nodes[1].stats.ExportTimingDataToCSV(csvFile)
-	logFile := "./stats/octopus_data_node1.log"
-	errLog := nodes[1].stats.ExportMetricsToLog(logFile, batchSize)
+	csvFile := "./stats/octopus_data_node0.csv"
+	err := nodes[0].stats.ExportTimingDataToCSV(csvFile)
+	logFile := "./stats/octopus_data_node0.log"
+	errLog := nodes[0].stats.ExportMetricsToLog(logFile, batchSize)
 	if err != nil || errLog != nil {
 		t.Logf("Warning: Failed to export to %s or %s: %v, %v", csvFile, logFile, err, errLog)
 	} else {

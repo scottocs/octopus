@@ -109,7 +109,7 @@ func NewNode(conf *config.Config) *Node {
 	n.blockCounter = 0
 
 	// Initialize broadcast process state
-	n.broadcastQueue = make(chan *Block, 100)
+	n.broadcastQueue = make(chan *Block, 1000)
 	n.currentEpoch = 0
 	n.receivedBlocks = make(map[uint64]map[uint64]*Block)
 	n.broadcastVotes = make(map[uint64]map[uint64]map[string]bool)
@@ -157,12 +157,12 @@ func NewNode(conf *config.Config) *Node {
 	}
 
 	n.stats = base.NewStatistics()
-	n.statisticsFinish = make(chan bool, 10)
-	n.nextEpoch = make(chan uint64, 10)
+	n.statisticsFinish = make(chan bool, 1)
+	n.nextEpoch = make(chan uint64, 100)
 	n.broadcastDone = make(chan uint64)
-	n.mvbaReady = make(chan struct{}, 10)
+	n.mvbaReady = make(chan struct{}, 100)
 	n.currentMVBAEpoch = 0
-	n.mvbaEpochStarted = make(map[uint64]bool, 10)
+	n.mvbaEpochStarted = make(map[uint64]bool, 100)
 	n.stopChan = make(chan struct{})
 
 	return &n
@@ -235,7 +235,6 @@ func (n *Node) BroadcastProcess() {
 
 		// Wait for 2f+1 VOTE messages (threshold signature shares) - event driven
 		n.waitForVoteShares(Epoch)
-		n.checkAndSignalMVBAReady()
 	}
 }
 

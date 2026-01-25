@@ -17,6 +17,7 @@ type Node struct {
 	*base.BaseNode // Embedded base node with common fields
 
 	useThresholdCrypto bool // whether to use threshold crypto
+	abaRowThreshold    int  // number of consecutive rows that must be full before triggering ABA
 
 	ledger                     *Ledger
 	pendingBlocks              map[uint64]map[uint64]*Block // map from block height k to proposer i to block
@@ -80,6 +81,7 @@ func NewNode(conf *config.Config) *Node {
 	n := Node{
 		BaseNode:           baseNode,
 		useThresholdCrypto: conf.UseThresholdCrypto,
+		abaRowThreshold:    1, // default to 1 (single row)
 	}
 
 	// Initialize protocol-specific fields
