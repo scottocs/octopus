@@ -144,8 +144,8 @@ func NewPBer(
 			Output: hclog.DefaultOutput,
 			Level:  hclog.Level(logLevel),
 		}),
-		valueCh: make(chan ValueOutput),
-		lockCh:  make(chan LockOutput),
+		valueCh: make(chan ValueOutput, n),
+		lockCh:  make(chan LockOutput, n),
 	}
 }
 

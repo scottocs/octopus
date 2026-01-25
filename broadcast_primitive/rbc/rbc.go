@@ -87,7 +87,7 @@ func NewRBCer(name, rbcname, addrWithPort string, clusterAddrWithPorts map[strin
 			Output: hclog.DefaultOutput,
 			Level:  hclog.Level(logLevel),
 		}),
-		dataCh: make(chan []byte),
+		dataCh: make(chan []byte, n),
 	}
 }
 

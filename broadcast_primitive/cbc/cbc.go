@@ -112,7 +112,7 @@ func NewCBCer(name, cbcName, addrWithPort string,
 			Output: hclog.DefaultOutput,
 			Level:  hclog.Level(logLevel),
 		}),
-		dataCh: make(chan Decision),
+		dataCh: make(chan Decision, n),
 	}
 }
 

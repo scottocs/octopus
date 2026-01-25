@@ -109,7 +109,7 @@ func NewNode(conf *config.Config) *Node {
 	n.blockCounter = 0
 
 	// Initialize broadcast process state
-	n.broadcastQueue = make(chan *Block, 1000)
+	n.broadcastQueue = make(chan *Block, n.rounds)
 	n.currentEpoch = 0
 	n.receivedBlocks = make(map[uint64]map[uint64]*Block)
 	n.broadcastVotes = make(map[uint64]map[uint64]map[string]bool)

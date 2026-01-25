@@ -150,7 +150,7 @@ func NewABA(
 		tsPub:              tsPub,
 		tsPriv:             tsPriv,
 		useThresholdCrypto: useThresholdCrypto,
-		decideCh:           make(chan Decision),
+		decideCh:           make(chan Decision, n),
 		round:              make(map[ABAInstanceID]uint64),
 		est:                make(map[ABAInstanceID]bool),
 		decided:            make(map[ABAInstanceID]bool),

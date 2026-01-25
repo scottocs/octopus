@@ -113,7 +113,7 @@ func NewLeaderElection(
 			Output: hclog.DefaultOutput,
 			Level:  hclog.Level(logLevel),
 		}),
-		decideCh: make(chan LeaderDecision),
+		decideCh: make(chan LeaderDecision, n),
 	}
 }
 
