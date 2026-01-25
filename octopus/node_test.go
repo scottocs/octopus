@@ -35,7 +35,7 @@ var testClusterPort = map[string]int{
 }
 
 // setupOctopusNodes initializes nodes, networking, CBC, and ABA
-func setupOctopusNodes(logLevel int, batchSize int, rounds int, useThresholdCrypto bool, txSize int, abaRowThreshold int) []*Node {
+func setupOctopusNodes(logLevel int, batchSize int, rounds int, useThresholdCrypto bool, txSize int, abaRowThreshold int, producerSpace uint64) []*Node {
 	names := make([]string, 4)
 	clusterAddrWithPorts := make(map[string]uint8)
 	for name, addr := range testClusterAddr {
@@ -83,7 +83,7 @@ func setupOctopusNodes(logLevel int, batchSize int, rounds int, useThresholdCryp
 			useThresholdCrypto,
 			txSize,
 		)
-		nodes[i] = NewNode(confs[i])
+		nodes[i] = NewNode(confs[i], producerSpace)
 		nodes[i].abaRowThreshold = abaRowThreshold
 		if err := nodes[i].StartP2PListen(); err != nil {
 			panic(err)
@@ -132,10 +132,11 @@ func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 	batchSize := 1000
 	rounds := 1000
 	useThresholdCrypto := true
-	abaRowThreshold := 1
+	abaRowThreshold := 20
+	producerSpace := abaRowThreshold + 10
 
 	logLevel := 3
-	nodes := setupOctopusNodes(logLevel, batchSize, rounds, useThresholdCrypto, txSize, abaRowThreshold)
+	nodes := setupOctopusNodes(logLevel, batchSize, rounds, useThresholdCrypto, txSize, abaRowThreshold, uint64(producerSpace))
 	// Start core loops
 	for i := 0; i < 4; i++ {
 		fmt.Printf("octopus node%d starting loops\n", i)

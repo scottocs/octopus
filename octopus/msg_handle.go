@@ -297,8 +297,7 @@ func (n *Node) onABADecided(decision aba.Decision) {
 		ProposerID_start := uint64(0)
 		ProposerID_end := uint64(n.NodeNum - 1)
 
-		// Broadcast pull requests for any missing blocks
-		n.pullMissingBlocks(epoch, ProposerID_start, ProposerID_end)
+		n.processDecidedBlocks(epoch, ProposerID_start, ProposerID_end)
 	}
 
 	if n.Index == 0 {

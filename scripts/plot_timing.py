@@ -26,25 +26,25 @@ def plot_timing_data(csv_file):
         return
     
     # Create figure with 3 subplots
-    fig, axes = plt.subplots(3, 1, figsize=(12, 10))
+    fig, axes = plt.subplots(3, 1, figsize=(20, 10))
     fig.suptitle('Block Timing Distribution', fontsize=16)
     
     x = range(len(data_sn))  # Use indices as x-axis
     
     # Plot 1: Broadcast Time
-    axes[0].plot(x, broadcast_time, marker='o', linestyle='-', linewidth=1, markersize=3)
+    axes[0].plot(x, broadcast_time, marker='o', linestyle='-', linewidth=0.5, markersize=1)
     axes[0].set_ylabel('Broadcast Time (ms)', fontsize=12)
     axes[0].set_title('Broadcast Time per Block')
     axes[0].grid(True, alpha=0.3)
     
     # Plot 2: Wait Time
-    axes[1].plot(x, wait_time, marker='s', linestyle='-', linewidth=1, markersize=3, color='orange')
+    axes[1].plot(x, wait_time, marker='s', linestyle='-', linewidth=0.5, markersize=1, color='orange')
     axes[1].set_ylabel('Wait Time (ms)', fontsize=12)
     axes[1].set_title('Wait Time per Block')
     axes[1].grid(True, alpha=0.3)
     
     # Plot 3: Agreement Time
-    axes[2].plot(x, agreement_time, marker='^', linestyle='-', linewidth=1, markersize=3, color='green')
+    axes[2].plot(x, agreement_time, marker='^', linestyle='-', linewidth=0.5, markersize=1, color='green')
     axes[2].set_xlabel('Block Index', fontsize=12)
     axes[2].set_ylabel('Agreement Time (ms)', fontsize=12)
     axes[2].set_title('Agreement Time per Block')

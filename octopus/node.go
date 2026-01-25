@@ -50,7 +50,7 @@ type Node struct {
 	abaStarted   map[uint64]bool // track if ABA has been started for this height
 }
 
-func NewNode(conf *config.Config) *Node {
+func NewNode(conf *config.Config, producerSpace uint64) *Node {
 	// Prepare common BaseNode parameters
 	newClusterIndex, nodeNum, quorumNum, index := base.PrepareBaseNodeParams(conf)
 
@@ -89,7 +89,7 @@ func NewNode(conf *config.Config) *Node {
 	n.pendingBlocks = make(map[uint64]map[uint64]*Block)
 	n.blockSend = make(map[uint64]map[uint64]bool)
 	// FIXME - avoid magic number and make it configurable
-	n.producerSpace = 20
+	n.producerSpace = producerSpace
 	n.producerBroadcastCurHeight = 0
 	n.producerBroadcastMaxHeight = n.producerSpace - 1
 
