@@ -277,7 +277,7 @@ func (n *Node) AgreementProcess() {
 			// Wait for this MVBA epoch to complete or timeout (2s)
 			select {
 			case <-n.nextEpoch:
-			case <-time.After(2 * time.Second):
+			case <-time.After(1 * time.Second):
 				n.Logger.Error("timeout waiting for MVBA epoch to complete", "mvbaEpoch", mvbaEpoch)
 			}
 
@@ -290,7 +290,8 @@ func (n *Node) AgreementProcess() {
 				return
 			}
 
-			// Check immediately if ready for next MVBA
+			// Check if ready for next MVBA
+			time.Sleep(200 * time.Millisecond)
 			n.checkAndSignalMVBAReady()
 
 		}

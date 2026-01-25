@@ -196,6 +196,9 @@ type BaseMVBAInstance struct {
 	DecidedValue  []byte
 	DecidedSigma2 []byte
 
+	// Commit tracking to prevent duplicate processing
+	CommittedToLedger bool // true if CommitBlocksFromWi has already been called for this epoch
+
 	// PB1 state
 	PB1ValueReceived map[string]bool
 	PB1Values        map[string][]byte // Store Wi data from PB1 value outputs

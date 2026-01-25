@@ -410,15 +410,18 @@ func (n *Node) checkAndSignalMVBAReady() {
 
 	// If at least n-f proposers have new transactions, signal MVBA ready
 	if readyCount >= n.QuorumNum {
-		n.mvbaEpochStarted[n.currentMVBAEpoch] = true
 		n.Logger.Debug("MVBA ready condition met", "mvbaEpoch", n.currentMVBAEpoch,
 			"readyCount", readyCount, "required", n.QuorumNum,
 			"current", fmt.Sprintf("%v", currentValues),
 			"ordered", fmt.Sprintf("%v", orderedValues))
 
-		// Send non-blocking signal
-		n.mvbaReady <- struct{}{}
-
+		// Send non-blocking signal (don't set mvbaEpochStarted here, let startSMVBA do it)
+		select {
+		case n.mvbaReady <- struct{}{}:
+			// Successfully signaled
+		default:
+			// Channel full, signal already pending
+		}
 	}
 }
 

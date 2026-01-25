@@ -115,6 +115,27 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 
 	// Get the agreement start time that was recorded when SMVBA started
 	mvbaInst := n.getOrCreateMVBAInstance(epoch)
+
+	// Check if this MVBA epoch has already been processed (prevent duplicate processing)
+	n.mvbaLock.RLock()
+	alreadyCommitted := mvbaInst.CommittedToLedger
+	n.mvbaLock.RUnlock()
+
+	if alreadyCommitted {
+		n.Logger.Debug("MVBA epoch already processed, skipping duplicate commit", "epoch", epoch)
+		return
+	}
+
+	// Mark as committed before processing to prevent concurrent duplicate processing
+	n.mvbaLock.Lock()
+	if mvbaInst.CommittedToLedger {
+		n.mvbaLock.Unlock()
+		n.Logger.Debug("MVBA epoch already processed (double-check), skipping", "epoch", epoch)
+		return
+	}
+	mvbaInst.CommittedToLedger = true
+	n.mvbaLock.Unlock()
+
 	agreementStartTime := mvbaInst.AgreementStartTime
 
 	// Decode current-cert' (the output vector from MVBA)
@@ -154,7 +175,7 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 		// Skip if current' < ordered (no new batches to commit)
 		// Note: current' == ordered means we have the block at slot current' but haven't committed it yet
 		if currentPrime < ordered {
-			n.Logger.Warn("already ordered", "epoch", epoch, "proposer", j,
+			n.Logger.Debug("already ordered", "epoch", epoch, "proposer", j,
 				"range", fmt.Sprintf("[ordered: %d, current': %d]", ordered, currentPrime))
 			continue // Skip this proposer, but continue processing others
 		}
@@ -342,6 +363,16 @@ func (n *Node) HandleLEShareMsg(m *le.SHAREMsg) {
 // startSMVBA initiates the SMVBA protocol for an epoch
 // This delegates to the common SMVBA manager
 func (n *Node) startSMVBA(epoch uint64) {
+	// First check: avoid lock contention for already started epochs
+	n.broadcastLock.RLock()
+	alreadyStarted := n.mvbaEpochStarted[epoch]
+	n.broadcastLock.RUnlock()
+
+	if alreadyStarted {
+		n.Logger.Debug("SMVBA already marked as started for epoch, skipping", "epoch", epoch)
+		return
+	}
+
 	// Get MVBA instance and check if already started
 	mvbaInst := n.getOrCreateMVBAInstance(epoch)
 
@@ -356,6 +387,17 @@ func (n *Node) startSMVBA(epoch uint64) {
 			"currentStatus", currentStatus)
 		return
 	}
+
+	// Double-check with write lock to prevent race condition
+	n.broadcastLock.Lock()
+	if n.mvbaEpochStarted[epoch] {
+		n.broadcastLock.Unlock()
+		n.Logger.Debug("SMVBA already started (double-check), skipping", "epoch", epoch)
+		return
+	}
+	// Mark as started before actually starting to prevent concurrent starts
+	n.mvbaEpochStarted[epoch] = true
+	n.broadcastLock.Unlock()
 
 	// Record agreement start time when SMVBA begins
 	mvbaInst.AgreementStartTime = time.Now().UnixNano()

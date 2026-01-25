@@ -11,6 +11,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 
 	"go.dedis.ch/kyber/v3"
 	"go.dedis.ch/kyber/v3/pairing/bn256"
@@ -162,6 +163,17 @@ func AssembleIntactTSPartial(partialSigs [][]byte, pubPoly *share.PubPoly, data 
 		panic(err)
 	}
 	return intactSig
+}
+
+// AssembleIntactTSPartialSafe assembles the intact threshold signature with error handling.
+// Returns error instead of panicking for better fault tolerance.
+func AssembleIntactTSPartialSafe(partialSigs [][]byte, pubPoly *share.PubPoly, data []byte, t, n int) ([]byte, error) {
+	suite := bn256.NewSuite()
+	intactSig, err := tbls.Recover(suite, pubPoly, data, partialSigs, t, n)
+	if err != nil {
+		return nil, fmt.Errorf("threshold signature recovery failed: %w", err)
+	}
+	return intactSig, nil
 }
 
 // VerifyTS verifies the threshold signature.

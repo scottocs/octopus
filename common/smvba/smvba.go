@@ -617,7 +617,11 @@ func (m *SMVBAManager) sendVoteNo(epoch uint64, leader uint64, noShare []byte, m
 		}
 
 		if m.context.UseThresholdCrypto {
-			sigmaPN = sign.AssembleIntactTSPartial(preVoteNoShares, m.context.TsPublicKey, noDigestBytes, m.context.QuorumNum, m.context.NodeNum)
+			sigmaPN, err = sign.AssembleIntactTSPartialSafe(preVoteNoShares, m.context.TsPublicKey, noDigestBytes, m.context.QuorumNum, m.context.NodeNum)
+			if err != nil {
+				m.context.Logger.Error("failed to aggregate σPN from PreVote-No shares", "epoch", epoch, "error", err)
+				return
+			}
 		} else {
 			// Simulation mode: use dummy aggregated signature
 			sigmaPN = []byte("dummy_sigma_pn")
@@ -694,9 +698,10 @@ func (m *SMVBAManager) HandleVoteMsg(msg *VOTEMsg, mvbaInst interface{}) {
 	if yesCount >= threshold {
 		stage2Shares := mi.GetAllStage2Shares()
 		// Sort shares by node index to ensure proper TBLS recovery order
+		// Filter out empty or invalid shares
 		for i := uint64(0); i < uint64(m.context.NodeNum); i++ {
 			nodeName := m.context.ClusterName[i]
-			if share, exists := stage2Shares[nodeName]; exists {
+			if share, exists := stage2Shares[nodeName]; exists && len(share) > 0 {
 				stage2ShareList = append(stage2ShareList, share)
 			}
 		}
@@ -730,6 +735,13 @@ func (m *SMVBAManager) sendHaltWithAggregation(epoch uint64, leader uint64, v []
 	m.context.MVBALock.Unlock()
 
 	var sigma2 []byte
+	// Validate we have enough valid shares for threshold signature recovery
+	if len(stage2Shares) < m.context.QuorumNum {
+		m.context.Logger.Error("insufficient Stage2Shares to aggregate", "epoch", epoch,
+			"have", len(stage2Shares), "need", m.context.QuorumNum)
+		return
+	}
+
 	if len(stage2Shares) > 0 {
 		// Use PB EchoDigest format for σ2 (same as LOCK signature)
 		leaderName := m.context.ClusterName[leader]
@@ -748,7 +760,13 @@ func (m *SMVBAManager) sendHaltWithAggregation(epoch uint64, leader uint64, v []
 		}
 
 		if m.context.UseThresholdCrypto {
-			sigma2 = sign.AssembleIntactTSPartial(stage2Shares, m.context.TsPublicKey, digestBytes, m.context.QuorumNum, m.context.NodeNum)
+			// Attempt threshold signature recovery with error handling
+			sigma2, err = sign.AssembleIntactTSPartialSafe(stage2Shares, m.context.TsPublicKey, digestBytes, m.context.QuorumNum, m.context.NodeNum)
+			if err != nil {
+				m.context.Logger.Error("failed to aggregate threshold signatures", "epoch", epoch,
+					"error", err, "shareCount", len(stage2Shares))
+				return
+			}
 		} else {
 			// Simulation mode: use dummy aggregated signature
 			sigma2 = []byte("dummy_sigma2")
@@ -820,7 +838,11 @@ func (m *SMVBAManager) handleViewChange(epoch uint64, currentView uint64, leader
 		}
 
 		if m.context.UseThresholdCrypto {
-			sigmaVN = sign.AssembleIntactTSPartial(voteNoShares, m.context.TsPublicKey, unlockedDigestBytes, m.context.QuorumNum, m.context.NodeNum)
+			sigmaVN, err = sign.AssembleIntactTSPartialSafe(voteNoShares, m.context.TsPublicKey, unlockedDigestBytes, m.context.QuorumNum, m.context.NodeNum)
+			if err != nil {
+				m.context.Logger.Error("failed to aggregate σVN from Vote-No shares", "epoch", epoch, "error", err)
+				return
+			}
 		} else {
 			// Simulation mode: use dummy aggregated signature
 			sigmaVN = []byte("dummy_sigma_vn")
