@@ -44,6 +44,25 @@ func (n *Node) sendVoteToProposer(Epoch uint64, proposerID uint64, sigShare []by
 }
 
 // ============================================================================
+// Pull Message Sending
+// ============================================================================
+
+// broadcastPullRequest broadcasts a pull request to all nodes
+func (n *Node) broadcastPullRequest(Epoch, proposerID uint64) error {
+	msg := PullRequestMsg{
+		Sender:     n.Name,
+		ProposerID: proposerID,
+		Epoch:      Epoch,
+	}
+	return n.broadcastMessage(msg, PullRequestTag)
+}
+
+// sendPullResponse sends a pull response to a specific target node
+func (n *Node) sendPullResponse(msg *PullResponseMsg, target string) error {
+	return network.SendMessage(*msg, PullResponseTag, target, n.PrivateKey, n.ClusterAddr, n.ClusterPort, n.Trans)
+}
+
+// ============================================================================
 // SMVBA Message Sending
 // ============================================================================
 

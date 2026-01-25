@@ -121,6 +121,22 @@ func (n *Node) HandleMsgLoop() {
 				}
 				handle = func() { go n.handleHaltMsg(&m) }
 			}
+		case PullRequestTag:
+			if m, ok := msgWithSig.Msg.(PullRequestMsg); ok {
+				signer = m.Sender
+				onVerifyFail = func() {
+					n.Logger.Error("fail to verify PullRequest signature", "Epoch", m.Epoch, "sender", m.Sender)
+				}
+				handle = func() { go n.handlePullRequest(&m) }
+			}
+		case PullResponseTag:
+			if m, ok := msgWithSig.Msg.(PullResponseMsg); ok {
+				signer = m.Sender
+				onVerifyFail = func() {
+					n.Logger.Error("fail to verify PullResponse signature", "Epoch", m.Epoch, "sender", m.Sender)
+				}
+				handle = func() { go n.handlePullResponse(&m) }
+			}
 		case CALLHELPTag:
 			if m, ok := msgWithSig.Msg.(CALLHELPMsg); ok {
 				signer = m.Proposer
@@ -174,8 +190,6 @@ func (n *Node) handleBroadcastProposal(m *BroadcastProposalMsg) {
 	if exists && Epoch > lastSeenSlot+1 {
 		n.Logger.Info("received future Epoch proposal, missing slots",
 			"Epoch", Epoch, "lastSeen", lastSeenSlot, "proposer", m.Proposer)
-		// TODO: Implement missing Epoch retrieval
-		// For now, we'll proceed but note the gap
 	}
 	n.lastBroadcastedEpoch[proposerID] = Epoch
 	n.broadcastLock.Unlock()
@@ -214,11 +228,6 @@ func (n *Node) handleBroadcastProposal(m *BroadcastProposalMsg) {
 	if err := n.sendVoteToProposer(Epoch, proposerID, sigShare); err != nil {
 		n.Logger.Error("failed to send vote to proposer", "Epoch", Epoch, "proposerID", proposerID, "error", err)
 	}
-
-	// Check if ready to start next MVBA: at least n-f broadcasts deliver new transactions
-	// i.e., current_j > ordered_j for at least n-f distinct j
-	// This check is independent of specific slot number
-	go n.checkAndSignalMVBAReady()
 }
 
 // handleBroadcastVote handles incoming broadcast votes with threshold signature shares
@@ -274,7 +283,6 @@ func (n *Node) handleBroadcastVote(m *BroadcastVoteMsg) {
 		// After aggregating threshold signature, check if ready for next MVBA
 		// This is important because the threshold signature might enable progress
 		n.broadcastLock.Unlock()
-		//go n.checkAndSignalMVBAReady()
 		return
 	}
 
@@ -449,16 +457,69 @@ func (n *Node) aggregateThresholdSigLocked(Epoch uint64, proposerID uint64) {
 		shares = append(shares, share)
 	}
 
-	// Recover the block data to sign
+	// Check if we have the block needed to sign
 	if n.receivedBlocks[Epoch] == nil || n.receivedBlocks[Epoch][proposerID] == nil {
-		n.Logger.Error("block not found, simulating block", "Epoch", Epoch, "proposerID", proposerID)
-		thresholdSig := []byte("dummy_dumbong_threshold_sig")
-		if n.thresholdSigs[Epoch] == nil {
-			n.thresholdSigs[Epoch] = make(map[uint64][]byte)
+		// Block not found - check if we already sent a pull request
+		if n.pendingPulls[Epoch] == nil {
+			n.pendingPulls[Epoch] = make(map[uint64]bool)
 		}
-		n.thresholdSigs[Epoch][proposerID] = thresholdSig
+
+		if !n.pendingPulls[Epoch][proposerID] {
+			// Mark as pull requested and broadcast pull request
+			n.pendingPulls[Epoch][proposerID] = true
+			n.Logger.Info("block not found, sending pull request", "Epoch", Epoch, "proposerID", proposerID)
+
+			// Send pull request and wait with timeout
+			go func() {
+				if err := n.broadcastPullRequest(Epoch, proposerID); err != nil {
+					n.Logger.Error("failed to broadcast pull request", "error", err, "Epoch", Epoch, "proposerID", proposerID)
+				}
+			}()
+
+			// Wait for pull response with timeout
+			go func() {
+				ticker := time.NewTicker(10 * time.Millisecond)
+				defer ticker.Stop()
+				timeout := time.After(2 * time.Second)
+
+				for {
+					select {
+					case <-ticker.C:
+						// Check if block has been received
+						n.broadcastLock.RLock()
+						hasBlock := n.receivedBlocks[Epoch] != nil && n.receivedBlocks[Epoch][proposerID] != nil
+						n.broadcastLock.RUnlock()
+
+						if hasBlock {
+							// Block received via pull response, retry aggregation
+							n.broadcastLock.Lock()
+							n.aggregateThresholdSigLocked(Epoch, proposerID)
+							n.broadcastLock.Unlock()
+							return
+						}
+
+					case <-timeout:
+						// Timeout - create dummy block to continue
+						n.Logger.Error("pull request timeout, creating dummy block", "Epoch", Epoch, "proposerID", proposerID)
+						n.broadcastLock.Lock()
+						if n.receivedBlocks[Epoch] == nil {
+							n.receivedBlocks[Epoch] = make(map[uint64]*Block)
+						}
+						if n.receivedBlocks[Epoch][proposerID] == nil {
+							dummyBlock := n.NewBlockWithSlot(Epoch, []byte(fmt.Sprintf("Auto-generated block for proposer %d slot %d", proposerID, Epoch)))
+							n.receivedBlocks[Epoch][proposerID] = dummyBlock
+						}
+						// Retry aggregation with dummy block
+						n.aggregateThresholdSigLocked(Epoch, proposerID)
+						n.broadcastLock.Unlock()
+						return
+					}
+				}
+			}()
+		}
 		return
 	}
+
 	block := n.receivedBlocks[Epoch][proposerID]
 	blockData := []byte(fmt.Sprintf("%v", block.Transactions))
 	blockHash := utils.HashBytes(blockData)
@@ -479,4 +540,65 @@ func (n *Node) aggregateThresholdSigLocked(Epoch uint64, proposerID uint64) {
 
 	n.Logger.Debug("aggregated threshold signature", "Epoch", Epoch, "proposer", proposerID,
 		"sigLen", len(thresholdSig))
+}
+
+// ============================================================================
+// Pull Request Handling
+// ============================================================================
+
+// handlePullRequest handles incoming pull requests
+// Responds with the block if available
+func (n *Node) handlePullRequest(msg *PullRequestMsg) {
+	n.broadcastLock.RLock()
+	defer n.broadcastLock.RUnlock()
+
+	Epoch := msg.Epoch
+	proposerID := msg.ProposerID
+
+	// Check if we have the block
+	if n.receivedBlocks[Epoch] == nil || n.receivedBlocks[Epoch][proposerID] == nil {
+		n.Logger.Debug("pull request received but block not available",
+			"Epoch", Epoch, "proposerID", proposerID, "requester", msg.Sender)
+		return
+	}
+
+	block := n.receivedBlocks[Epoch][proposerID]
+	response := PullResponseMsg{
+		Sender:     n.Name,
+		ProposerID: proposerID,
+		Epoch:      Epoch,
+		Block:      block,
+	}
+
+	go n.sendPullResponse(&response, msg.Sender)
+	n.Logger.Debug("sent pull response", "Epoch", Epoch, "proposerID", proposerID, "to", msg.Sender)
+}
+
+// handlePullResponse handles incoming pull responses
+func (n *Node) handlePullResponse(msg *PullResponseMsg) {
+	if msg.Block == nil {
+		return
+	}
+
+	Epoch := msg.Epoch
+	proposerID := msg.ProposerID
+
+	n.broadcastLock.Lock()
+	defer n.broadcastLock.Unlock()
+
+	// Check if we still need this block
+	if n.receivedBlocks[Epoch] != nil && n.receivedBlocks[Epoch][proposerID] != nil {
+		return // Already have it
+	}
+
+	// Store the block
+	if n.receivedBlocks[Epoch] == nil {
+		n.receivedBlocks[Epoch] = make(map[uint64]*Block)
+	}
+	n.receivedBlocks[Epoch][proposerID] = msg.Block
+
+	n.Logger.Info("received block via pull", "Epoch", Epoch, "proposerID", proposerID, "from", msg.Sender)
+
+	// Try to aggregate threshold signature now that we have the block
+	n.aggregateThresholdSigLocked(Epoch, proposerID)
 }

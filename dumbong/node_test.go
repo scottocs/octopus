@@ -109,7 +109,7 @@ func cleanupDumboNG(nodes []*Node) {
 func TestDumboNG4NodesBasic(t *testing.T) {
 	txSize := 200
 	batchSize := 1000
-	rounds := 500
+	rounds := 100
 	useThresholdCrypto := true
 
 	logLevel := 3

@@ -32,6 +32,20 @@ type PREVOTEMsg = smvba.PREVOTEMsg
 type VOTEMsg = smvba.VOTEMsg
 type HALTMsg = smvba.HALTMsg
 
+// Pull messages - for requesting missing blocks
+type PullRequestMsg struct {
+	Sender     string // node sending the pull request
+	ProposerID uint64 // proposer ID of the missing block
+	Epoch      uint64 // slot index (Epoch)
+}
+
+type PullResponseMsg struct {
+	Sender     string // node responding to the pull request
+	ProposerID uint64 // proposer ID of the block
+	Epoch      uint64 // slot index (Epoch)
+	Block      *Block // the requested block (nil if not found)
+}
+
 // Recovery messages
 type CALLHELPMsg struct {
 	Proposer string
@@ -68,6 +82,10 @@ const (
 	SMVBA_VOTETag
 	SMVBA_HALTTag
 
+	// Pull phase
+	PullRequestTag
+	PullResponseTag
+
 	// Recovery phase
 	CALLHELPTag
 	HELPTag
@@ -89,6 +107,9 @@ var smvbaPrevoteMsg PREVOTEMsg
 var smvbaVoteMsg VOTEMsg
 var smvbaHaltMsg HALTMsg
 
+var pullRequestMsg PullRequestMsg
+var pullResponseMsg PullResponseMsg
+
 var callHelpMsg CALLHELPMsg
 var helpMsg HELPMsg
 
@@ -106,6 +127,9 @@ var reflectedTypesMap = map[uint8]reflect.Type{
 	SMVBA_PREVOTETag:  reflect.TypeOf(smvbaPrevoteMsg),
 	SMVBA_VOTETag:     reflect.TypeOf(smvbaVoteMsg),
 	SMVBA_HALTTag:     reflect.TypeOf(smvbaHaltMsg),
+
+	PullRequestTag:  reflect.TypeOf(pullRequestMsg),
+	PullResponseTag: reflect.TypeOf(pullResponseMsg),
 
 	CALLHELPTag: reflect.TypeOf(callHelpMsg),
 	HELPTag:     reflect.TypeOf(helpMsg),

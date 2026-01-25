@@ -40,6 +40,9 @@ type Node struct {
 	lastBroadcastedEpoch map[uint64]uint64        // proposer -> last Epoch we saw from them
 	voteReady            map[uint64]chan struct{} // Epoch -> channel to signal votes ready
 
+	// Pull mechanism state
+	pendingPulls map[uint64]map[uint64]bool // Epoch -> proposer -> pull requested
+
 	// Agreement Process State (SMVBA instances)
 	mvbaInstances map[uint64]*MVBAInstance
 	mvbaLock      sync.RWMutex
@@ -127,6 +130,9 @@ func NewNode(conf *config.Config) *Node {
 	n.voteReady = make(map[uint64]chan struct{})
 	n.readyToBroadcast = false
 
+	// Initialize pull state
+	n.pendingPulls = make(map[uint64]map[uint64]bool)
+
 	// Initialize agreement process state
 	n.mvbaInstances = make(map[uint64]*MVBAInstance)
 	n.smvbaPB1Instances = make(map[uint64]map[uint64]*pb.ProvableBroadcaster)
@@ -160,7 +166,7 @@ func NewNode(conf *config.Config) *Node {
 	n.statisticsFinish = make(chan bool, 1)
 	n.nextEpoch = make(chan uint64, 100)
 	n.broadcastDone = make(chan uint64)
-	n.mvbaReady = make(chan struct{}, 100)
+	n.mvbaReady = make(chan struct{}, 1)
 	n.currentMVBAEpoch = 0
 	n.mvbaEpochStarted = make(map[uint64]bool, 100)
 	n.stopChan = make(chan struct{})
@@ -244,12 +250,20 @@ func (n *Node) BroadcastProcess() {
 func (n *Node) AgreementProcess() {
 	n.Logger.Info("starting agreement process")
 
+	// Create a ticker to periodically check MVBA readiness
+	checkTicker := time.NewTicker(200 * time.Millisecond)
+	defer checkTicker.Stop()
+
 	for {
 		select {
 		case <-n.stopChan:
 			// Calculate statistics before exiting
 			n.calculateAndLogStatistics()
 			return
+
+		case <-checkTicker.C:
+			// Periodically check if ready for MVBA
+			n.checkAndSignalMVBAReady()
 
 		case <-n.mvbaReady:
 			// At least n-f proposers have new transactions (current_j > ordered_j)
@@ -260,33 +274,10 @@ func (n *Node) AgreementProcess() {
 
 			n.startSMVBA(mvbaEpoch)
 
-			// Check if SMVBA was actually started (status changed from Init)
-			mvbaInst := n.getOrCreateMVBAInstance(mvbaEpoch)
-			n.mvbaLock.RLock()
-			wasSkipped := mvbaInst.Status == MVBAStatusInit
-			n.mvbaLock.RUnlock()
-
-			if wasSkipped {
-				// SMVBA was skipped due to insufficient progress
-				// Reset the epoch started flag and wait briefly before rechecking
-				n.broadcastLock.Lock()
-				n.mvbaEpochStarted[mvbaEpoch] = false
-				n.broadcastLock.Unlock()
-
-				n.Logger.Debug("SMVBA was skipped, will retry shortly", "mvbaEpoch", mvbaEpoch)
-
-				// Wait a bit for new proposals to arrive
-				time.Sleep(10 * time.Millisecond)
-
-				// Recheck ready condition
-				n.checkAndSignalMVBAReady()
-				continue
-			}
-
-			// Wait for this MVBA epoch to complete or timeout (1s)
+			// Wait for this MVBA epoch to complete or timeout (2s)
 			select {
 			case <-n.nextEpoch:
-			case <-time.After(1 * time.Second):
+			case <-time.After(2 * time.Second):
 				n.Logger.Error("timeout waiting for MVBA epoch to complete", "mvbaEpoch", mvbaEpoch)
 			}
 
