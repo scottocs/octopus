@@ -356,13 +356,12 @@ func (n *Node) markBlockAsFixed(Epoch uint64, proposerID uint64, thresholdSig []
 
 // computePartialSignature computes a partial threshold signature on a block
 func (n *Node) computePartialSignature(block *Block) []byte {
-	// Hash the block data
-	blockData := []byte(fmt.Sprintf("%v", block.Transactions))
-	blockHash := utils.HashBytes(blockData)
-
 	// Sign with threshold signature private key share or use dummy value
 	var sigShare []byte
 	if n.useThresholdCrypto {
+		// Hash the block data
+		blockData := []byte(fmt.Sprintf("%v", block.Transactions))
+		blockHash := utils.HashBytes(blockData)
 		sigShare = sign.SignTSPartial(n.TsPrivateKey, blockHash)
 	} else {
 		// Simulation mode: use dummy signature
@@ -407,6 +406,9 @@ func (n *Node) checkAndSignalMVBAReady() {
 				if certEntry.Current > ordered {
 					readyCount++
 				}
+			}
+			if readyCount >= n.QuorumNum {
+				break
 			}
 		}
 	}
@@ -455,12 +457,6 @@ func (n *Node) waitForVoteShares(Epoch uint64) {
 func (n *Node) aggregateThresholdSigLocked(Epoch uint64, proposerID uint64) {
 	if n.broadcastVoteSigs[Epoch] == nil || n.broadcastVoteSigs[Epoch][proposerID] == nil {
 		return
-	}
-
-	sigShares := n.broadcastVoteSigs[Epoch][proposerID]
-	shares := make([][]byte, 0, len(sigShares))
-	for _, share := range sigShares {
-		shares = append(shares, share)
 	}
 
 	// Check if we have the block needed to sign
@@ -526,13 +522,17 @@ func (n *Node) aggregateThresholdSigLocked(Epoch uint64, proposerID uint64) {
 		return
 	}
 
-	block := n.receivedBlocks[Epoch][proposerID]
-	blockData := []byte(fmt.Sprintf("%v", block.Transactions))
-	blockHash := utils.HashBytes(blockData)
-
 	// Aggregate shares into threshold signature using proper TBLS recovery or use dummy value
 	var thresholdSig []byte
 	if n.useThresholdCrypto {
+		block := n.receivedBlocks[Epoch][proposerID]
+		blockData := []byte(fmt.Sprintf("%v", block.Transactions))
+		blockHash := utils.HashBytes(blockData)
+		sigShares := n.broadcastVoteSigs[Epoch][proposerID]
+		shares := make([][]byte, 0, len(sigShares))
+		for _, share := range sigShares {
+			shares = append(shares, share)
+		}
 		thresholdSig = sign.AssembleIntactTSPartial(shares, n.TsPublicKey, blockHash, n.QuorumNum, n.NodeNum)
 	} else {
 		// Simulation mode: use dummy signature
