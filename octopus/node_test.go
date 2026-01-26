@@ -12,63 +12,54 @@ import (
 	"github.com/scottocs/octopus/sign"
 )
 
-// Cluster definitions mirroring the wahoo test pattern
-var testClusterIndex = map[string]int{
-	"node0": 0,
-	"node1": 1,
-	"node2": 2,
-	"node3": 3,
-}
-
-var testClusterAddr = map[string]string{
-	"node0": "127.0.0.1",
-	"node1": "127.0.0.1",
-	"node2": "127.0.0.1",
-	"node3": "127.0.0.1",
-}
-
-var testClusterPort = map[string]int{
-	"node0": 8100,
-	"node1": 8110,
-	"node2": 8120,
-	"node3": 8130,
-}
-
 // setupOctopusNodes initializes nodes, networking, CBC, and ABA
-func setupOctopusNodes(logLevel int, batchSize int, rounds int, useThresholdCrypto bool, txSize int, abaRowThreshold int, producerSpace uint64) []*Node {
-	names := make([]string, 4)
+func setupOctopusNodes(logLevel int, n int, f int, batchSize int, rounds int, useThresholdCrypto bool, txSize int, abaRowThreshold int, producerSpace uint64) []*Node {
+	// Build node names and cluster maps dynamically for n nodes
+	const basePort = 8100
+	const portIncrement = 10
+
+	names := make([]string, n)
 	clusterAddrWithPorts := make(map[string]uint8)
-	for name, addr := range testClusterAddr {
-		rn := []rune(name)
-		i, _ := strconv.Atoi(string(rn[4:]))
+	clusterIndex := make(map[string]int)
+	clusterAddr := make(map[string]string)
+	clusterPort := make(map[string]int)
+
+	for i := 0; i < n; i++ {
+		name := "node" + strconv.Itoa(i)
+		addr := "127.0.0.1"
+		port := basePort + i*portIncrement
+
 		names[i] = name
-		clusterAddrWithPorts[addr+":"+strconv.Itoa(testClusterPort[name])] = uint8(i)
+		clusterAddrWithPorts[addr+":"+strconv.Itoa(port)] = uint8(i)
+		clusterIndex[name] = i
+		clusterAddr[name] = addr
+		clusterPort[name] = port
 	}
 
 	// Generate ED25519 keys
-	privKeys := make([]ed25519.PrivateKey, 4)
-	pubKeys := make([]ed25519.PublicKey, 4)
-	for i := 0; i < 4; i++ {
+	privKeys := make([]ed25519.PrivateKey, n)
+	pubKeys := make([]ed25519.PublicKey, n)
+	for i := 0; i < n; i++ {
 		privKeys[i], pubKeys[i] = sign.GenED25519Keys()
 	}
 	pubKeyMap := make(map[string]ed25519.PublicKey)
-	for i := 0; i < 4; i++ {
+	for i := 0; i < n; i++ {
 		pubKeyMap[names[i]] = pubKeys[i]
 	}
 
-	// Threshold signature keys (t = 3, n = 4)
-	shares, pubPoly := sign.GenTSKeys(3, 4)
+	// Threshold signature keys with t = 2*f + 1 for n nodes
+	shares, pubPoly := sign.GenTSKeys(2*f+1, n)
 
 	// Configs and nodes
-	confs := make([]*config.Config, 4)
-	nodes := make([]*Node, 4)
-	for i := 0; i < 4; i++ {
+	confs := make([]*config.Config, n)
+	nodes := make([]*Node, n)
+	for i := 0; i < n; i++ {
 		confs[i] = config.New(
 			names[i],
 			10, // maxPool
-			testClusterIndex,
-			testClusterAddr,
-			testClusterPort,
+			clusterIndex,
+			clusterAddr,
+			clusterPort,
 			nil, // rpcPort unused here
 			clusterAddrWithPorts,
 			nil, // rpcAddrWithPorts unused
@@ -95,7 +86,7 @@ func setupOctopusNodes(logLevel int, batchSize int, rounds int, useThresholdCryp
 			}
 		}
 	}
-	for i := 0; i < 4; i++ {
+	for i := 0; i < n; i++ {
 		go nodes[i].EstablishP2PConns()
 	}
 	// Allow connection establishment
@@ -109,43 +100,27 @@ func cleanupOctopus(nodes []*Node) {
 	}
 }
 
-// func TestOctopus4NodesBasic(t *testing.T) {
-// 	// logLevel=1 (Debug) so we can see VAL receive logs (Info also shows)
-// 	nodes := setupOctopusNodes(3, 100, 100, true)
-// 	// Start core loops
-// 	for i := 0; i < 4; i++ {
-// 		fmt.Printf("octopus node%d starting loops\n", i)
-
-// 		go nodes[i].HandleMsgLoop()
-// 		go nodes[i].RunLoopBlockEveryHeight()
-// 	}
-
-// 	for i := 0; i < 4; i++ {
-// 		<-nodes[i].statisticsFinish
-// 	}
-
-// 	cleanupOctopus(nodes)
-// }
-
 func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
-	txSize := 200							// Size of each transaction in bytes
-	batchSize := 1000						// Number of transactions per block
-	rounds := 1000							// Number of consensus rounds to run (Total blocks = rounds * numNodes)
-	useThresholdCrypto := true				// Whether to use threshold signatures
-	abaRowThreshold := 20					// How many rounds for 1 ABA instance (ABA blocks = abaRowThreshold * numNodes)
-	producerSpace := abaRowThreshold + 10	// Producer space in number of blocks
+	txSize := 200                         // Size of each transaction in bytes
+	batchSize := 1000                     // Number of transactions per block
+	rounds := 1000                        // Number of consensus rounds to run (Total blocks = rounds * numNodes)
+	useThresholdCrypto := true            // Whether to use threshold signatures
+	abaRowThreshold := 10                 // How many rounds for 1 ABA instance (ABA blocks = abaRowThreshold * numNodes)
+	producerSpace := abaRowThreshold + 10 // Producer space in number of blocks
+	n := 4                                // Number of nodes
+	f := 1                                // Max faulty nodes
 
-	logLevel := 3							// Log level for nodes: see https://pkg.go.dev/github.com/hashicorp/go-hclog@v1.6.3#Level
-	nodes := setupOctopusNodes(logLevel, batchSize, rounds, useThresholdCrypto, txSize, abaRowThreshold, uint64(producerSpace))
+	logLevel := 3 // Log level for nodes: see https://pkg.go.dev/github.com/hashicorp/go-hclog@v1.6.3#Level
+	nodes := setupOctopusNodes(logLevel, n, f, batchSize, rounds, useThresholdCrypto, txSize, abaRowThreshold, uint64(producerSpace))
 	// Start core loops
-	for i := 0; i < 4; i++ {
+	for i := 0; i < n; i++ {
 		fmt.Printf("octopus node%d starting loops\n", i)
 
 		go nodes[i].HandleMsgLoop()
 		go nodes[i].RunLoop()
 	}
 
-	for i := 0; i < 4; i++ {
+	for i := 0; i < n; i++ {
 		<-nodes[i].statisticsFinish
 	}
 

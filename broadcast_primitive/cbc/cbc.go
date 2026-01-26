@@ -67,6 +67,7 @@ type ConsistentBroadcaster struct {
 	valCache       map[uint64]map[string][]byte          // DataSN -> Proposer -> data
 	finalSent      map[uint64]map[string]bool            // proposer-only: whether FINAL was sent
 	delivered      map[uint64]map[string]bool            // whether delivered already
+	pendingFinal   map[uint64]map[string]*FINALMsg       // DataSN -> Proposer -> FINAL message (arrived before VAL)
 
 	logger hclog.Logger
 	dataCh chan Decision
@@ -107,6 +108,7 @@ func NewCBCer(name, cbcName, addrWithPort string,
 		valCache:           make(map[uint64]map[string][]byte),
 		finalSent:          make(map[uint64]map[string]bool),
 		delivered:          make(map[uint64]map[string]bool),
+		pendingFinal:       make(map[uint64]map[string]*FINALMsg),
 		logger: hclog.New(&hclog.LoggerOptions{
 			Name:   cbcName,
 			Output: hclog.DefaultOutput,
@@ -135,6 +137,9 @@ func (c *ConsistentBroadcaster) ensureMaps(sn uint64, proposer string) {
 	}
 	if _, ok := c.delivered[sn]; !ok {
 		c.delivered[sn] = make(map[string]bool)
+	}
+	if _, ok := c.pendingFinal[sn]; !ok {
+		c.pendingFinal[sn] = make(map[string]*FINALMsg)
 	}
 }
 
@@ -204,7 +209,19 @@ func (c *ConsistentBroadcaster) HandleCBCValMsg(priKey ed25519.PrivateKey, msg *
 	c.lock.Lock()
 	c.ensureMaps(msg.DataSN, msg.Proposer)
 	c.valCache[msg.DataSN][msg.Proposer] = msg.Data
+	// Check if there's a pending FINAL message for this data
+	pendingFinalMsg := c.pendingFinal[msg.DataSN][msg.Proposer]
+	if pendingFinalMsg != nil {
+		// Remove from pending
+		delete(c.pendingFinal[msg.DataSN], msg.Proposer)
+	}
 	c.lock.Unlock()
+
+	// If there was a pending FINAL message, process it now that we have the VAL data
+	if pendingFinalMsg != nil {
+		c.logger.Debug("processing pending FINAL after VAL received", "DataSN", msg.DataSN, "proposer", msg.Proposer)
+		go c.HandleCBCFinalMsg(pendingFinalMsg)
+	}
 
 	// compute digest to sign
 	digestBytes, err := c.echoDigestBytes(msg.Proposer, msg.DataSN, msg.Data)
@@ -382,14 +399,27 @@ func (c *ConsistentBroadcaster) HandleCBCFinalMsg(msg *FINALMsg) error {
 		return nil // Silently ignore messages for other instances
 	}
 
+	// Check if we have the VAL data first
+	c.lock.Lock()
+	c.ensureMaps(msg.DataSN, msg.Proposer)
+	valData := c.valCache[msg.DataSN][msg.Proposer]
+	if valData == nil {
+		// VAL hasn't arrived yet, cache this FINAL message
+		c.logger.Debug("caching FINAL message until VAL arrives", "DataSN", msg.DataSN, "proposer", msg.Proposer)
+		c.pendingFinal[msg.DataSN][msg.Proposer] = msg
+		c.lock.Unlock()
+		return nil
+	}
+	c.lock.Unlock()
+
 	// Compute digest for threshold signature verification
-	digestBytes, err := c.echoDigestBytes(msg.Proposer, msg.DataSN, c.valCache[msg.DataSN][msg.Proposer])
+	digestBytes, err := c.echoDigestBytes(msg.Proposer, msg.DataSN, valData)
 	if err != nil {
 		return err
 	}
 
 	// verify TS signature over the same digest
-	if c.useThresholdCrypto {
+	if c.useThresholdCrypto && msg.FinalSig != nil && digestBytes != nil {
 		ok, verr := sign.VerifyTS(c.tsPub, digestBytes, msg.FinalSig)
 		if verr != nil || !ok {
 			c.logger.Error("failed to verify FINAL threshold signature", "error", verr)
@@ -407,9 +437,10 @@ func (c *ConsistentBroadcaster) HandleCBCFinalMsg(msg *FINALMsg) error {
 	}
 
 	c.delivered[msg.DataSN][msg.Proposer] = true
+	deliverData := c.valCache[msg.DataSN][msg.Proposer]
 	c.lock.Unlock()
 	// deliver
-	c.dataCh <- Decision{DataSN: msg.DataSN, Data: c.valCache[msg.DataSN][msg.Proposer], FinalSig: msg.FinalSig}
+	c.dataCh <- Decision{DataSN: msg.DataSN, Data: deliverData, FinalSig: msg.FinalSig}
 
 	c.logger.Debug("delivered data for", "DataSN", msg.DataSN, "proposer", msg.Proposer)
 

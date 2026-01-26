@@ -292,6 +292,8 @@ func (n *Node) onABADecided(decision aba.Decision) {
 		n.pullMissingBlocks(epoch, ProposerID_start, ProposerID_end)
 	}
 
+	// Process decided blocks immediately (don't wait synchronously for pulls)
+	// Pull responses will arrive asynchronously and update blocks in background
 	for epoch := startEpoch; epoch <= endEpoch; epoch++ {
 		// For each epoch, process all proposers
 		ProposerID_start := uint64(0)
@@ -471,7 +473,7 @@ func (n *Node) handlePullRequest(msg *PullRequestMsg) {
 	}
 
 	// Don't have the block - no response
-	n.Logger.Debug("pull request received but block not available",
+	n.Logger.Info("pull request received but block not available",
 		"height_k", k, "height_i", i, "requester", msg.Sender)
 }
 
@@ -486,6 +488,8 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 	// Skip if already in ledger
 	if blocks, ok := n.ledger.Blocks[k]; ok {
 		if _, ok := blocks[i]; ok {
+			n.Logger.Info("pull response received but block already in ledger",
+				"height_k", k, "height_i", i, "from", msg.Sender)
 			return
 		}
 	}
@@ -493,6 +497,8 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 	// Skip if already have valid block in pending
 	if blocks, ok := n.pendingBlocks[k]; ok {
 		if block, ok := blocks[i]; ok && block != nil && block.BlockStatus != Unknown {
+			n.Logger.Info("pull response received but block already in pending",
+				"height_k", k, "height_i", i, "from", msg.Sender)
 			return
 		}
 	}
@@ -508,7 +514,7 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 		block.BlockStatus = UnresolvedRQC
 
 		n.receiveBlock(k, block)
-		n.Logger.Debug("received block via pull", "height_k", k, "height_i", i, "from", msg.Sender)
+		n.Logger.Info("received block via pull", "height_k", k, "height_i", i, "from", msg.Sender)
 
 	} else if msg.ResponseType == PullResponseDQC {
 		// Received DQC response - create dummy block
@@ -521,6 +527,6 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 		}
 
 		n.receiveBlock(k, block)
-		n.Logger.Debug("received DQC via pull", "height_k", k, "height_i", i, "from", msg.Sender)
+		n.Logger.Info("received DQC via pull", "height_k", k, "height_i", i, "from", msg.Sender)
 	}
 }
