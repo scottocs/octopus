@@ -348,6 +348,9 @@ func (n *Node) markBlockAsFixed(Epoch uint64, proposerID uint64, thresholdSig []
 	}
 	n.ledger.BlockStatus[Epoch][proposerID] = BlockStatusFixed
 
+	dataSN := Epoch*uint64(n.NodeNum) + proposerID
+	n.stats.SetBroadcastEndTime(dataSN, time.Now().UnixNano())
+
 	n.Logger.Debug("marked block as fixed", "Epoch", Epoch, "proposer", proposerID)
 }
 

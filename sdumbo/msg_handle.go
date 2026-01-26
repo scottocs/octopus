@@ -182,6 +182,9 @@ func (n *Node) handlePBEcho(m *pb.ECHOMsg) {
 func (n *Node) handleFinalMsg(m *FINALMsg) {
 	//n.Logger.Debug("received FINAL", "epoch", m.ID, "proposer", m.Proposer)
 
+	dataSN := m.ID*uint64(n.NodeNum) + n.ClusterIndex[m.Proposer]
+	n.stats.SetBroadcastEndTime(dataSN, time.Now().UnixNano())
+
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
 
 	n.mvbaLock.Lock()
