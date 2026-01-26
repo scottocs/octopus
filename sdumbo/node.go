@@ -126,12 +126,8 @@ func (n *Node) RunLoop() {
 		// Broadcast this node's block
 		go n.broadcastBlock(epoch, n.Index)
 
-		// Wait for epoch to complete or timeout(1s)
-		select {
-		case <-n.nextEpoch:
-		case <-time.After(1 * time.Second):
-			n.Logger.Error("timeout waiting for epoch to complete", "epoch", epoch)
-		}
+		// Wait for epoch to complete
+		<-n.nextEpoch
 	}
 
 	// Wait for all blocks to commit

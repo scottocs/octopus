@@ -98,7 +98,7 @@ func (m *SMVBAManager) StartSMVBA(epoch uint64) {
 	// Prepare Wi data (protocol-specific)
 	data, err := m.protocol.PrepareWiData(epoch)
 	if err != nil {
-		m.context.Logger.Warn("skipping SMVBA due to insufficient progress", "epoch", epoch, "error", err)
+		m.context.Logger.Debug("skipping SMVBA due to insufficient progress", "epoch", epoch, "error", err)
 		// Reset status to allow retry later
 		m.context.MVBALock.Lock()
 		mi.SetStatus(MVBAStatusInit)
@@ -441,8 +441,9 @@ func (m *SMVBAManager) enterVotingPhase(epoch uint64, mvbaInst interface{}) {
 	m.context.MVBALock.Unlock()
 
 	if hasLock {
-		m.context.Logger.Warn("elected leader has no FINISH message (no Wi data), sending PreVote-No to trigger view change",
-			"epoch", epoch, "leader", leaderName, "leaderIndex", leader)
+		if m.context.NodeIndex == 0 {
+			m.context.Logger.Info("elected leader has no FINISH message (no Wi data), sending PreVote-No to trigger view change", "epoch", epoch, "leader", leaderName, "leaderIndex", leader)
+		}
 	}
 
 	// Always send PreVote-No when leader has no Wi data, regardless of our lock status
