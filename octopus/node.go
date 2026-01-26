@@ -88,7 +88,6 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 	n.ledger = base.NewCommonLedger()
 	n.pendingBlocks = make(map[uint64]map[uint64]*Block)
 	n.blockSend = make(map[uint64]map[uint64]bool)
-	// FIXME - avoid magic number and make it configurable
 	n.producerSpace = producerSpace
 	n.producerBroadcastCurHeight = 0
 	n.producerBroadcastMaxHeight = n.producerSpace - 1
