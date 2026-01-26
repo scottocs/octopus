@@ -1,7 +1,6 @@
 package dumbong
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/scottocs/octopus/broadcast_primitive/le"
@@ -316,7 +315,11 @@ func (n *Node) updateCertVectorForProposal(proposerID, epoch uint64, block *Bloc
 	n.broadcastLock.Lock()
 	defer n.broadcastLock.Unlock()
 
-	blockDigest := utils.GenMsgHashSum([]byte(fmt.Sprintf("%v", block.Transactions)))
+	var blockData []byte
+	for _, tx := range block.Transactions {
+		blockData = append(blockData, tx...)
+	}
+	blockDigest := utils.GenMsgHashSum(blockData)
 
 	if epoch > 0 && len(prevThresholdSig) > 0 {
 		// For epoch > 0 with threshold sig: update current_j = Epoch (current slot)
@@ -360,7 +363,10 @@ func (n *Node) computePartialSignature(block *Block) []byte {
 	var sigShare []byte
 	if n.useThresholdCrypto {
 		// Hash the block data
-		blockData := []byte(fmt.Sprintf("%v", block.Transactions))
+		var blockData []byte
+		for _, tx := range block.Transactions {
+			blockData = append(blockData, tx...)
+		}
 		blockHash := utils.GenMsgHashSum(blockData)
 		sigShare = sign.SignTSPartial(n.TsPrivateKey, blockHash)
 	} else {
@@ -416,9 +422,7 @@ func (n *Node) checkAndSignalMVBAReady() {
 	// If at least n-f proposers have new transactions, signal MVBA ready
 	if readyCount >= n.QuorumNum {
 		n.Logger.Debug("MVBA ready condition met", "mvbaEpoch", n.currentMVBAEpoch,
-			"readyCount", readyCount, "required", n.QuorumNum,
-			"current", fmt.Sprintf("%v", currentValues),
-			"ordered", fmt.Sprintf("%v", orderedValues))
+			"readyCount", readyCount, "required", n.QuorumNum)
 
 		// Send non-blocking signal (don't set mvbaEpochStarted here, let startSMVBA do it)
 		select {
@@ -458,7 +462,10 @@ func (n *Node) aggregateThresholdSigLocked(Epoch uint64, proposerID uint64) {
 	var thresholdSig []byte
 	if n.useThresholdCrypto {
 		block := n.receivedBlocks[Epoch][proposerID]
-		blockData := []byte(fmt.Sprintf("%v", block.Transactions))
+		var blockData []byte
+		for _, tx := range block.Transactions {
+			blockData = append(blockData, tx...)
+		}
 		blockHash := utils.GenMsgHashSum(blockData)
 		sigShares := n.broadcastVoteSigs[Epoch][proposerID]
 		shares := make([][]byte, 0, len(sigShares))

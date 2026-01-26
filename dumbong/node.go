@@ -286,7 +286,6 @@ func (n *Node) AgreementProcess() {
 			}
 
 			// Check if ready for next MVBA
-			time.Sleep(250 * time.Millisecond)
 			n.checkAndSignalMVBAReady()
 
 		}

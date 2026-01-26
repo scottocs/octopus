@@ -197,7 +197,10 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 		block := n.receivedBlocks[currentPrime][j]
 
 		// Verify digest: digest'_j = H(TX_{j,current'_j})
-		blockData := []byte(fmt.Sprintf("%v", block.Transactions))
+		var blockData []byte
+		for _, tx := range block.Transactions {
+			blockData = append(blockData, tx...)
+		}
 		blockDigest := utils.GenMsgHashSum(blockData)
 		if len(digestPrime) > 0 && !bytes.Equal(digestPrime, blockDigest) {
 			n.Logger.Info("digest mismatch, sending pull request", "epoch", epoch, "proposer", j, "slot", currentPrime)
