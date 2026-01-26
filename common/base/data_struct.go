@@ -34,7 +34,7 @@ func (b *Block) GetHash() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return utils.GenMsgHashSum(encodedBlock)
+	return utils.GenMsgHashSum(encodedBlock), nil
 }
 
 // GetHashAsString returns the hash of the block as a hex string

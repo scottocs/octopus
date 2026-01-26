@@ -176,7 +176,7 @@ func (m *SMVBAManager) onSMVBAPB1ValueReceived(epoch uint64, value pb.ValueOutpu
 	mi := mvbaInst.(MVBAInstanceInterface)
 
 	// Compute hash of the value
-	valueHash := utils.HashBytes(value.Data)
+	valueHash := utils.GenMsgHashSum(value.Data)
 
 	// Save the value from PB1
 	m.context.MVBALock.Lock()

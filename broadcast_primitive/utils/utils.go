@@ -2,11 +2,12 @@ package utils
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"math"
+
+	"github.com/scottocs/octopus/common/utils"
 )
 
 // return the ceiling number for a two-power of N
@@ -16,12 +17,7 @@ func twoPowerCeil(n int) int {
 
 // generate the hash
 func genMsgHashSum(data []byte) []byte {
-	msgHash := sha256.New()
-	_, err := msgHash.Write(data)
-	if err != nil {
-		panic(err)
-	}
-	return msgHash.Sum(nil)
+	return utils.GenMsgHashSum(data)
 }
 
 func convertUint64ToBytes(n uint64) []byte {

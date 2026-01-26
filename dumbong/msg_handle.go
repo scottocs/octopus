@@ -316,7 +316,7 @@ func (n *Node) updateCertVectorForProposal(proposerID, epoch uint64, block *Bloc
 	n.broadcastLock.Lock()
 	defer n.broadcastLock.Unlock()
 
-	blockDigest := utils.HashBytes([]byte(fmt.Sprintf("%v", block.Transactions)))
+	blockDigest := utils.GenMsgHashSum([]byte(fmt.Sprintf("%v", block.Transactions)))
 
 	if epoch > 0 && len(prevThresholdSig) > 0 {
 		// For epoch > 0 with threshold sig: update current_j = Epoch (current slot)
@@ -361,7 +361,7 @@ func (n *Node) computePartialSignature(block *Block) []byte {
 	if n.useThresholdCrypto {
 		// Hash the block data
 		blockData := []byte(fmt.Sprintf("%v", block.Transactions))
-		blockHash := utils.HashBytes(blockData)
+		blockHash := utils.GenMsgHashSum(blockData)
 		sigShare = sign.SignTSPartial(n.TsPrivateKey, blockHash)
 	} else {
 		// Simulation mode: use dummy signature
@@ -445,12 +445,7 @@ func (n *Node) waitForVoteShares(Epoch uint64) {
 	n.broadcastLock.Unlock()
 
 	// Wait for notification or timeout
-	select {
-	case <-voteChan:
-		n.Logger.Debug("received vote ready signal", "Epoch", Epoch)
-	case <-time.After(5 * time.Second):
-		n.Logger.Warn("timeout waiting for vote shares", "Epoch", Epoch)
-	}
+	<-voteChan
 }
 
 // aggregateThresholdSigLocked aggregates threshold signature shares (caller must hold lock)
@@ -459,75 +454,12 @@ func (n *Node) aggregateThresholdSigLocked(Epoch uint64, proposerID uint64) {
 		return
 	}
 
-	// Check if we have the block needed to sign
-	if n.receivedBlocks[Epoch] == nil || n.receivedBlocks[Epoch][proposerID] == nil {
-		// Block not found - check if we already sent a pull request
-		if n.pendingPulls[Epoch] == nil {
-			n.pendingPulls[Epoch] = make(map[uint64]bool)
-		}
-
-		if !n.pendingPulls[Epoch][proposerID] {
-			// Mark as pull requested and broadcast pull request
-			n.pendingPulls[Epoch][proposerID] = true
-			n.Logger.Info("block not found, sending pull request", "Epoch", Epoch, "proposerID", proposerID)
-
-			// Send pull request and wait with timeout
-			go func() {
-				if err := n.broadcastPullRequest(Epoch, proposerID); err != nil {
-					n.Logger.Error("failed to broadcast pull request", "error", err, "Epoch", Epoch, "proposerID", proposerID)
-				}
-			}()
-
-			// Wait for pull response with timeout
-			go func() {
-				ticker := time.NewTicker(10 * time.Millisecond)
-				defer ticker.Stop()
-				timeout := time.After(2 * time.Second)
-
-				for {
-					select {
-					case <-ticker.C:
-						// Check if block has been received
-						n.broadcastLock.RLock()
-						hasBlock := n.receivedBlocks[Epoch] != nil && n.receivedBlocks[Epoch][proposerID] != nil
-						n.broadcastLock.RUnlock()
-
-						if hasBlock {
-							// Block received via pull response, retry aggregation
-							n.broadcastLock.Lock()
-							n.aggregateThresholdSigLocked(Epoch, proposerID)
-							n.broadcastLock.Unlock()
-							return
-						}
-
-					case <-timeout:
-						// Timeout - create dummy block to continue
-						n.Logger.Error("pull request timeout, creating dummy block", "Epoch", Epoch, "proposerID", proposerID)
-						n.broadcastLock.Lock()
-						if n.receivedBlocks[Epoch] == nil {
-							n.receivedBlocks[Epoch] = make(map[uint64]*Block)
-						}
-						if n.receivedBlocks[Epoch][proposerID] == nil {
-							dummyBlock := n.NewBlockWithSlot(Epoch, []byte(fmt.Sprintf("Auto-generated block for proposer %d slot %d", proposerID, Epoch)))
-							n.receivedBlocks[Epoch][proposerID] = dummyBlock
-						}
-						// Retry aggregation with dummy block
-						n.aggregateThresholdSigLocked(Epoch, proposerID)
-						n.broadcastLock.Unlock()
-						return
-					}
-				}
-			}()
-		}
-		return
-	}
-
 	// Aggregate shares into threshold signature using proper TBLS recovery or use dummy value
 	var thresholdSig []byte
 	if n.useThresholdCrypto {
 		block := n.receivedBlocks[Epoch][proposerID]
 		blockData := []byte(fmt.Sprintf("%v", block.Transactions))
-		blockHash := utils.HashBytes(blockData)
+		blockHash := utils.GenMsgHashSum(blockData)
 		sigShares := n.broadcastVoteSigs[Epoch][proposerID]
 		shares := make([][]byte, 0, len(sigShares))
 		for _, share := range sigShares {

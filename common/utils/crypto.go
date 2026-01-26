@@ -7,13 +7,13 @@ import (
 )
 
 // GenMsgHashSum generates a SHA256 hash of the data
-func GenMsgHashSum(data []byte) ([]byte, error) {
+func GenMsgHashSum(data []byte) []byte {
 	msgHash := sha256.New()
 	_, err := msgHash.Write(data)
 	if err != nil {
-		return nil, err
+		panic(err)
 	}
-	return msgHash.Sum(nil), nil
+	return msgHash.Sum(nil)
 }
 
 // Encode encodes the data into bytes using JSON
@@ -33,10 +33,4 @@ func Decode(s []byte, data interface{}) error {
 		return err
 	}
 	return nil
-}
-
-// HashBytes generates SHA256 hash of bytes
-func HashBytes(data []byte) []byte {
-	h := sha256.Sum256(data)
-	return h[:]
 }
