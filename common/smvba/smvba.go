@@ -106,6 +106,11 @@ func (m *SMVBAManager) StartSMVBA(epoch uint64) {
 		return
 	}
 
+	// Save original Wi data for view changes
+	m.context.MVBALock.Lock()
+	mi.SetOriginalWiData(data)
+	m.context.MVBALock.Unlock()
+
 	// Start SMVBA PB1
 	pb1Inst := m.context.GetOrCreateSMVBAPB1(epoch, currentView)
 
@@ -315,8 +320,11 @@ func (m *SMVBAManager) startLeaderElection(epoch uint64, mvbaInst interface{}) {
 	m.context.Logger.Debug("started leader election and sent DONE", "epoch", epoch)
 
 	// Start election
-	if err := leInst.StartElection(m.context.PrivateKey, epoch); err != nil {
-		m.context.Logger.Error("failed to start leader election", "epoch", epoch, "error", err)
+	// Combine epoch and view to create a unique instance ID for leader election
+	// This ensures different views elect different leaders
+	leInstanceID := epoch*10000 + currentView
+	if err := leInst.StartElection(m.context.PrivateKey, leInstanceID); err != nil {
+		m.context.Logger.Error("failed to start leader election", "epoch", epoch, "view", currentView, "error", err)
 		return
 	}
 }
@@ -390,7 +398,7 @@ func (m *SMVBAManager) enterVotingPhase(epoch uint64, mvbaInst interface{}) {
 	finishMsg := mi.GetPB2ValueReceived(leaderName)
 
 	if finishMsg != nil {
-		// Short-cut path
+		// Short-cut path: leader has FINISH message and Wi data
 		leaderWiData := mi.GetPB1Value(leaderName)
 		mi.SetStatus(MVBAStatusHalt)
 		mi.SetHaltSent(true)
@@ -423,24 +431,22 @@ func (m *SMVBAManager) enterVotingPhase(epoch uint64, mvbaInst interface{}) {
 		}
 
 		m.protocol.CommitBlocksFromWi(epoch, leaderWiData)
-
-		select {
-		case m.context.NextEpoch <- epoch + 1:
-		default:
-		}
 		return
 	}
 
+	// Leader doesn't have FINISH message - this means leader didn't participate in SMVBA
+	// Even if we have a lock, we cannot commit without leader's Wi data
+	// Send PreVote-No to trigger view change and elect a valid leader
 	hasLock := len(mi.GetLockedValue()) > 0
-	lockedValue := mi.GetLockedValue()
-	lockedSigma := mi.GetLockedSigma1()
 	m.context.MVBALock.Unlock()
 
 	if hasLock {
-		m.sendPreVoteYes(epoch, leader, lockedValue, lockedSigma)
-	} else {
-		m.sendPreVoteNo(epoch, leader)
+		m.context.Logger.Warn("elected leader has no FINISH message (no Wi data), sending PreVote-No to trigger view change",
+			"epoch", epoch, "leader", leaderName, "leaderIndex", leader)
 	}
+
+	// Always send PreVote-No when leader has no Wi data, regardless of our lock status
+	m.sendPreVoteNo(epoch, leader)
 }
 
 // sendPreVoteYes sends a PreVote-Yes message
@@ -800,12 +806,6 @@ func (m *SMVBAManager) sendHaltWithAggregation(epoch uint64, leader uint64, v []
 	m.context.MVBALock.Unlock()
 
 	m.protocol.CommitBlocksFromWi(epoch, leaderWiData)
-
-	// Signal completion to move to next epoch
-	select {
-	case m.context.NextEpoch <- epoch + 1:
-	default:
-	}
 }
 
 // handleViewChange handles view change
@@ -825,8 +825,6 @@ func (m *SMVBAManager) handleViewChange(epoch uint64, currentView uint64, leader
 			voteNoShares = append(voteNoShares, vote.UnlockedShare)
 		}
 	}
-
-	currentInput := mi.GetCurrentViewInput()
 	m.context.MVBALock.Unlock()
 
 	var sigmaVN []byte
@@ -864,9 +862,11 @@ func (m *SMVBAManager) handleViewChange(epoch uint64, currentView uint64, leader
 		"sigmaVN", len(sigmaVN) > 0)
 
 	mi.ResetViewState()
+	// Get original Wi data for new view (preserved from view 0)
+	originalWiData := mi.GetOriginalWiData()
 	m.context.MVBALock.Unlock()
 
-	go m.startNewView(epoch, newView, currentInput, mvbaInst)
+	go m.startNewView(epoch, newView, originalWiData, mvbaInst)
 }
 
 // startNewView starts a new view after view change
@@ -974,12 +974,6 @@ func (m *SMVBAManager) HandleHaltMsg(msg *HALTMsg, mvbaInst interface{}) {
 		}
 
 		m.protocol.CommitBlocksFromWi(msg.ID, leaderWiData)
-
-		// Signal completion to move to next epoch
-		select {
-		case m.context.NextEpoch <- msg.ID + 1:
-		default:
-		}
 	} else {
 		m.context.MVBALock.Unlock()
 	}

@@ -148,6 +148,10 @@ type MVBAInstanceInterface interface {
 	// Current view input
 	GetCurrentViewInput() []byte
 	SetCurrentViewInput(input []byte)
+
+	// Original Wi data
+	GetOriginalWiData() []byte
+	SetOriginalWiData(data []byte)
 }
 
 // ============================================================================
@@ -189,6 +193,7 @@ type BaseMVBAInstance struct {
 	View             uint64     // current view number
 	Status           MVBAStatus // current SMVBA status
 	CurrentViewInput []byte     // v_i: input for current view
+	OriginalWiData   []byte     // original Wi data from view 0 (preserved across view changes)
 
 	// Locked/Decided values
 	LockedValue   []byte
@@ -266,6 +271,8 @@ func (b *BaseMVBAInstance) GetDecidedSigma2() []byte     { return b.DecidedSigma
 func (b *BaseMVBAInstance) SetDecidedSigma2(s []byte)    { b.DecidedSigma2 = s }
 func (b *BaseMVBAInstance) GetCurrentViewInput() []byte  { return b.CurrentViewInput }
 func (b *BaseMVBAInstance) SetCurrentViewInput(v []byte) { b.CurrentViewInput = v }
+func (b *BaseMVBAInstance) GetOriginalWiData() []byte    { return b.OriginalWiData }
+func (b *BaseMVBAInstance) SetOriginalWiData(v []byte)   { b.OriginalWiData = v }
 
 func (b *BaseMVBAInstance) SetPB1Value(proposer string, data []byte) { b.PB1Values[proposer] = data }
 func (b *BaseMVBAInstance) GetPB1Value(proposer string) []byte       { return b.PB1Values[proposer] }
