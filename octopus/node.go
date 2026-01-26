@@ -172,7 +172,7 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 	if n.NodeNum == 0 {
 		return
 	}
-	expectedBlocks := float64(n.roundNumber) * float64(n.NodeNum) * 0.9 // 100% of total blocks
+	expectedBlocks := float64(n.roundNumber) * float64(n.GetQuorumSize()) * 0.9 // 100% of total blocks
 
 	// Condition check function
 	conditionFn := func() bool {
@@ -299,7 +299,7 @@ func (n *Node) commitBlockLocked(height uint64, block *Block) {
 		n.stats.SetFinalCommitTime(dataSN, commitAt)
 	}
 
-	//n.Logger.Debug("committed block", "height", height, "proposer", block.Proposer, "proposerID", proposerID, "status", block.BlockStatus)
+	n.Logger.Debug("committed block", "height", height, "proposer", block.Proposer, "proposerID", proposerID, "status", block.BlockStatus)
 }
 
 // getOrCreateCBCInstance returns or creates a CBC instance for the given block height

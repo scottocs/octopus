@@ -254,7 +254,7 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 	if allRowsComplete && !abaAlreadyStarted {
 		// start ABA for multiple block heights
 		start := uint64(n.NodeNum) * startEpoch
-		end := uint64(n.NodeNum)*endEpoch + uint64(n.NodeNum) - 1
+		end := uint64(n.NodeNum)*endEpoch + uint64(n.QuorumNum) - 1
 
 		// Get or create ABA instance (use startEpoch as the ABA identifier)
 		abaInst := n.getOrCreateABAInstance(startEpoch)
@@ -264,12 +264,16 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 }
 
 func (n *Node) isAllRQCReceivedLocked(blockHeight uint64) bool {
+	// Count how many valid RQCs we have received for this height
+	receivedCount := 0
 	for i := 0; i < n.NodeNum; i++ {
-		if block, ok := n.pendingBlocks[blockHeight][uint64(i)]; !ok || block.BlockStatus == Unknown {
-			return false
+		if block, ok := n.pendingBlocks[blockHeight][uint64(i)]; ok && block.BlockStatus != Unknown {
+			receivedCount++
 		}
 	}
-	return true
+	// We need at least n-f (quorum) blocks to proceed, not all n blocks
+	// This allows the protocol to progress even when f nodes are faulty/silent
+	return receivedCount >= n.QuorumNum
 }
 
 func (n *Node) onABADecided(decision aba.Decision) {
@@ -286,7 +290,7 @@ func (n *Node) onABADecided(decision aba.Decision) {
 	for epoch := startEpoch; epoch <= endEpoch; epoch++ {
 		// For each epoch, process all proposers
 		ProposerID_start := uint64(0)
-		ProposerID_end := uint64(n.NodeNum - 1)
+		ProposerID_end := uint64(n.QuorumNum - 1)
 
 		// Broadcast pull requests for any missing blocks
 		n.pullMissingBlocks(epoch, ProposerID_start, ProposerID_end)
@@ -297,7 +301,7 @@ func (n *Node) onABADecided(decision aba.Decision) {
 	for epoch := startEpoch; epoch <= endEpoch; epoch++ {
 		// For each epoch, process all proposers
 		ProposerID_start := uint64(0)
-		ProposerID_end := uint64(n.NodeNum - 1)
+		ProposerID_end := uint64(n.QuorumNum - 1)
 
 		n.processDecidedBlocks(epoch, ProposerID_start, ProposerID_end)
 	}

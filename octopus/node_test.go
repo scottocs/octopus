@@ -16,7 +16,7 @@ import (
 func setupOctopusNodes(logLevel int, n int, f int, batchSize int, rounds int, useThresholdCrypto bool, txSize int, abaRowThreshold int, producerSpace uint64) []*Node {
 	// Build node names and cluster maps dynamically for n nodes
 	const basePort = 8100
-	const portIncrement = 10
+	const portIncrement = 1
 
 	names := make([]string, n)
 	clusterAddrWithPorts := make(map[string]uint8)
@@ -47,8 +47,8 @@ func setupOctopusNodes(logLevel int, n int, f int, batchSize int, rounds int, us
 		pubKeyMap[names[i]] = pubKeys[i]
 	}
 
-	// Threshold signature keys with t = 2*f + 1 for n nodes
-	shares, pubPoly := sign.GenTSKeys(2*f+1, n)
+	// Threshold signature keys with t = n-f for n nodes
+	shares, pubPoly := sign.GenTSKeys(n-f, n)
 
 	// Configs and nodes
 	confs := make([]*config.Config, n)
@@ -103,24 +103,29 @@ func cleanupOctopus(nodes []*Node) {
 func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 	txSize := 200                         // Size of each transaction in bytes
 	batchSize := 1000                     // Number of transactions per block
-	rounds := 1000                        // Number of consensus rounds to run (Total blocks = rounds * numNodes)
+	rounds := 100                         // Number of consensus rounds to run (Total blocks = rounds * numNodes)
 	useThresholdCrypto := true            // Whether to use threshold signatures
 	abaRowThreshold := 10                 // How many rounds for 1 ABA instance (ABA blocks = abaRowThreshold * numNodes)
 	producerSpace := abaRowThreshold + 10 // Producer space in number of blocks
-	n := 4                                // Number of nodes
-	f := 1                                // Max faulty nodes
+	f := 10                               // Max faulty nodes
+	n := 3*f + 1                          // Number of nodes
 
 	logLevel := 3 // Log level for nodes: see https://pkg.go.dev/github.com/hashicorp/go-hclog@v1.6.3#Level
 	nodes := setupOctopusNodes(logLevel, n, f, batchSize, rounds, useThresholdCrypto, txSize, abaRowThreshold, uint64(producerSpace))
 	// Start core loops
 	for i := 0; i < n; i++ {
-		fmt.Printf("octopus node%d starting loops\n", i)
-
-		go nodes[i].HandleMsgLoop()
-		go nodes[i].RunLoop()
+		if i >= n-f {
+			fmt.Printf("octopus node%d is faulty\n", i)
+			nodes[i].IsFaulty = true
+			go nodes[i].HandleMsgLoop()
+		} else {
+			fmt.Printf("octopus node%d starting loops\n", i)
+			go nodes[i].RunLoop()
+			go nodes[i].HandleMsgLoop()
+		}
 	}
 
-	for i := 0; i < n; i++ {
+	for i := 0; i < n-f; i++ {
 		<-nodes[i].statisticsFinish
 	}
 
