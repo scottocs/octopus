@@ -213,7 +213,7 @@ func (n *Node) BroadcastProcess() {
 		}
 
 		// Check if we've produced enough blocks (rounds limit)
-		if n.stats.CommittedBlockCount() > int(float64(n.rounds*n.NodeNum)) || Epoch >= uint64(float64(n.rounds)*1.5) {
+		if n.stats.CommittedBlockCount() > int(float64(n.rounds*n.QuorumNum)) {
 			n.broadcastDone <- 1
 			return
 		}
@@ -281,7 +281,7 @@ func (n *Node) AgreementProcess() {
 			n.currentMVBAEpoch++
 			n.broadcastLock.Unlock()
 
-			if n.stats.CommittedBlockCount() > int(float64(n.rounds*n.NodeNum)) {
+			if n.stats.CommittedBlockCount() > int(float64(n.rounds*n.QuorumNum)) {
 				return
 			}
 
