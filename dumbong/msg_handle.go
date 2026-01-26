@@ -591,6 +591,7 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 
 	// Check if we still need this block
 	if n.receivedBlocks[Epoch] != nil && n.receivedBlocks[Epoch][proposerID] != nil {
+		n.Logger.Info("received pull response but already have block", "Epoch", Epoch, "proposerID", proposerID, "from", msg.Sender)
 		return // Already have it
 	}
 

@@ -159,8 +159,8 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 
 	// Process each proposer's certificate
 	for j := uint64(0); j < uint64(len(currentCertPrime)); j++ {
-		if currentCertPrime[j] == nil {
-			n.Logger.Warn("skipping nil cert entry", "epoch", epoch, "proposer", j)
+		if currentCertPrime[j] == nil || currentCertPrime[j].Current == 0 {
+			n.Logger.Debug("skipping nil cert entry", "epoch", epoch, "proposer", j)
 			continue
 		}
 
@@ -180,19 +180,11 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 			continue // Skip this proposer, but continue processing others
 		}
 
-		// For current' == ordered: this is valid for the first epoch (both are 0)
-		// We should commit slot 0
-		// For current' > ordered: we have new batches to commit in range [ordered+1, current']
-
-		startSlot := ordered
-		if currentPrime > ordered {
-			// Skip already committed slots
-			startSlot = ordered + 1
-		}
+		startSlot := ordered + 1
 
 		// Check if TX_{j,current'_j} was received
 		if n.receivedBlocks[currentPrime] == nil || n.receivedBlocks[currentPrime][j] == nil {
-			n.Logger.Info("block not found in MVBA output, sending pull request", "epoch", epoch, "proposer", j, "slot", currentPrime)
+			n.Logger.Info("sending pull request", "epoch", epoch, "proposer", j, "slot", currentPrime)
 			// Send pull request to retrieve the missing block
 			go func(slot, proposerID uint64) {
 				if err := n.broadcastPullRequest(slot, proposerID); err != nil {
@@ -262,6 +254,8 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 				"current'", currentPrime, "ordered", ordered)
 		}
 	}
+
+	n.nextEpoch <- epoch + 1
 
 	// Statistics
 	currentFinalSlots := make([]uint64, n.NodeNum)

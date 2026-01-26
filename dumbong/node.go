@@ -204,7 +204,7 @@ func (n *Node) BroadcastProcess() {
 	n.broadcastLock.Unlock()
 
 	// Broadcast slots in sequence
-	for Epoch := uint64(0); ; Epoch++ {
+	for Epoch := uint64(1); ; Epoch++ {
 		select {
 		case <-n.stopChan:
 			<-n.broadcastDone
@@ -218,9 +218,9 @@ func (n *Node) BroadcastProcess() {
 			return
 		}
 
-		// Get previous threshold signature 鍗盻{s-1} if Epoch > 0
+		// Get previous threshold signature 鍗盻{s-1} if Epoch > 1
 		var prevThresholdSig []byte
-		if Epoch > 0 {
+		if Epoch > 1 {
 			n.broadcastLock.RLock()
 			if n.thresholdSigs[Epoch-1] != nil {
 				prevThresholdSig = n.thresholdSigs[Epoch-1][n.Index]
@@ -251,7 +251,7 @@ func (n *Node) AgreementProcess() {
 	n.Logger.Info("starting agreement process")
 
 	// Create a ticker to periodically check MVBA readiness
-	checkTicker := time.NewTicker(200 * time.Millisecond)
+	checkTicker := time.NewTicker(250 * time.Millisecond)
 	defer checkTicker.Stop()
 
 	for {
@@ -274,12 +274,7 @@ func (n *Node) AgreementProcess() {
 
 			n.startSMVBA(mvbaEpoch)
 
-			// Wait for this MVBA epoch to complete or timeout (2s)
-			select {
-			case <-n.nextEpoch:
-			case <-time.After(1 * time.Second):
-				n.Logger.Error("timeout waiting for MVBA epoch to complete", "mvbaEpoch", mvbaEpoch)
-			}
+			<-n.nextEpoch
 
 			// Move to next MVBA epoch
 			n.broadcastLock.Lock()
@@ -291,7 +286,7 @@ func (n *Node) AgreementProcess() {
 			}
 
 			// Check if ready for next MVBA
-			time.Sleep(200 * time.Millisecond)
+			time.Sleep(250 * time.Millisecond)
 			n.checkAndSignalMVBAReady()
 
 		}
@@ -310,7 +305,7 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 		return
 	}
 
-	expectedBlocks := float64(n.rounds) * float64(n.NodeNum) * 0.9 // 90% of total blocks
+	expectedBlocks := float64(n.rounds) * float64(n.QuorumNum) * 0.9 // 90% of total blocks
 
 	// Condition check function
 	conditionFn := func() bool {
