@@ -2,6 +2,7 @@ package utils
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -75,6 +76,9 @@ func decodeBytes(s []byte, data interface{}) error {
 
 // GenMsgHashSum returns the SHA-256 hash of data.
 func GenMsgHashSum(data []byte) []byte { return genMsgHashSum(data) }
+
+// Hash Function For leader election
+func HashBytes(data []byte) []byte { hash := sha256.Sum256(data); return hash[:] }
 
 // EncodeBytes encodes any Go value to JSON bytes.
 func EncodeBytes(data interface{}) ([]byte, error) { return encodeBytes(data) }

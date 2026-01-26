@@ -239,7 +239,7 @@ func (l *LeaderElection) leaderFromSignature(intact []byte) string {
 	if len(l.peers) == 0 {
 		return ""
 	}
-	hash := utils.GenMsgHashSum(intact)
+	hash := utils.HashBytes(intact)
 	idx := binary.BigEndian.Uint64(hash[:8]) % uint64(len(l.peers))
 	return l.peers[idx]
 }
