@@ -162,7 +162,6 @@ func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	startTime := s.StartTime.UnixNano()
 	blockNum := len(s.FinalCommitTimes)
 
 	result := &MetricsResult{
@@ -176,6 +175,7 @@ func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
 	// Calculate detailed timing metrics from the new timing data
 	var totalBroadcast, totalWait, totalAgreement, totalLatency int64
 	var lastCommitTime int64
+	var firstBroadcastTime int64 = -1
 	missingTimingCount := 0
 
 	for dataSN, commitTime := range s.FinalCommitTimes {
@@ -196,6 +196,11 @@ func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
 		totalBroadcast += broadcastEnd - broadcastStart
 		totalWait += agreementStart - broadcastEnd
 		totalAgreement += commitTime - agreementStart
+
+		// Track first broadcast time for throughput calculation
+		if firstBroadcastTime == -1 || broadcastStart < firstBroadcastTime {
+			firstBroadcastTime = broadcastStart
+		}
 
 		// Track last commit time for throughput calculation
 		if commitTime > lastCommitTime {
@@ -225,7 +230,7 @@ func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
 		result.TotalCommitTime = float64(totalLatency) / 1e9
 
 		// Throughput: based on protocol start time to last commit time
-		timeSpan := float64(lastCommitTime-startTime) / 1e9
+		timeSpan := float64(lastCommitTime-firstBroadcastTime) / 1e9
 		if timeSpan > 0 {
 			result.Throughput = float64(validBlockCount*batchSize) / timeSpan
 		}
