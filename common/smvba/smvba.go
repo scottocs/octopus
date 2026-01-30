@@ -49,6 +49,8 @@ type SMVBAContext struct {
 	BroadcastHaltMsg        func(msg interface{}) error
 	CommitBlock             func(epoch uint64, block interface{})
 
+	isViewChanging bool
+
 	// Logger
 	Logger interface {
 		Debug(msg string, keysAndValues ...interface{})
@@ -648,6 +650,7 @@ func (m *SMVBAManager) sendVoteNo(epoch uint64, leader uint64, noShare []byte, m
 	var unlockedShare []byte
 	if m.context.UseThresholdCrypto {
 		unlockedShare = sign.SignTSPartial(m.context.TsPrivateKey, unlockedDigestBytes)
+		m.context.Logger.Warn("unlockedShare", "size", len(unlockedShare))
 	} else {
 		// Simulation mode: use dummy signature
 		unlockedShare = []byte("dummy_vote_no_sig")
@@ -716,12 +719,17 @@ func (m *SMVBAManager) HandleVoteMsg(msg *VOTEMsg, mvbaInst interface{}) {
 	}
 	m.context.MVBALock.Unlock()
 
-	if yesCount >= threshold && !alreadyHalted {
+	if yesCount == threshold && !alreadyHalted {
 		m.context.Logger.Debug("received 2f+1 Vote-Yes, aggregating σ2", "epoch", msg.ID, "shareCount", len(stage2ShareList))
 		go m.sendHaltWithAggregation(msg.ID, msg.Leader, decidedValue, stage2ShareList, mvbaInst)
-	} else if noCount >= threshold && !alreadyHalted {
+	} else if noCount == threshold && !alreadyHalted {
+		m.context.Logger.Warn("debug no count", "No count", noCount, "getNoCount", mi.GetVoteNoCount())
 		m.context.Logger.Debug("received 2f+1 Vote-No, initiating view change", "epoch", msg.ID, "currentView", msg.View)
-		go m.handleViewChange(msg.ID, msg.View, msg.Leader, mvbaInst)
+		if !m.context.isViewChanging {
+			m.context.isViewChanging = true
+			go m.handleViewChange(msg.ID, msg.View, msg.Leader, mvbaInst)
+			m.context.isViewChanging = false
+		}
 	}
 }
 
@@ -813,6 +821,9 @@ func (m *SMVBAManager) sendHaltWithAggregation(epoch uint64, leader uint64, v []
 func (m *SMVBAManager) handleViewChange(epoch uint64, currentView uint64, leader uint64, mvbaInst interface{}) {
 	mi := mvbaInst.(MVBAInstanceInterface)
 
+	m.context.Logger.Warn("vote share", "vote share", len(mi.GetAllVoteReceived()))
+	m.context.Logger.Warn("vote no share", "vote no share", mi.GetVoteNoCount())
+
 	m.context.MVBALock.Lock()
 	if mi.GetStatus() >= MVBAStatusHalt {
 		m.context.MVBALock.Unlock()
@@ -824,6 +835,9 @@ func (m *SMVBAManager) handleViewChange(epoch uint64, currentView uint64, leader
 	for _, vote := range voteReceivedList {
 		if !vote.Yes && len(vote.UnlockedShare) > 0 {
 			voteNoShares = append(voteNoShares, vote.UnlockedShare)
+		}
+		if !vote.Yes && len(vote.UnlockedShare) == 0 {
+			m.context.Logger.Warn("vote no unlocked share is empty", "proposer", vote.Proposer)
 		}
 	}
 	m.context.MVBALock.Unlock()
@@ -848,6 +862,7 @@ func (m *SMVBAManager) handleViewChange(epoch uint64, currentView uint64, leader
 		}
 		m.context.Logger.Debug("aggregated σVN from Vote-No shares", "epoch", epoch, "view", currentView)
 	} else {
+		m.context.Logger.Warn("debug vote no share", "vote no share", len(voteNoShares))
 		m.context.Logger.Warn("insufficient Vote-No shares for σVN aggregation", "epoch", epoch, "have", len(voteNoShares), "need", m.context.QuorumNum)
 		return
 	}
