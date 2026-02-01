@@ -385,8 +385,37 @@ func (n *Node) checkAndSignalMVBAReady() {
 	defer n.broadcastLock.Unlock()
 
 	// Check if current MVBA epoch has already been signaled to start by this node
-	if n.mvbaEpochStarted[n.currentMVBAEpoch] {
-		return
+	// if n.mvbaEpochStarted[n.currentMVBAEpoch] {
+	// 	return
+	// }
+
+	// CRITICAL FIX: For epoch > 0, ensure previous epoch has been properly finalized
+	// This prevents epoch divergence where some nodes advance to epoch N+1 while
+	// others are still working on epoch N, causing neither to reach quorum
+	if n.currentMVBAEpoch > 0 {
+		prevEpoch := n.currentMVBAEpoch - 1
+		prevMvbaInst := n.getOrCreateMVBAInstance(prevEpoch)
+
+		n.mvbaLock.RLock()
+		prevHaltCount := prevMvbaInst.GetHaltReceivedCount()
+		prevHalted := prevMvbaInst.GetHalted()
+		prevCommitted := prevMvbaInst.CommittedToLedger
+		n.mvbaLock.RUnlock()
+
+		// Previous epoch must have either:
+		// 1. Been halted locally (we completed it), OR
+		// 2. Received n-f HALT messages from other nodes (network consensus)
+		// 3. Been committed to ledger
+		if !prevHalted && !prevCommitted && prevHaltCount < n.QuorumNum {
+			n.Logger.Debug("waiting for previous epoch to finalize before starting new MVBA",
+				"currentMVBAEpoch", n.currentMVBAEpoch,
+				"prevEpoch", prevEpoch,
+				"prevHaltCount", prevHaltCount,
+				"prevHalted", prevHalted,
+				"prevCommitted", prevCommitted,
+				"required", n.QuorumNum)
+			return
+		}
 	}
 
 	// Count how many proposers have new transactions (current_j > ordered_j)

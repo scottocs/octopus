@@ -650,7 +650,7 @@ func (m *SMVBAManager) sendVoteNo(epoch uint64, leader uint64, noShare []byte, m
 	var unlockedShare []byte
 	if m.context.UseThresholdCrypto {
 		unlockedShare = sign.SignTSPartial(m.context.TsPrivateKey, unlockedDigestBytes)
-		m.context.Logger.Warn("unlockedShare", "size", len(unlockedShare))
+		m.context.Logger.Debug("unlockedShare", "size", len(unlockedShare))
 	} else {
 		// Simulation mode: use dummy signature
 		unlockedShare = []byte("dummy_vote_no_sig")
@@ -723,7 +723,6 @@ func (m *SMVBAManager) HandleVoteMsg(msg *VOTEMsg, mvbaInst interface{}) {
 		m.context.Logger.Debug("received 2f+1 Vote-Yes, aggregating σ2", "epoch", msg.ID, "shareCount", len(stage2ShareList))
 		go m.sendHaltWithAggregation(msg.ID, msg.Leader, decidedValue, stage2ShareList, mvbaInst)
 	} else if noCount == threshold && !alreadyHalted {
-		m.context.Logger.Warn("debug no count", "No count", noCount, "getNoCount", mi.GetVoteNoCount())
 		m.context.Logger.Debug("received 2f+1 Vote-No, initiating view change", "epoch", msg.ID, "currentView", msg.View)
 		if !m.context.isViewChanging {
 			m.context.isViewChanging = true
@@ -821,9 +820,6 @@ func (m *SMVBAManager) sendHaltWithAggregation(epoch uint64, leader uint64, v []
 func (m *SMVBAManager) handleViewChange(epoch uint64, currentView uint64, leader uint64, mvbaInst interface{}) {
 	mi := mvbaInst.(MVBAInstanceInterface)
 
-	m.context.Logger.Warn("vote share", "vote share", len(mi.GetAllVoteReceived()))
-	m.context.Logger.Warn("vote no share", "vote no share", mi.GetVoteNoCount())
-
 	m.context.MVBALock.Lock()
 	if mi.GetStatus() >= MVBAStatusHalt {
 		m.context.MVBALock.Unlock()
@@ -862,7 +858,6 @@ func (m *SMVBAManager) handleViewChange(epoch uint64, currentView uint64, leader
 		}
 		m.context.Logger.Debug("aggregated σVN from Vote-No shares", "epoch", epoch, "view", currentView)
 	} else {
-		m.context.Logger.Warn("debug vote no share", "vote no share", len(voteNoShares))
 		m.context.Logger.Warn("insufficient Vote-No shares for σVN aggregation", "epoch", epoch, "have", len(voteNoShares), "need", m.context.QuorumNum)
 		return
 	}

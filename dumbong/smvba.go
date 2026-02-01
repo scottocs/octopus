@@ -108,6 +108,8 @@ func (n *Node) PrepareWiData(epoch uint64) ([]byte, error) {
 //
 //	Each block has its own slot index (Block.Epoch), which may differ from MVBA epoch
 func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
+	defer func() { n.nextEpoch <- epoch + 1 }()
+
 	if len(wiData) == 0 {
 		n.Logger.Debug("no Wi data available, skipping block commit (consensus reached via HALT)", "epoch", epoch)
 		return
@@ -257,8 +259,6 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 				"current'", currentPrime, "ordered", ordered)
 		}
 	}
-
-	n.nextEpoch <- epoch + 1
 
 	// Statistics
 	currentFinalSlots := make([]uint64, n.NodeNum)

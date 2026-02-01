@@ -213,7 +213,7 @@ func (n *Node) BroadcastProcess() {
 		}
 
 		// Check if we've produced enough blocks (rounds limit)
-		if n.stats.CommittedBlockCount() > int(float64(n.rounds*n.QuorumNum)) {
+		if n.stats.CommittedBlockCount() > int(float64(n.rounds*n.QuorumNum)) || Epoch > uint64(n.rounds) {
 			n.broadcastDone <- 1
 			return
 		}
@@ -321,7 +321,8 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 
 		n.Logger.Info("waiting for blocks to commit",
 			"committed", committed,
-			"expected", expectedBlocks)
+			"expected", expectedBlocks,
+			"nextEpoch", n.currentMVBAEpoch)
 	}
 
 	// Use common wait logic

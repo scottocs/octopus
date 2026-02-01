@@ -21,6 +21,14 @@ func (n *Node) broadcastProposal(block *Block, prevThresholdSig []byte) error {
 		Block:            block,
 		PrevThresholdSig: prevThresholdSig,
 	}
+
+	n.broadcastLock.Lock()
+	if _, exists := n.receivedBlocks[block.Epoch]; !exists {
+		n.receivedBlocks[block.Epoch] = make(map[uint64]*Block)
+	}
+	n.receivedBlocks[block.Epoch][block.ProposerID] = block
+	n.broadcastLock.Unlock()
+
 	return n.broadcastMessage(msg, BroadcastProposalTag)
 }
 
