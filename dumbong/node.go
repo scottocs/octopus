@@ -213,7 +213,7 @@ func (n *Node) BroadcastProcess() {
 		}
 
 		// Check if we've produced enough blocks (rounds limit)
-		if n.stats.CommittedBlockCount() > int(float64(n.rounds*n.QuorumNum)) || Epoch > uint64(n.rounds) {
+		if n.stats.CommittedBlockCount() > int(float64(n.rounds*n.QuorumNum)) || Epoch > uint64(float64(n.rounds)*1.2) {
 			n.broadcastDone <- 1
 			return
 		}
@@ -274,11 +274,11 @@ func (n *Node) AgreementProcess() {
 
 			n.startSMVBA(mvbaEpoch)
 
-			<-n.nextEpoch
+			nextEpoch := <-n.nextEpoch
 
 			// Move to next MVBA epoch
 			n.broadcastLock.Lock()
-			n.currentMVBAEpoch++
+			n.currentMVBAEpoch = nextEpoch
 			n.broadcastLock.Unlock()
 
 			if n.stats.CommittedBlockCount() > int(float64(n.rounds*n.QuorumNum)) {

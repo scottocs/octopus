@@ -298,6 +298,12 @@ func (n *Node) HandleSMVBAPB1Val(m *pb.VALMsg) {
 		n.Logger.Error("failed to extract epoch and view from PB name", "pbname", m.Pbname, "error", err)
 		return
 	}
+
+	if epoch > n.currentMVBAEpoch {
+		n.currentMVBAEpoch = epoch
+	}
+
+
 	pb1Inst := n.getOrCreateSMVBAPB1(epoch, view)
 	pb1Inst.HandlePBValMsg(n.PrivateKey, m)
 }
