@@ -254,7 +254,7 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 	if allRowsComplete && !abaAlreadyStarted {
 		// start ABA for multiple block heights
 		start := uint64(n.NodeNum) * startEpoch
-		end := uint64(n.NodeNum)*endEpoch + uint64(n.QuorumNum) - 1
+		end := uint64(n.NodeNum)*endEpoch + uint64(n.NodeNum) - 1
 
 		// Get or create ABA instance (use startEpoch as the ABA identifier)
 		abaInst := n.getOrCreateABAInstance(startEpoch)
@@ -273,7 +273,7 @@ func (n *Node) isAllRQCReceivedLocked(blockHeight uint64) bool {
 	}
 	// We need at least n-f (quorum) blocks to proceed, not all n blocks
 	// This allows the protocol to progress even when f nodes are faulty/silent
-	return receivedCount >= n.QuorumNum
+	return receivedCount >= n.NodeNum
 }
 
 func (n *Node) onABADecided(decision aba.Decision) {
@@ -290,7 +290,7 @@ func (n *Node) onABADecided(decision aba.Decision) {
 	for epoch := startEpoch; epoch <= endEpoch; epoch++ {
 		// For each epoch, process all proposers
 		ProposerID_start := uint64(0)
-		ProposerID_end := uint64(n.QuorumNum - 1)
+		ProposerID_end := uint64(n.NodeNum - 1)
 
 		// Broadcast pull requests for any missing blocks
 		n.pullMissingBlocks(epoch, ProposerID_start, ProposerID_end)
@@ -301,8 +301,7 @@ func (n *Node) onABADecided(decision aba.Decision) {
 	for epoch := startEpoch; epoch <= endEpoch; epoch++ {
 		// For each epoch, process all proposers
 		ProposerID_start := uint64(0)
-		ProposerID_end := uint64(n.QuorumNum - 1)
-
+		ProposerID_end := uint64(n.NodeNum - 1)
 		n.processDecidedBlocks(epoch, ProposerID_start, ProposerID_end)
 	}
 
@@ -338,7 +337,7 @@ func (n *Node) pullMissingBlocks(Epoch, ProposerID_start, ProposerID_end uint64)
 
 	// Broadcast pull requests for missing blocks
 	for _, idx := range missingBlocks {
-		n.Logger.Info("pulling missing block", "height_k", Epoch, "height_i", idx)
+		n.Logger.Debug("pulling missing block", "height_k", Epoch, "height_i", idx)
 		if err := n.broadcastPullRequest(Epoch, idx); err != nil {
 			n.Logger.Error("failed to broadcast pull request", "error", err)
 		}
@@ -352,7 +351,7 @@ func (n *Node) processDecidedBlocks(Epoch, ProposerID_start, ProposerID_end uint
 
 	blockMap := n.pendingBlocks[Epoch]
 	if blockMap == nil {
-		n.Logger.Info("ABA decided with no pending blocks after pull", "height", Epoch)
+		n.Logger.Debug("ABA decided with no pending blocks after pull", "height", Epoch)
 		return
 	}
 
@@ -477,7 +476,7 @@ func (n *Node) handlePullRequest(msg *PullRequestMsg) {
 	}
 
 	// Don't have the block - no response
-	n.Logger.Info("pull request received but block not available",
+	n.Logger.Debug("pull request received but block not available",
 		"height_k", k, "height_i", i, "requester", msg.Sender)
 }
 
@@ -492,7 +491,7 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 	// Skip if already in ledger
 	if blocks, ok := n.ledger.Blocks[k]; ok {
 		if _, ok := blocks[i]; ok {
-			n.Logger.Info("pull response received but block already in ledger",
+			n.Logger.Debug("pull response received but block already in ledger",
 				"height_k", k, "height_i", i, "from", msg.Sender)
 			return
 		}
@@ -501,7 +500,7 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 	// Skip if already have valid block in pending
 	if blocks, ok := n.pendingBlocks[k]; ok {
 		if block, ok := blocks[i]; ok && block != nil && block.BlockStatus != Unknown {
-			n.Logger.Info("pull response received but block already in pending",
+			n.Logger.Debug("pull response received but block already in pending",
 				"height_k", k, "height_i", i, "from", msg.Sender)
 			return
 		}
@@ -518,7 +517,7 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 		block.BlockStatus = UnresolvedRQC
 
 		n.receiveBlock(k, block)
-		n.Logger.Info("received block via pull", "height_k", k, "height_i", i, "from", msg.Sender)
+		n.Logger.Debug("received block via pull", "height_k", k, "height_i", i, "from", msg.Sender)
 
 	} else if msg.ResponseType == PullResponseDQC {
 		// Received DQC response - create dummy block
@@ -531,6 +530,6 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 		}
 
 		n.receiveBlock(k, block)
-		n.Logger.Info("received DQC via pull", "height_k", k, "height_i", i, "from", msg.Sender)
+		n.Logger.Debug("received DQC via pull", "height_k", k, "height_i", i, "from", msg.Sender)
 	}
 }
