@@ -31,7 +31,3 @@ go.work.sum
 # .idea/
 # .vscode/
 /.vscode
-
-*.png
-*.csv
-*.log

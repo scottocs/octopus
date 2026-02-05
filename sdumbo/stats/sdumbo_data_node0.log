@@ -1,0 +1,12 @@
+============================================================
+Performance Statistics
+============================================================
+Total committed blocks:			707
+Valid blocks (with complete timing):	707
+Throughput:				56831.84 tx/s
+Average latency:			0.1249 seconds
+Total commit time:			88.3099 seconds
+Total broadcast time:			35.11%
+Total wait time:			5.41%
+Total agreement time:			59.48%
+============================================================
