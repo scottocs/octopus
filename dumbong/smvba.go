@@ -301,8 +301,11 @@ func (n *Node) HandleSMVBAPB1Val(m *pb.VALMsg) {
 
 	if epoch > n.currentMVBAEpoch {
 		n.currentMVBAEpoch = epoch
+	} else {
+		if epoch < n.currentMVBAEpoch {
+			return
+		}
 	}
-
 
 	pb1Inst := n.getOrCreateSMVBAPB1(epoch, view)
 	pb1Inst.HandlePBValMsg(n.PrivateKey, m)
