@@ -259,32 +259,6 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 
 		abaInst.Propose(start, end, true)
 	} else {
-		if n.CountReceivedRQC(endEpoch+1, endEpoch+uint64(n.abaRowThreshold)+1) > ((n.NodeNum - n.GetFaultyNum()) * n.abaRowThreshold) {
-			allRowsComplete = true
-			for epoch := startEpoch; epoch <= endEpoch; epoch++ {
-				if !n.isAllRQCReceivedLocked(epoch) {
-					allRowsComplete = false
-					break
-				}
-			}
-
-			agreementStartTime := time.Now().UnixNano()
-			for epoch := startEpoch; epoch <= endEpoch; epoch++ {
-				for i := 0; i < n.NodeNum; i++ {
-					dataSN := uint64(n.NodeNum)*epoch + uint64(i)
-					n.stats.SetAgreementStartTime(dataSN, agreementStartTime)
-					n.abaStarted[dataSN] = true
-				}
-			}
-
-			start := uint64(n.NodeNum) * startEpoch
-			end := uint64(n.NodeNum)*endEpoch + uint64(n.NodeNum) - 1
-
-			// Get or create ABA instance (use startEpoch as the ABA identifier)
-			abaInst := n.getOrCreateABAInstance(startEpoch)
-
-			abaInst.Propose(start, end, allRowsComplete)
-		}
 
 		// Scan all previous un-triggered batches: receiving a new RQC for the current
 		// batch may mean neighboring batches have now accumulated enough RQC to be
