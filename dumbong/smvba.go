@@ -301,6 +301,8 @@ func (n *Node) HandleSMVBAPB1Val(m *pb.VALMsg) {
 
 	if epoch > n.currentMVBAEpoch {
 		n.currentMVBAEpoch = epoch
+		mvbaInst := n.getOrCreateMVBAInstance(epoch)
+		mvbaInst.AgreementStartTime = time.Now().UnixNano()
 	} else {
 		if epoch < n.currentMVBAEpoch {
 			return

@@ -193,9 +193,9 @@ func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
 		blockLatency := commitTime - broadcastStart
 		totalLatency += blockLatency
 
-		totalBroadcast += broadcastEnd - broadcastStart
-		totalWait += agreementStart - broadcastEnd
-		totalAgreement += commitTime - agreementStart
+		totalBroadcast += IfThenElse(broadcastEnd > broadcastStart, broadcastEnd-broadcastStart, int64(0)).(int64)
+		totalWait += IfThenElse(agreementStart > broadcastEnd, agreementStart-broadcastEnd, int64(0)).(int64)
+		totalAgreement += IfThenElse(commitTime > agreementStart, commitTime-agreementStart, int64(0)).(int64)
 
 		// Track first broadcast time for throughput calculation
 		if firstBroadcastTime == -1 || broadcastStart < firstBroadcastTime {
@@ -277,9 +277,9 @@ func (s *Statistics) ExportTimingDataToCSV(filename string) error {
 		}
 
 		// Calculate times in milliseconds
-		broadcastTime := float64(broadcastEnd-broadcastStart) / 1e6
-		waitTime := float64(agreementStart-broadcastEnd) / 1e6
-		agreementTime := float64(commitTime-agreementStart) / 1e6
+		broadcastTime := float64(IfThenElse(broadcastEnd > broadcastStart, broadcastEnd-broadcastStart, int64(0)).(int64)) / 1e6
+		waitTime := float64(IfThenElse(agreementStart > broadcastEnd, agreementStart-broadcastEnd, int64(0)).(int64)) / 1e6
+		agreementTime := float64(IfThenElse(commitTime > agreementStart, commitTime-agreementStart, int64(0)).(int64)) / 1e6
 
 		// Write row
 		row := []string{
@@ -294,6 +294,13 @@ func (s *Statistics) ExportTimingDataToCSV(filename string) error {
 	}
 
 	return nil
+}
+
+func IfThenElse(condition bool, a, b interface{}) interface{} {
+	if condition {
+		return a
+	}
+	return b
 }
 
 // ExportMetricsToLog exports performance metrics to a log file
