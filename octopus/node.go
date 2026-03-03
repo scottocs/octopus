@@ -34,10 +34,6 @@ type Node struct {
 	stats            *Statistics
 	statisticsFinish chan bool
 
-	// Statistics for ABA decide with all RQC received
-	abaDecideTotal       uint64 // total number of ABA decide events
-	abaDecideAllReceived uint64 // number of ABA decide events where all RQC were already received
-
 	// CBC instances (one per block height)
 	cbcInstances map[uint64]*cbc.ConsistentBroadcaster
 	cbcLock      sync.RWMutex
@@ -47,7 +43,7 @@ type Node struct {
 	abaInstances map[uint64]*aba.AsynchronousBinaryAgreement
 	abaLock      sync.RWMutex
 	abaListeners map[uint64]bool // track if listener is started
-	abaStarted   map[uint64]bool // track if ABA has been started for this height
+	abaStarted   map[uint64]bool // track if ABA has been started for this dataSN
 }
 
 func NewNode(conf *config.Config, producerSpace uint64) *Node {
@@ -135,7 +131,7 @@ func (n *Node) RunLoop() {
 
 			// Reserve the next height strictly under the lock to avoid duplicate broadcasts.
 			n.Lock.Lock()
-			if n.producerBroadcastCurHeight <= n.producerBroadcastMaxHeight && n.producerBroadcastCurHeight <= n.roundNumber {
+			if n.producerBroadcastCurHeight <= n.producerBroadcastMaxHeight && n.producerBroadcastCurHeight <= n.roundNumber+uint64(n.abaRowThreshold) {
 				nextHeight = n.producerBroadcastCurHeight
 				n.producerBroadcastCurHeight++
 				shouldBroadcast = true
@@ -149,7 +145,7 @@ func (n *Node) RunLoop() {
 				time.Sleep(10 * time.Millisecond)
 				// Check if we've truly finished
 				n.Lock.RLock()
-				done := n.producerBroadcastCurHeight > n.roundNumber
+				done := n.producerBroadcastCurHeight >= n.roundNumber+uint64(n.abaRowThreshold)
 				n.Lock.RUnlock()
 				if done {
 					producerDone <- true
@@ -205,13 +201,17 @@ func (n *Node) calculateAndLogStatistics() {
 		return
 	}
 
-	// Log protocol-specific ABA decide statistics
-	if n.abaDecideTotal > 0 {
-		rqcReceivedRate := float64(n.abaDecideAllReceived) / float64(n.abaDecideTotal) * 100
-		abaStatsOutput := fmt.Sprintf("ABA decide stats - total: %d, allRQCReceived: %d, rate: %.2f%%",
-			n.abaDecideTotal, n.abaDecideAllReceived, rqcReceivedRate)
-		n.Logger.Info(abaStatsOutput)
+	// Log DQC rate
+	dqcNum := 0
+	for _, statusMap := range n.ledger.BlockStatus {
+		for _, status := range statusMap {
+			if status == ResolvedDQC {
+				dqcNum++
+			}
+		}
 	}
+	dqcRate := float64(dqcNum) / float64(metrics.BlockNum) * 100
+	n.Logger.Info(fmt.Sprintf("DQC rate: %.2f%% (%d/%d)", dqcRate, dqcNum, metrics.BlockNum))
 }
 
 // NewBlock creates a new block for the given height and proposer index
