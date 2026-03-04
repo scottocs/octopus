@@ -33,6 +33,7 @@ type Node struct {
 	// Statistics
 	stats            *Statistics
 	statisticsFinish chan bool
+	abaInstanceNum   int
 
 	// CBC instances (one per block height)
 	cbcInstances map[uint64]*cbc.ConsistentBroadcaster
@@ -93,6 +94,7 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 
 	n.stats = base.NewStatistics()
 	n.statisticsFinish = make(chan bool, 1)
+	n.abaInstanceNum = 0
 
 	n.cbcInstances = make(map[uint64]*cbc.ConsistentBroadcaster)
 	n.cbcListeners = make(map[uint64]bool)
@@ -211,6 +213,7 @@ func (n *Node) calculateAndLogStatistics() {
 		}
 	}
 	dqcRate := float64(dqcNum) / float64(metrics.BlockNum) * 100
+	n.Logger.Info(fmt.Sprintf("ABA Instance count: %d", n.abaInstanceNum))
 	n.Logger.Info(fmt.Sprintf("DQC rate: %.2f%% (%d/%d)", dqcRate, dqcNum, metrics.BlockNum))
 }
 

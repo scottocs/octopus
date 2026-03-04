@@ -318,6 +318,8 @@ func (n *Node) CountReceivedRQC(startBlockHeight uint64, endBlockHeight uint64) 
 }
 
 func (n *Node) onABADecided(decision aba.Decision) {
+	n.abaInstanceNum++
+
 	if !decision.Value {
 		if decision.Start == decision.End {
 			// Single block case: mark as DQC (line 11-14 in Algorithm 5)
