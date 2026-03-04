@@ -114,7 +114,7 @@ func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 	nodes := setupOctopusNodes(logLevel, n, f, batchSize, rounds, useThresholdCrypto, txSize, abaRowThreshold, uint64(producerSpace))
 	// Start core loops
 	for i := 0; i < n; i++ {
-		if i >= n {
+		if i >= n-2 {
 			fmt.Printf("octopus node%d is faulty\n", i)
 			nodes[i].IsFaulty = true
 			go nodes[i].HandleMsgLoop()
