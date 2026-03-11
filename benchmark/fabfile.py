@@ -21,8 +21,8 @@ def local(ctx):
         'batch_size': 500,
         'round': 50,
         'log_level': 1,
-        'aba_row_threshold': 1,
-        'producer_space': 51,
+        'aba_row_threshold': 10,
+        'producer_space': 21,
     }
     try:
         ret = LocalBench(bench_params).run(debug=False).result()
@@ -95,14 +95,14 @@ def remote(ctx):
         'nodes': [4],
         'tx_size': 200,
         'faults': 0,
-        'duration': 120,
+        'duration': 30,
         'runs': 1,
         'protocol': 'octopus',   # octopus / sdumbo / dumbong
         'batch_size': 500,
         'round': 50,
         'log_level': 1,
-        'aba_row_threshold': 1,
-        'producer_space': 51,
+        'aba_row_threshold': 10,
+        'producer_space': 30,
     }
     try:
         Bench(ctx).run(bench_params, debug=False)

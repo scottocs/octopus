@@ -1,7 +1,7 @@
 {
     "key": {
-        "name": "gnosis",
-        "path": "/home/gzx/.ssh/AWS"
+        "name": "AWS-Hou",
+        "path": "C:/Users/kanla/.ssh/AWS-Hou.pem"
     },
     "port": {
         "p2p": 9000

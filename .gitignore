@@ -35,3 +35,7 @@ go.work.sum
 /*.log
 /*.csv
 /*.png
+benchmark/*.yaml
+/benchmark/stats
+octopus-node
+/benchmark/results

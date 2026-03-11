@@ -10,7 +10,7 @@
 2. 配置 AWS 凭证与 EC2 SSH key。
 3. 配置 benchmark 参数（仓库、端口、实例规格、协议参数）。
 4. 用 Fabric 创建 AWS 实例。
-5. 在远端机器安装 Go、拉取代码、编译二进制。
+5. 在远端机器安装基础依赖（无需 Go），本地交叉编译二进制并上传。
 6. 本地生成每个节点的 YAML 配置并上传到对应实例。
 7. 远端启动节点并运行协议。
 8. 下载日志和统计文件，生成结果摘要。
@@ -22,9 +22,15 @@
 
 - 操作系统：Windows / Linux / macOS 均可
 - Python 3.10+
-- Go 1.25+
+- Go 1.25+（本地必需，用于交叉编译 Linux amd64 二进制）
 - AWS CLI 已安装
-- 可访问 GitHub 和 AWS
+- 可访问 AWS（无需远端访问 GitHub，采用本地编译）
+
+**Windows 用户注意**：
+
+- Python 脚本会自动处理交叉编译的环境变量设置，无需手动配置
+- 确保 `go` 命令在 PATH 中可用（打开 PowerShell 执行 `go version` 验证）
+- 私钥路径在 `settings.json` 中使用正斜杠或双反斜杠（如 `C:/Users/yourname/.ssh/AWS` 或 `C:\\Users\\yourname\\.ssh\\AWS`）
 
 ### 2.2 AWS 准备
 
@@ -74,18 +80,46 @@ aws configure
 - `key.path`: 本地私钥绝对路径
 - `port.p2p`: 节点 P2P 端口（默认 9000）
 - `repo.name`: 仓库目录名（默认 `octopus`）
-- `repo.url`: 远端机器要 clone 的仓库地址
+- `repo.url`: 仓库地址（注：采用本地编译，私有仓库也可正常使用，远端无需访问）
 - `repo.branch`: 要部署的分支
 - `instances.type`: EC2 机型（如 `m5d.xlarge`）
 - `instances.regions`: 部署 region 列表
 
-示例：
+示例（Linux/macOS）：
 
 ```json
 {
   "key": {
     "name": "gnosis",
     "path": "/home/yourname/.ssh/AWS"
+  },
+  "port": {
+    "p2p": 9000
+  },
+  "repo": {
+    "name": "octopus",
+    "url": "https://github.com/scottocs/octopus",
+    "branch": "main"
+  },
+  "instances": {
+    "type": "m5d.xlarge",
+    "regions": [
+      "us-east-2",
+      "eu-north-1",
+      "ap-northeast-1",
+      "ap-southeast-2"
+    ]
+  }
+}
+```
+
+示例（Windows）：
+
+```json
+{
+  "key": {
+    "name": "gnosis",
+    "path": "C:/Users/kanla/.ssh/AWS"
   },
   "port": {
     "p2p": 9000
@@ -155,6 +189,7 @@ bench_params = {
 
 ```bash
 cd benchmark
+.\.venv\Scripts\Activate.ps1
 ```
 
 ### 7.1 创建实例
@@ -173,7 +208,7 @@ fab info
 
 确认所有实例已分配公网 IP。
 
-### 7.3 安装远端依赖并拉取代码
+### 7.3 安装远端基础依赖
 
 ```bash
 fab install
@@ -181,10 +216,10 @@ fab install
 
 该步骤会在每台机器上：
 
-- apt 更新
-- 安装 build-essential / git / wget
-- 安装 Go 1.25.1
-- clone 或更新仓库
+- 执行 `apt-get update && apt-get upgrade -y`
+- 执行 `apt-get autoremove -y`
+- **不安装 Go** （采用本地交叉编译）
+- **不 clone 仓库** （二进制由本地上传）
 
 ### 7.4 运行远端 benchmark
 
@@ -194,8 +229,8 @@ fab remote
 
 该步骤会自动完成：
 
-1. 远端 `git fetch/checkout/pull`。
-2. 远端 `go build -o octopus-node .`。
+1. **本地交叉编译**：Python 脚本自动设置环境变量 `GOOS=linux GOARCH=amd64 CGO_ENABLED=0`，执行 `go build -o octopus-node .`（在 Windows 上也会自动处理）。
+2. **并行上传二进制**：将编译好的 `octopus-node` 并行上传到所有远端节点。
 3. 本地执行 `config_gen` 生成 `node{i}_0.yaml`。
 4. 上传每个节点对应配置到对应实例。
 5. 远端通过 tmux 启动节点进程。
@@ -261,13 +296,25 @@ fab remote
 - `key.path` 是否为私钥真实路径
 - 私钥权限是否正确
 
-### 10.2 远端编译失败
+### 10.2 本地编译失败
 
 检查：
 
-- `repo.url` 是否可访问
-- `repo.branch` 是否存在
-- 远端是否已成功安装 Go（`fab install`）
+- 本地 Go 版本是否 >= 1.25（`go version`）
+- 本地项目是否有编译错误（`go build ./...`）
+- 本地项目依赖是否完整（`go mod tidy && go mod download`）
+
+**手动测试交叉编译（Windows PowerShell）**：
+
+```powershell
+$env:GOOS="linux"; $env:GOARCH="amd64"; $env:CGO_ENABLED="0"; go build -o octopus-node .
+```
+
+**手动测试交叉编译（Windows CMD）**：
+
+```cmd
+set GOOS=linux && set GOARCH=amd64 && set CGO_ENABLED=0 && go build -o octopus-node .
+```
 
 ### 10.3 找不到 stats 文件
 

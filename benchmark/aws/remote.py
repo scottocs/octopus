@@ -6,6 +6,7 @@ from os.path import basename, splitext
 from time import sleep
 from os.path import join
 import subprocess
+import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from benchmark.config import GoConfigGenerator, BenchParameters, ConfigError
@@ -50,29 +51,11 @@ class Bench:
                 raise ExecutionError(output.stderr)
 
     def install(self):
-        Print.info('Installing Go and cloning the repo...')
+        Print.info('Installing basic dependencies on remote nodes...')
         cmd = [
             'sudo apt-get update',
             'sudo apt-get -y upgrade',
             'sudo apt-get -y autoremove',
-
-            # Install build essentials
-            'sudo apt-get -y install build-essential git wget',
-
-            # Install Go (download official tarball)
-            'wget -q https://go.dev/dl/go1.25.1.linux-amd64.tar.gz -O /tmp/go.tar.gz',
-            'sudo rm -rf /usr/local/go',
-            'sudo tar -C /usr/local -xzf /tmp/go.tar.gz',
-            'rm /tmp/go.tar.gz',
-
-            # Setup Go environment
-            'echo \'export PATH=$PATH:/usr/local/go/bin\' >> $HOME/.profile',
-            'echo \'export GOPATH=$HOME/go\' >> $HOME/.profile',
-            'echo \'export PATH=$PATH:$GOPATH/bin\' >> $HOME/.profile',
-            'export PATH=$PATH:/usr/local/go/bin',
-
-            # Clone the repo
-            f'(git clone {self.settings.repo_url} || (cd {self.settings.repo_name} ; git pull))',
         ]
         hosts = self.manager.hosts(flat=True)
         try:
@@ -81,7 +64,7 @@ class Bench:
             Print.heading(f'Initialized testbed of {len(hosts)} nodes')
         except (GroupException, ExecutionError) as e:
             e = FabricError(e) if isinstance(e, GroupException) else e
-            raise BenchError('Failed to install repo on testbed', e)
+            raise BenchError('Failed to install dependencies on testbed', e)
 
     def kill(self, hosts=[], delete_logs=False):
         assert isinstance(hosts, list)
@@ -115,21 +98,51 @@ class Bench:
         self._check_stderr(output)
 
     def _update(self, hosts):
-        Print.info(
-            f'Updating {len(hosts)} nodes (branch "{self.settings.branch}")...'
-        )
-        cmd = [
-            f'(cd {self.settings.repo_name} && git fetch -f)',
-            f'(cd {self.settings.repo_name} && git checkout -f {self.settings.branch})',
-            f'(cd {self.settings.repo_name} && git pull -f)',
-            'export PATH=$PATH:/usr/local/go/bin',
-            f'(cd {self.settings.repo_name} && go build -o octopus-node .)',
-            CommandMaker.alias_binary(
-                f'./{self.settings.repo_name}/octopus-node'
-            ),
-        ]
-        g = Group(*hosts, user='ubuntu', connect_kwargs=self.connect)
-        g.run(' && '.join(cmd), hide=True)
+        Print.info('Building binary locally with cross-compilation...')
+        
+        # Cross-compile for Linux AMD64
+        binary_name = 'octopus-node'
+        binary_path = join(PathMaker.project_root(), binary_name)
+        
+        env = os.environ.copy()
+        env['GOOS'] = 'linux'
+        env['GOARCH'] = 'amd64'
+        env['CGO_ENABLED'] = '0'
+        
+        cmd = ['go', 'build', '-o', binary_name, '.']
+        try:
+            result = subprocess.run(
+                cmd, 
+                cwd=PathMaker.project_root(), 
+                env=env, 
+                check=True, 
+                capture_output=True,
+                text=True
+            )
+            Print.info(f'Binary compiled successfully: {binary_path}')
+        except subprocess.CalledProcessError as e:
+            raise BenchError(f'Failed to compile binary: {e.stderr}')
+        
+        # Upload binary to all hosts in parallel
+        def upload_binary(host):
+            c = Connection(host, user='ubuntu', connect_kwargs=self.connect)
+            c.put(binary_path, binary_name)
+            c.run(f'chmod +x {binary_name}', hide=True)
+            return host
+        
+        Print.info(f'Uploading binary to {len(hosts)} nodes...')
+        with ThreadPoolExecutor(max_workers=min(len(hosts), 16)) as executor:
+            futures = {executor.submit(upload_binary, host): host for host in hosts}
+            completed = 0
+            total = len(hosts)
+            for future in as_completed(futures):
+                completed += 1
+                future.result()  # Raise exception if any occurred
+                percent = (completed / total) * 100
+                print(f'\rUploading binary: {"█" * int(percent / 4)}{"-" * (25 - int(percent / 4))}| {percent:.1f}%', end='', flush=True)
+            print()  # New line after progress bar
+        
+        Print.info('Binary uploaded to all nodes')
 
     def _config(self, hosts, bench_parameters):
         Print.info('Generating configuration files...')
@@ -183,16 +196,23 @@ class Bench:
         Print.info('Killed previous instances')
         sleep(10)
 
+        # Ensure logs directory exists on all hosts
+        cmd_mkdir = 'mkdir -p logs'
+        g = Group(*hosts, user='ubuntu', connect_kwargs=self.connect)
+        g.run(cmd_mkdir, hide=True)
+
         # Run the nodes.
         # Go nodes self-generate transactions — no separate client needed.
         node_logs = [PathMaker.node_log_file(i) for i in range(len(hosts))]
         for i, (host, log_file) in enumerate(zip(hosts, node_logs)):
+            # Ensure Unix-style path separator for remote execution
+            remote_log_file = log_file.replace('\\', '/')
             cmd = CommandMaker.run_node(
                 PathMaker.node_config_file(i),
                 stats_dir='./stats',
                 debug=debug,
             )
-            self._background_run(host, cmd, log_file)
+            self._background_run(host, cmd, remote_log_file)
 
         # Wait for nodes to connect to each other
         Print.info('Waiting for nodes to establish connections...')
@@ -212,19 +232,24 @@ class Bench:
         # Download log files and stats files in parallel.
         def download_from_host(i, host):
             c = Connection(host, user='ubuntu', connect_kwargs=self.connect)
+            # Use Unix-style paths for remote files
+            remote_log = PathMaker.node_log_file(i).replace('\\', '/')
+            remote_stats_csv = PathMaker.node_stats_csv(i).replace('\\', '/')
+            remote_stats_log = PathMaker.node_stats_log(i).replace('\\', '/')
+            
             # Download node log
             try:
-                c.get(PathMaker.node_log_file(i), local=PathMaker.node_log_file(i))
+                c.get(remote_log, local=PathMaker.node_log_file(i))
             except Exception:
                 pass
             # Download stats CSV
             try:
-                c.get(PathMaker.node_stats_csv(i), local=PathMaker.node_stats_csv(i))
+                c.get(remote_stats_csv, local=PathMaker.node_stats_csv(i))
             except Exception:
                 pass
             # Download stats log
             try:
-                c.get(PathMaker.node_stats_log(i), local=PathMaker.node_stats_log(i))
+                c.get(remote_stats_log, local=PathMaker.node_stats_log(i))
             except Exception:
                 pass
             return i
