@@ -29,3 +29,5 @@ faulty_number: 0
 protocol: octopus
 use_threshold_crypto: true  # Set to false to disable threshold signatures
 tx_size: 200  # Transaction size in bytes
+aba_row_threshold: 40  # Octopus only: rows before triggering ABA
+producer_space: 90     # Octopus only: producer broadcast window (default: aba_row_threshold + 50)

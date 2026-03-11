@@ -35,8 +35,10 @@ class Setup:
     @classmethod
     def from_str(cls, raw):
         nodes = int(search(r'.* Committee size: (\d+)', raw).group(1))
-        rate = int(search(r'.* Input rate: (\d+)', raw).group(1))
-        tx_size = int(search(r'.* Transaction size: (\d+)', raw).group(1))
+        rate_m = search(r'.* Input rate: (\d+)', raw)
+        rate = int(rate_m.group(1)) if rate_m else 0
+        tx_m = search(r'.* Transaction size: (\d+)', raw)
+        tx_size = int(tx_m.group(1)) if tx_m else 0
         faults = int(search(r'.* Faults: (\d+)', raw).group(1))
         return cls(nodes, rate, tx_size, faults)
 
@@ -56,8 +58,14 @@ class Result:
 
     @classmethod
     def from_str(cls, raw):
-        tps = int(search(r'.* End-to-end TPS: (\d+)', raw).group(1))
-        latency = int(search(r'.* End-to-end latency: (\d+)', raw).group(1))
+        tps_m = search(r'.* Throughput: ([\d,]+)', raw)
+        if not tps_m:
+            tps_m = search(r'.* End-to-end TPS: ([\d,]+)', raw)
+        tps = int(tps_m.group(1).replace(',', '')) if tps_m else 0
+        lat_m = search(r'.* Latency: ([\d,]+)', raw)
+        if not lat_m:
+            lat_m = search(r'.* End-to-end latency: ([\d,]+)', raw)
+        latency = int(lat_m.group(1).replace(',', '')) if lat_m else 0
         return cls(tps, latency)
 
     @classmethod

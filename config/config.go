@@ -37,6 +37,8 @@ type Config struct {
 	Protocol             string
 	UseThresholdCrypto   bool // whether to use threshold signatures (default: true)
 	TxSize               int  // transaction size in bytes (default: 200)
+	AbaRowThreshold      int  // octopus: number of consecutive rows before triggering ABA (default: 1)
+	ProducerSpace        int  // octopus: producer broadcast space window (default: abaRowThreshold + 50)
 }
 
 // NewConfig creates a new variable of type Config for test
@@ -65,7 +67,8 @@ func New(name string, maxPool int, clusterIndex map[string]int, clusterAddr map[
 }
 
 // LoadConfig loads configuration files by package viper.
-func LoadConfig(configPrefix, configName string) (*Config, error) {
+// configPath is optional: if provided, it will be used as the config file search path.
+func LoadConfig(configPrefix, configName string, configPath ...string) (*Config, error) {
 	viperConfig := viper.New()
 
 	// for environment variables
@@ -74,6 +77,9 @@ func LoadConfig(configPrefix, configName string) (*Config, error) {
 	replacer := strings.NewReplacer(".", "_")
 	viperConfig.SetEnvKeyReplacer(replacer)
 	viperConfig.SetConfigName(configName)
+	if len(configPath) > 0 && configPath[0] != "" {
+		viperConfig.AddConfigPath(configPath[0])
+	}
 	viperConfig.AddConfigPath("./")
 	err := viperConfig.ReadInConfig()
 	if err != nil {
@@ -129,6 +135,16 @@ func LoadConfig(configPrefix, configName string) (*Config, error) {
 	// Default to 200 if not specified
 	if !viperConfig.IsSet("tx_size") {
 		conf.TxSize = 200
+	}
+
+	// Octopus-specific parameters
+	conf.AbaRowThreshold = viperConfig.GetInt("aba_row_threshold")
+	if conf.AbaRowThreshold <= 0 {
+		conf.AbaRowThreshold = 1
+	}
+	conf.ProducerSpace = viperConfig.GetInt("producer_space")
+	if conf.ProducerSpace <= 0 {
+		conf.ProducerSpace = conf.AbaRowThreshold + 50
 	}
 
 	peersP2PPortMapString := viperConfig.GetStringMap("peers_p2p_port")

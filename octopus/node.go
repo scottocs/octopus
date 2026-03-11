@@ -408,3 +408,25 @@ func (n *Node) startABAListener(height uint64, abaInst *aba.AsynchronousBinaryAg
 		n.onABADecided(decision)
 	}
 }
+
+// Stats returns the statistics object for external access
+func (n *Node) Stats() *base.Statistics {
+	return n.stats
+}
+
+// StatisticsFinish returns the channel that signals when statistics are ready
+func (n *Node) StatisticsFinish() chan bool {
+	return n.statisticsFinish
+}
+
+// SetAbaRowThreshold sets the ABA row threshold
+func (n *Node) SetAbaRowThreshold(threshold int) {
+	n.abaRowThreshold = threshold
+}
+
+// EnsurePendingBlocksMap ensures the pendingBlocks sub-map for a given height exists
+func (n *Node) EnsurePendingBlocksMap(height uint64) {
+	if n.pendingBlocks[height] == nil {
+		n.pendingBlocks[height] = make(map[uint64]*Block)
+	}
+}

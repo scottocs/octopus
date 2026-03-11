@@ -12,30 +12,25 @@ class BenchError(Exception):
 class PathMaker:
     @staticmethod
     def binary_path():
-        return join('..', 'target', 'release')
+        return join('..', 'octopus-node')
 
     @staticmethod
-    def node_crate_path():
-        return join('..', 'node')
+    def project_root():
+        return '..'
 
     @staticmethod
-    def committee_file():
-        return '.committee.json'
+    def config_gen_path():
+        return join('..', 'config_gen')
 
     @staticmethod
-    def parameters_file():
-        return '.parameters.json'
+    def config_template_file():
+        return '.config_template.yaml'
 
     @staticmethod
-    def key_file(i):
+    def node_config_file(i):
         assert isinstance(i, int) and i >= 0
-        return f'.node-{i}.json'
+        return f'node{i}_0.yaml'
 
-    @staticmethod
-    def threshold_key_file(i):
-        assert isinstance(i, int) and i >= 0
-        return f'.node-tss-{i}.json'
-        
     @staticmethod
     def db_path(i):
         assert isinstance(i, int) and i >= 0
@@ -46,14 +41,23 @@ class PathMaker:
         return 'logs'
 
     @staticmethod
+    def stats_path():
+        return 'stats'
+
+    @staticmethod
     def node_log_file(i):
         assert isinstance(i, int) and i >= 0
         return join(PathMaker.logs_path(), f'node-{i}.log')
 
     @staticmethod
-    def client_log_file(i):
+    def node_stats_csv(i):
         assert isinstance(i, int) and i >= 0
-        return join(PathMaker.logs_path(), f'client-{i}.log')
+        return join(PathMaker.stats_path(), f'node{i}_data.csv')
+
+    @staticmethod
+    def node_stats_log(i):
+        assert isinstance(i, int) and i >= 0
+        return join(PathMaker.stats_path(), f'node{i}_metrics.log')
 
     @staticmethod
     def results_path():
@@ -70,12 +74,13 @@ class PathMaker:
         return join(
             PathMaker.results_path(), f'txs-{nodes}-{rate}-{tx_size}-{faults}.txt'
         )
-    
+
     @staticmethod
-    def latency_file(nodes,rate,tx_size,faults):
+    def latency_file(nodes, rate, tx_size, faults):
         return join(
             PathMaker.results_path(), f'latency-{nodes}-{rate}-{tx_size}-{faults}.txt'
         )
+
     @staticmethod
     def plots_path():
         return 'plots'

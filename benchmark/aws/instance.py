@@ -16,8 +16,8 @@ class AWSError(Exception):
 
 
 class InstanceManager:
-    INSTANCE_NAME = 'parbft-bvaba-node'
-    SECURITY_GROUP_NAME = 'parbft-bvaba'
+    INSTANCE_NAME = 'octopus-consensus-node'
+    SECURITY_GROUP_NAME = 'octopus-consensus'
 
     def __init__(self, settings):
         assert isinstance(settings, Settings)
@@ -68,7 +68,7 @@ class InstanceManager:
 
     def _create_security_group(self, client):
         client.create_security_group(
-            Description='ParBFT-bvaba node',
+            Description='Octopus consensus node',
             GroupName=self.SECURITY_GROUP_NAME,
         )
 
@@ -81,63 +81,24 @@ class InstanceManager:
                     'ToPort': 22,
                     'IpRanges': [{
                         'CidrIp': '0.0.0.0/0',
-                        'Description': 'Debug SSH access',
+                        'Description': 'SSH access',
                     }],
                     'Ipv6Ranges': [{
                         'CidrIpv6': '::/0',
-                        'Description': 'Debug SSH access',
+                        'Description': 'SSH access',
                     }],
                 },
                 {
                     'IpProtocol': 'tcp',
-                    'FromPort': self.settings.consensus_port,
-                    'ToPort': self.settings.consensus_port,
+                    'FromPort': self.settings.p2p_port,
+                    'ToPort': self.settings.p2p_port,
                     'IpRanges': [{
                         'CidrIp': '0.0.0.0/0',
-                        'Description': 'Consensus port',
+                        'Description': 'P2P consensus port',
                     }],
                     'Ipv6Ranges': [{
                         'CidrIpv6': '::/0',
-                        'Description': 'Consensus port',
-                    }],
-                },
-                {
-                    'IpProtocol': 'tcp',
-                    'FromPort': self.settings.smvba_port,
-                    'ToPort': self.settings.smvba_port,
-                    'IpRanges': [{
-                        'CidrIp': '0.0.0.0/0',
-                        'Description': 'SMVBA port',
-                    }],
-                    'Ipv6Ranges': [{
-                        'CidrIpv6': '::/0',
-                        'Description': 'SMVBA port',
-                    }],
-                },
-                {
-                    'IpProtocol': 'tcp',
-                    'FromPort': self.settings.mempool_port,
-                    'ToPort': self.settings.mempool_port,
-                    'IpRanges': [{
-                        'CidrIp': '0.0.0.0/0',
-                        'Description': 'Mempool port',
-                    }],
-                    'Ipv6Ranges': [{
-                        'CidrIpv6': '::/0',
-                        'Description': 'Mempool port',
-                    }],
-                },
-                {
-                    'IpProtocol': 'tcp',
-                    'FromPort': self.settings.front_port,
-                    'ToPort': self.settings.front_port,
-                    'IpRanges': [{
-                        'CidrIp': '0.0.0.0/0',
-                        'Description': 'Front end to accept clients transactions',
-                    }],
-                    'Ipv6Ranges': [{
-                        'CidrIpv6': '::/0',
-                        'Description': 'Front end to accept clients transactions',
+                        'Description': 'P2P consensus port',
                     }],
                 },
             ]
@@ -180,9 +141,7 @@ class InstanceManager:
 
         try:
             # Create all instances.
-            # size = instances * len(self.clients)
             size = sum(instances)
-            print(size , instances)
             progress = progress_bar(
                 self.clients.values(), prefix=f'Creating {size} instances'
             )

@@ -337,3 +337,13 @@ func (n *Node) getOrCreatePBInstance(epoch uint64) *pb.ProvableBroadcaster {
 
 	return inst
 }
+
+// Stats returns the statistics object for external access
+func (n *Node) Stats() *base.Statistics {
+	return n.stats
+}
+
+// StatisticsFinish returns the channel that signals when statistics are ready
+func (n *Node) StatisticsFinish() chan bool {
+	return n.statisticsFinish
+}

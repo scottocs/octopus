@@ -3,15 +3,12 @@
         "name": "gnosis",
         "path": "/home/gzx/.ssh/AWS"
     },
-    "ports": {
-        "smvba": 9000,
-        "consensus": 8000,
-        "mempool": 7000,
-        "front": 6000
+    "port": {
+        "p2p": 9000
     },
     "repo": {
-        "name": "ipotane",
-        "url": "https://github.com/guozhengxuan/ipotane",
+        "name": "octopus",
+        "url": "https://github.com/scottocs/octopus",
         "branch": "main"
     },
     "instances": {

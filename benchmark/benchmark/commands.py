@@ -1,5 +1,3 @@
-from os.path import join
-
 from benchmark.utils import PathMaker
 
 
@@ -8,50 +6,39 @@ class CommandMaker:
     @staticmethod
     def cleanup():
         return (
-            f'rm -r .db-* ; rm .*.json ; mkdir -p {PathMaker.results_path()}'
+            f'rm -rf .db-* ; rm -f *.yaml ; rm -f .config_template.yaml ; '
+            f'mkdir -p {PathMaker.results_path()} ; mkdir -p {PathMaker.stats_path()}'
         )
 
     @staticmethod
     def clean_logs():
-        return f'rm -r {PathMaker.logs_path()} ; mkdir -p {PathMaker.logs_path()}'
+        return (
+            f'rm -rf {PathMaker.logs_path()} ; mkdir -p {PathMaker.logs_path()} ; '
+            f'rm -rf {PathMaker.stats_path()} ; mkdir -p {PathMaker.stats_path()}'
+        )
 
     @staticmethod
-    def compile():
-        return 'cargo build --quiet --release --features benchmark'
+    def compile(repo_name='octopus'):
+        return f'cd {repo_name} && go build -o octopus-node .'
 
     @staticmethod
-    def generate_key(filename):
-        assert isinstance(filename, str)
-        return f'./node keys --filename {filename}'
+    def generate_configs(config_gen_path, template_path, output_dir):
+        """Run the Go config_gen tool to generate per-node YAML configs."""
+        return (
+            f'cd {config_gen_path} && '
+            f'go run main.go --template {template_path} --output-dir {output_dir}'
+        )
 
     @staticmethod
-    def run_node(keys, threshold_keys, committee, store, parameters, debug=False):
-        assert isinstance(keys, str)
-        assert isinstance(threshold_keys, str)
-        assert isinstance(committee, str)
-        assert isinstance(parameters, str)
-        assert isinstance(debug, bool)
-        v = '-vvv' if debug else '-vv'
-        return (f'./node {v} run --keys {keys} --threshold_keys {threshold_keys} --committee {committee} '
-                f'--store {store} --parameters {parameters}')
-
-    @staticmethod
-    def run_client(address, size, rate, timeout, synctime,nodes=[]):
-        assert isinstance(address, str)
-        assert isinstance(size, int) and size > 0
-        assert isinstance(rate, int) and rate >= 0
-        assert isinstance(nodes, list)
-        assert all(isinstance(x, str) for x in nodes)
-        nodes = f'--nodes {" ".join(nodes)}' if nodes else ''
-        return (f'./client {address} --size {size} '
-                f'--rate {rate} --timeout {timeout} --synctime {synctime} {nodes}')
+    def run_node(config_file, stats_dir='./stats', debug=False):
+        assert isinstance(config_file, str)
+        return f'./octopus-node --config {config_file} --stats-dir {stats_dir}'
 
     @staticmethod
     def kill():
         return 'tmux kill-server'
 
     @staticmethod
-    def alias_binaries(origin):
+    def alias_binary(origin):
         assert isinstance(origin, str)
-        node, client = join(origin, 'node'), join(origin, 'client')
-        return f'rm node ; rm client ; ln -s {node} . ; ln -s {client} .'
+        return f'rm -f octopus-node ; ln -s {origin} octopus-node'

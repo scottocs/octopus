@@ -1,16 +1,14 @@
-from os import error
 from fabric import Connection, ThreadingGroup as Group
 from fabric.exceptions import GroupException
 from paramiko import RSAKey
 from paramiko.ssh_exception import PasswordRequiredException, SSHException
 from os.path import basename, splitext
 from time import sleep
-from math import ceil
 from os.path import join
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from benchmark.config import Committee, Key, TSSKey, NodeParameters, BenchParameters, ConfigError
+from benchmark.config import GoConfigGenerator, BenchParameters, ConfigError
 from benchmark.utils import BenchError, Print, PathMaker, progress_bar
 from benchmark.commands import CommandMaker
 from benchmark.logs import LogParser, ParseError
@@ -18,7 +16,7 @@ from aws.instance import InstanceManager
 
 
 class FabricError(Exception):
-    ''' Wrapper for Fabric exception with a meaningfull error message. '''
+    ''' Wrapper for Fabric exception with a meaningful error message. '''
 
     def __init__(self, error):
         assert isinstance(error, GroupException)
@@ -52,26 +50,29 @@ class Bench:
                 raise ExecutionError(output.stderr)
 
     def install(self):
-        Print.info('Installing rust and cloning the repo...')
+        Print.info('Installing Go and cloning the repo...')
         cmd = [
             'sudo apt-get update',
             'sudo apt-get -y upgrade',
             'sudo apt-get -y autoremove',
 
-            # The following dependencies prevent the error: [error: linker `cc` not found].
-            'sudo apt-get -y install build-essential',
-            'sudo apt-get -y install cmake',
+            # Install build essentials
+            'sudo apt-get -y install build-essential git wget',
 
-            # Install rust (non-interactive).
-            'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y',
-            'source $HOME/.cargo/env',
-            'rustup default stable',
+            # Install Go (download official tarball)
+            'wget -q https://go.dev/dl/go1.25.1.linux-amd64.tar.gz -O /tmp/go.tar.gz',
+            'sudo rm -rf /usr/local/go',
+            'sudo tar -C /usr/local -xzf /tmp/go.tar.gz',
+            'rm /tmp/go.tar.gz',
 
-            # This is missing from the Rocksdb installer (needed for Rocksdb).
-            'sudo apt-get install -y clang',
+            # Setup Go environment
+            'echo \'export PATH=$PATH:/usr/local/go/bin\' >> $HOME/.profile',
+            'echo \'export GOPATH=$HOME/go\' >> $HOME/.profile',
+            'echo \'export PATH=$PATH:$GOPATH/bin\' >> $HOME/.profile',
+            'export PATH=$PATH:/usr/local/go/bin',
 
-            # Clone the repo.
-            f'(git clone {self.settings.repo_url} || (cd {self.settings.repo_name} ; git pull))'
+            # Clone the repo
+            f'(git clone {self.settings.repo_url} || (cd {self.settings.repo_name} ; git pull))',
         ]
         hosts = self.manager.hosts(flat=True)
         try:
@@ -96,16 +97,14 @@ class Bench:
 
     def _select_hosts(self, bench_parameters):
         nodes = max(bench_parameters.nodes)
-        
+
         # Ensure there are enough hosts.
         hosts = self.manager.hosts()
         if sum(len(x) for x in hosts.values()) < nodes:
             return []
-    
+
         # Select the hosts in different data centers.
         ordered = [x for y in hosts.values() for x in y]
-        # print(hosts,ordered)
-        # print(nodes,ordered[:nodes])
         return ordered[:nodes]
 
     def _background_run(self, host, command, log_file):
@@ -123,59 +122,33 @@ class Bench:
             f'(cd {self.settings.repo_name} && git fetch -f)',
             f'(cd {self.settings.repo_name} && git checkout -f {self.settings.branch})',
             f'(cd {self.settings.repo_name} && git pull -f)',
-            'source $HOME/.cargo/env',
-            f'(cd {self.settings.repo_name}/node && {CommandMaker.compile()})',
-            CommandMaker.alias_binaries(
-                f'./{self.settings.repo_name}/target/release/'
-            )
+            'export PATH=$PATH:/usr/local/go/bin',
+            f'(cd {self.settings.repo_name} && go build -o octopus-node .)',
+            CommandMaker.alias_binary(
+                f'./{self.settings.repo_name}/octopus-node'
+            ),
         ]
         g = Group(*hosts, user='ubuntu', connect_kwargs=self.connect)
         g.run(' && '.join(cmd), hide=True)
 
-    def _config(self, hosts, node_parameters):
+    def _config(self, hosts, bench_parameters):
         Print.info('Generating configuration files...')
 
         # Cleanup all local configuration files.
         cmd = CommandMaker.cleanup()
         subprocess.run([cmd], shell=True, stderr=subprocess.DEVNULL)
 
-        # Recompile the latest code.
-        cmd = CommandMaker.compile().split()
-        subprocess.run(cmd, check=True, cwd=PathMaker.node_crate_path())
+        # Generate config_template.yaml with the actual IPs
+        p2p_port = self.settings.p2p_port
+        config_gen = GoConfigGenerator(hosts, p2p_port, bench_parameters)
+        config_gen.generate_template(PathMaker.config_template_file())
 
-        # Create alias for the client and nodes binary.
-        cmd = CommandMaker.alias_binaries(PathMaker.binary_path())
-        subprocess.run([cmd], shell=True)
-
-        # Generate configuration files.
-        keys = []
-        key_files = [PathMaker.key_file(i) for i in range(len(hosts))]
-        for filename in key_files:
-            cmd = CommandMaker.generate_key(filename).split()
-            subprocess.run(cmd, check=True)
-            keys += [Key.from_file(filename)]
-
-        # Generate threshold signature files.
-        nodes = len(hosts)
-        cmd = './node threshold_keys'
-        for i in range(nodes):
-            cmd += ' --filename ' + PathMaker.threshold_key_file(i)
-        cmd = cmd.split()
-        subprocess.run(cmd, capture_output=True, check=True)
-
-        names = [x.name for x in keys]
-        smvba_addr = [f'{x}:{self.settings.smvba_port}' for x in hosts]
-        consensus_addr = [f'{x}:{self.settings.consensus_port}' for x in hosts]
-        front_addr = [f'{x}:{self.settings.front_port}' for x in hosts]
-        tss_keys = []
-        for i in range(nodes):
-            tss_keys += [TSSKey.from_file(PathMaker.threshold_key_file(i))]
-        ids = [x.id for x in tss_keys]
-        mempool_addr = [f'{x}:{self.settings.mempool_port}' for x in hosts]
-        committee = Committee(names, ids, consensus_addr,smvba_addr, front_addr, mempool_addr)
-        committee.print(PathMaker.committee_file())
-
-        node_parameters.print(PathMaker.parameters_file())
+        # Run config_gen to produce per-node YAML configs
+        GoConfigGenerator.run_config_gen(
+            PathMaker.config_gen_path(),
+            PathMaker.config_template_file(),
+            '.'  # Output to benchmark working directory
+        )
 
         # Cleanup all nodes.
         cmd = f'{CommandMaker.cleanup()} || true'
@@ -185,10 +158,8 @@ class Bench:
         # Upload configuration files in parallel.
         def upload_to_host(i, host):
             c = Connection(host, user='ubuntu', connect_kwargs=self.connect)
-            c.put(PathMaker.committee_file(), '.')
-            c.put(PathMaker.key_file(i), '.')
-            c.put(PathMaker.threshold_key_file(i), '.')
-            c.put(PathMaker.parameters_file(), '.')
+            config_file = PathMaker.node_config_file(i)
+            c.put(config_file, '.')
             return i
 
         Print.info('Uploading config files...')
@@ -203,9 +174,7 @@ class Bench:
                 print(f'\rUploading config files: {"█" * int(percent / 4)}{"-" * (25 - int(percent / 4))}| {percent:.1f}%', end='', flush=True)
             print()  # New line after progress bar
 
-        return committee
-
-    def _run_single(self, hosts, rate, bench_parameters, node_parameters, debug=False):
+    def _run_single(self, hosts, bench_parameters, debug=False):
         Print.info('Booting testbed...')
 
         # Kill any potentially unfinished run and delete logs.
@@ -214,65 +183,50 @@ class Bench:
         Print.info('Killed previous instances')
         sleep(10)
 
-        # Run the clients (they will wait for the nodes to be ready).
-        # Filter all faulty nodes from the client addresses (or they will wait
-        # for the faulty nodes to be online).
-        committee = Committee.load(PathMaker.committee_file())
-        addresses = [f'{x}:{self.settings.front_port}' for x in hosts]
-        rate_share = ceil(rate / committee.size())  # Take faults into account.
-        timeout = node_parameters.timeout_delay
-        synctime = node_parameters.node_sync_time
-        client_logs = [PathMaker.client_log_file(i) for i in range(len(hosts))]
-        for host, addr, log_file in zip(hosts, addresses, client_logs):
-            cmd = CommandMaker.run_client(
-                addr,
-                bench_parameters.tx_size,
-                rate_share,
-                timeout,
-                synctime,
-                nodes=addresses
-            )
-            self._background_run(host, cmd, log_file)
-
-        Print.info('Clients boosted...')
-        sleep(10)
-
         # Run the nodes.
-        key_files = [PathMaker.key_file(i) for i in range(len(hosts))]
-        dbs = [PathMaker.db_path(i) for i in range(len(hosts))]
+        # Go nodes self-generate transactions — no separate client needed.
         node_logs = [PathMaker.node_log_file(i) for i in range(len(hosts))]
-        threshold_key_files = [PathMaker.threshold_key_file(i) for i in range(len(hosts))]
-        for host, key_file, threshold_key_file, db, log_file in zip(hosts, key_files, threshold_key_files, dbs, node_logs):
+        for i, (host, log_file) in enumerate(zip(hosts, node_logs)):
             cmd = CommandMaker.run_node(
-                key_file,
-                threshold_key_file,
-                PathMaker.committee_file(),
-                db,
-                PathMaker.parameters_file(),
-                debug=debug
+                PathMaker.node_config_file(i),
+                stats_dir='./stats',
+                debug=debug,
             )
             self._background_run(host, cmd, log_file)
 
-        # Wait for the nodes to synchronize
-        Print.info('Waiting for the nodes to synchronize...')
-        sleep(node_parameters.node_sync_time / 1000)
+        # Wait for nodes to connect to each other
+        Print.info('Waiting for nodes to establish connections...')
+        sleep(15)
 
-        # Wait for all transactions to be processed.
+        # Wait for the protocol to finish (duration-based timeout).
         duration = bench_parameters.duration
         for _ in progress_bar(range(100), prefix=f'Running benchmark ({duration} sec):'):
             sleep(duration / 100)
         self.kill(hosts=hosts, delete_logs=False)
 
-    def _logs(self, hosts, faults, protocol, ddos, leader_window=3):
+    def _logs(self, hosts, faults, protocol):
         # Delete local logs (if any).
         cmd = CommandMaker.clean_logs()
         subprocess.run([cmd], shell=True, stderr=subprocess.DEVNULL)
 
-        # Download log files in parallel.
+        # Download log files and stats files in parallel.
         def download_from_host(i, host):
             c = Connection(host, user='ubuntu', connect_kwargs=self.connect)
-            c.get(PathMaker.node_log_file(i), local=PathMaker.node_log_file(i))
-            c.get(PathMaker.client_log_file(i), local=PathMaker.client_log_file(i))
+            # Download node log
+            try:
+                c.get(PathMaker.node_log_file(i), local=PathMaker.node_log_file(i))
+            except Exception:
+                pass
+            # Download stats CSV
+            try:
+                c.get(PathMaker.node_stats_csv(i), local=PathMaker.node_stats_csv(i))
+            except Exception:
+                pass
+            # Download stats log
+            try:
+                c.get(PathMaker.node_stats_log(i), local=PathMaker.node_stats_log(i))
+            except Exception:
+                pass
             return i
 
         Print.info('Downloading logs...')
@@ -289,16 +243,21 @@ class Bench:
 
         # Parse logs and return the parser.
         Print.info('Parsing logs and computing performance...')
-        return LogParser.process(PathMaker.logs_path(), faults=faults, protocol=protocol, ddos=ddos, leader_window=leader_window)
+        return LogParser.process(
+            PathMaker.logs_path(),
+            PathMaker.stats_path(),
+            faults=faults,
+            protocol=protocol,
+            nodes=len(hosts),
+        )
 
-    def run(self, bench_parameters_dict, node_parameters_dict, debug=False):
+    def run(self, bench_parameters_dict, debug=False):
         assert isinstance(debug, bool)
         Print.heading('Starting remote benchmark')
         try:
             bench_parameters = BenchParameters(bench_parameters_dict)
-            node_parameters = NodeParameters(node_parameters_dict)
         except ConfigError as e:
-            raise BenchError('Invalid nodes or bench parameters', e)
+            raise BenchError('Invalid bench parameters', e)
 
         # Select which hosts to use.
         selected_hosts = self._select_hosts(bench_parameters)
@@ -313,65 +272,41 @@ class Bench:
             e = FabricError(e) if isinstance(e, GroupException) else e
             raise BenchError('Failed to update nodes', e)
 
-        if node_parameters.protocol == 0:
-            Print.info('Running HotStuff')
-        elif node_parameters.protocol == 1:
-            Print.info('Running Ipotane')
-        elif node_parameters.protocol == 2:
-            Print.info('Running SMVBA')
-        else:
-            Print.info('Wrong protocol type!')
-            return
-
+        Print.info(f'Running protocol: {bench_parameters.protocol}')
         Print.info(f'{bench_parameters.faults} faults')
-        Print.info(f'Timeout {node_parameters.timeout_delay} ms, Network delay {node_parameters.network_delay} ms')
-        Print.info(f'DDOS attack {node_parameters.ddos}')
 
         hosts = selected_hosts[:bench_parameters.nodes[0]]
         # Upload all configuration files.
         try:
-            self._config(hosts, node_parameters)
+            self._config(hosts, bench_parameters)
         except (subprocess.SubprocessError, GroupException) as e:
             e = FabricError(e) if isinstance(e, GroupException) else e
             Print.error(BenchError('Failed to configure nodes', e))
-        
+
         # Run benchmarks.
         for n in bench_parameters.nodes:
-            for r in bench_parameters.rate:
-                Print.heading(f'\nRunning {n} nodes (input rate: {r:,} tx/s)')
-                hosts = selected_hosts[:n]
+            Print.heading(f'\nRunning {n} nodes (protocol: {bench_parameters.protocol})')
+            hosts = selected_hosts[:n]
 
-                # Upload all configuration files.
-                # try:
-                #     self._config(hosts, node_parameters)
-                # except (subprocess.SubprocessError, GroupException) as e:
-                #     e = FabricError(e) if isinstance(e, GroupException) else e
-                #     Print.error(BenchError('Failed to configure nodes', e))
-                #     continue
+            # Do not boot faulty nodes.
+            faults = bench_parameters.faults
+            hosts = hosts[:n-faults]
 
-                # Do not boot faulty nodes.
-                faults = bench_parameters.faults
-                hosts = hosts[:n-faults]
+            protocol = bench_parameters.protocol
 
-                protocol = node_parameters.protocol
-                ddos = node_parameters.ddos
-                leader_window = node_parameters.leader_window
-
-                # Run the benchmark.
-                for i in range(bench_parameters.runs):
-                    Print.heading(f'Run {i+1}/{bench_parameters.runs}')
-                    try:
-                        self._run_single(
-                            hosts, r, bench_parameters, node_parameters, debug
-                        )
-                        self._logs(hosts, faults, protocol, ddos, leader_window).print(
-                            PathMaker.result_file(n, r, bench_parameters.tx_size, faults),
-                            PathMaker.txs_file(n, r, bench_parameters.tx_size, faults),
-                            PathMaker.latency_file(n,r,bench_parameters.tx_size,faults)
-                        )
-                    except (subprocess.SubprocessError, GroupException, ParseError) as e:
-                        self.kill(hosts=hosts)
-                        if isinstance(e, GroupException):
-                            e = FabricError(e)
-                        Print.error(BenchError('Benchmark failed', e))
-                        continue
+            # Run the benchmark.
+            for i in range(bench_parameters.runs):
+                Print.heading(f'Run {i+1}/{bench_parameters.runs}')
+                try:
+                    self._run_single(
+                        hosts, bench_parameters, debug
+                    )
+                    self._logs(hosts, faults, protocol).print(
+                        PathMaker.result_file(n, bench_parameters.batch_size, bench_parameters.tx_size, faults),
+                    )
+                except (subprocess.SubprocessError, GroupException, ParseError) as e:
+                    self.kill(hosts=hosts)
+                    if isinstance(e, GroupException):
+                        e = FabricError(e)
+                    Print.error(BenchError('Benchmark failed', e))
+                    continue

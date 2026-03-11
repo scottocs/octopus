@@ -7,8 +7,11 @@ package main
 
 import (
 	"encoding/hex"
+	"flag"
 	"fmt"
 	"math/rand"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -42,17 +45,34 @@ func generateRandomNumber(nodeNum int, faultyNum int) []int {
 
 func main() {
 
+	templatePath := flag.String("template", "", "path to the config template file (without extension)")
+	outputDir := flag.String("output-dir", "", "directory to write generated config files")
+	flag.Parse()
+
 	viperRead := viper.New()
 	// for environment variables
 	viperRead.SetEnvPrefix("")
 	viperRead.AutomaticEnv()
 	replacer := strings.NewReplacer(".", "_")
 	viperRead.SetEnvKeyReplacer(replacer)
-	viperRead.SetConfigName("config_template")
-	viperRead.AddConfigPath("./")
+	if *templatePath != "" {
+		viperRead.SetConfigFile(*templatePath)
+	} else {
+		viperRead.SetConfigName("config_template")
+		viperRead.AddConfigPath("./")
+	}
 	err := viperRead.ReadInConfig()
 	if err != nil {
 		panic(err)
+	}
+
+	// Determine output directory
+	outDir := "."
+	if *outputDir != "" {
+		outDir = *outputDir
+		if err := os.MkdirAll(outDir, 0o755); err != nil {
+			panic(fmt.Sprintf("failed to create output directory: %v", err))
+		}
 	}
 
 	leaderCount := 1  // the number of nodes in first machine
@@ -183,6 +203,14 @@ func main() {
 	if txSize == 0 {
 		txSize = 200 // default value
 	}
+	abaRowThreshold := viperRead.GetInt("aba_row_threshold")
+	if abaRowThreshold <= 0 {
+		abaRowThreshold = 1
+	}
+	producerSpace := viperRead.GetInt("producer_space")
+	if producerSpace <= 0 {
+		producerSpace = abaRowThreshold + 50
+	}
 	faultyNode := generateRandomNumber(TotalNodeNum, faultyNum)
 	fmt.Println("FaultyNodes:", faultyNode)
 
@@ -208,7 +236,7 @@ func main() {
 			} else {
 				replicaId = (ipIndex-1)*ProcessCount + j + leaderCount
 			}
-			viperWrite.SetConfigFile(fmt.Sprintf("%s_%s.yaml", name, index))
+			viperWrite.SetConfigFile(filepath.Join(outDir, fmt.Sprintf("%s_%s.yaml", name, index)))
 			shareAsBytes, err := sign.EncodeTSPartialKey(shares[replicaId])
 			if err != nil {
 				panic("fail encode the share")
@@ -236,6 +264,8 @@ func main() {
 			viperWrite.Set("round", round)
 			viperWrite.Set("protocol", protocol)
 			viperWrite.Set("tx_size", txSize)
+			viperWrite.Set("aba_row_threshold", abaRowThreshold)
+			viperWrite.Set("producer_space", producerSpace)
 
 			if judgeWhetherInSlice(replicaId, faultyNode) {
 				viperWrite.Set("is_faulty", 1)
