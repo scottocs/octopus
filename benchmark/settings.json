@@ -1,20 +1,26 @@
 {
     "key": {
-        "name": "wahooplus",
-        "path": "/home/gzx/.ssh/id_ed25519",
-        "accesskey": "/home/gzx/.aliyun/access.json"
+        "name": "gnosis",
+        "path": "/home/gzx/.ssh/AWS"
     },
     "ports": {
-        "consensus": 8000
+        "smvba": 9000,
+        "consensus": 8000,
+        "mempool": 7000,
+        "front": 6000
+    },
+    "repo": {
+        "name": "ipotane",
+        "url": "https://github.com/guozhengxuan/ipotane",
+        "branch": "main"
     },
     "instances": {
-        "type": "ecs.g6e.xlarge",
+        "type": "m5d.xlarge",
         "regions": [
-            "eu-central-1",
-            "eu-west-1",
-            "ap-southeast-1",
+            "us-east-2",
+            "eu-north-1",
             "ap-northeast-1",
-            "ap-northeast-2"
+            "ap-southeast-2"
         ]
     }
 }

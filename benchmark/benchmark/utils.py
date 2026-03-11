@@ -11,9 +11,13 @@ class BenchError(Exception):
 
 class PathMaker:
     @staticmethod
-    def execute_file():
-        return "main"
-    
+    def binary_path():
+        return join('..', 'target', 'release')
+
+    @staticmethod
+    def node_crate_path():
+        return join('..', 'node')
+
     @staticmethod
     def committee_file():
         return '.committee.json'
@@ -25,53 +29,67 @@ class PathMaker:
     @staticmethod
     def key_file(i):
         assert isinstance(i, int) and i >= 0
-        return f'.node-key-{i}.json'
+        return f'.node-{i}.json'
 
     @staticmethod
     def threshold_key_file(i):
         assert isinstance(i, int) and i >= 0
-        return f'.node-ts-key-{i}.json'
+        return f'.node-tss-{i}.json'
         
     @staticmethod
     def db_path(i):
         assert isinstance(i, int) and i >= 0
-        return f'db-{i}'
+        return f'.db-{i}'
 
     @staticmethod
-    def logs_path(ts):
-        assert isinstance(ts, str)
-        return f'logs/{ts}'
+    def logs_path():
+        return 'logs'
 
     @staticmethod
-    def node_log_info_file(i,ts):
+    def node_log_file(i):
         assert isinstance(i, int) and i >= 0
-        return join(PathMaker.logs_path(ts), f'node-info-{i}.log')
-    
-    @staticmethod
-    def node_log_debug_file(i,ts):
-        assert isinstance(i, int) and i >= 0
-        return join(PathMaker.logs_path(ts), f'node-debug-{i}.log')
-    
-    @staticmethod
-    def node_log_warn_file(i,ts):
-        assert isinstance(i, int) and i >= 0
-        return join(PathMaker.logs_path(ts), f'node-warn-{i}.log')
-    
-    @staticmethod
-    def node_log_error_file(i,ts):
-        assert isinstance(i, int) and i >= 0
-        return join(PathMaker.logs_path(ts), f'node-error-{i}.log')
+        return join(PathMaker.logs_path(), f'node-{i}.log')
 
     @staticmethod
-    def results_path(ts):
-        assert isinstance(ts, str)
-        return f'results/{ts}'
+    def client_log_file(i):
+        assert isinstance(i, int) and i >= 0
+        return join(PathMaker.logs_path(), f'client-{i}.log')
 
     @staticmethod
-    def result_file(nodes, rate, tx_size, batch_size ,faults,ts):
+    def results_path():
+        return 'results'
+
+    @staticmethod
+    def result_file(nodes, rate, tx_size, faults):
         return join(
-            PathMaker.results_path(ts), f'bench-{nodes}-{rate}-{tx_size}-{batch_size}-{faults}.txt'
+            PathMaker.results_path(), f'bench-{nodes}-{rate}-{tx_size}-{faults}.txt'
         )
+
+    @staticmethod
+    def txs_file(nodes, rate, tx_size, faults):
+        return join(
+            PathMaker.results_path(), f'txs-{nodes}-{rate}-{tx_size}-{faults}.txt'
+        )
+    
+    @staticmethod
+    def latency_file(nodes,rate,tx_size,faults):
+        return join(
+            PathMaker.results_path(), f'latency-{nodes}-{rate}-{tx_size}-{faults}.txt'
+        )
+    @staticmethod
+    def plots_path():
+        return 'plots'
+
+    @staticmethod
+    def agg_file(type, nodes, rate, tx_size, faults, max_latency):
+        return join(
+            PathMaker.plots_path(),
+            f'{type}-{nodes}-{rate}-{tx_size}-{faults}-{max_latency}.txt'
+        )
+
+    @staticmethod
+    def plot_file(name, ext):
+        return join(PathMaker.plots_path(), f'{name}.{ext}')
 
 
 class Color:

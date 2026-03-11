@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"fmt"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -136,7 +137,11 @@ func TestSDumbo4NodesBasic(t *testing.T) {
 		fmt.Printf("Timing data exported to %s and metrics exported to %s\n", csvFile, logFile)
 
 		// Automatically run Python plotting script
-		cmd := exec.Command("python", "../scripts/plot_timing.py", csvFile)
+		pythonPath := "../benchmark/.venv/bin/python"
+		if runtime.GOOS == "windows" {
+			pythonPath = "../benchmark/.venv/Scripts/python.exe"
+		}
+		cmd := exec.Command(pythonPath, "../benchmark/local/plot_timing.py", csvFile)
 		output, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Logf("Warning: Failed to run plotting script: %v\n%s", err, string(output))

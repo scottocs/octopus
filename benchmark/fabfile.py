@@ -1,53 +1,62 @@
-import subprocess
 from fabric import task
 
-from benchmark.commands import CommandMaker
 from benchmark.local import LocalBench
 from benchmark.logs import ParseError, LogParser
-from benchmark.utils import BenchError,Print
-from alibaba.instance import InstanceManager
-from alibaba.remote import Bench
+from benchmark.utils import Print
+from benchmark.plot import Ploter, PlotError
+from aws.instance import InstanceManager
+from aws.remote import Bench, BenchError
+
 
 @task
 def local(ctx):
     ''' Run benchmarks on localhost '''
     bench_params = {
-        'nodes': 7,
-        'duration': 20,
-        'rate': 3_000,                  # tx send rate
-        'batch_size': 800,              # the max number of tx that can be hold 
-        'log_level': 0b1111,            # 0x1 infolevel 0x2 debuglevel 0x4 warnlevel 0x8 errorlevel
-        'protocol_name': "Wahoo++"
+        'nodes': 4,
+        'rate': 10_000,
+        'tx_size': 512,
+        'faults': 0,
+        'duration': 10,
     }
     node_params = {
-        "pool": {
-            # "rate": 1_000,              # ignore: tx send rate 
-            "tx_size": 250,               # tx size
-            # "batch_size": 200,          # ignore: the max number of tx that can be hold 
-            "max_queue_size": 10_000 
-	    },
-        "consensus": {
-            "sync_timeout": 500,        # node sync time
-            "network_delay": 50,        # network delay
-            "min_block_delay": 0,       # send block delay
-            "ddos": False,              # DDOS attack
-            "faults": 0,                # the number of byzantine node
-            "retry_delay": 5_000        # request block period
-        }
+        'consensus': {
+            'node_sync_time': 500,
+            'timeout_delay': 1_000,
+            'sync_retry_delay': 10_000,
+            'max_payload_size': 1_000,
+            'min_block_delay': 0,
+            'network_delay': 15_000, # message delay on the leaders' proposals during DDoS
+            'ddos': False, # True for DDoS attack on the leader, False otherwise
+            'random_ddos': True,
+            'random_ddos_chance': 100,
+            'fallback_length': 2,
+            'exp': 0, # verification switch
+            'leader_window': 2
+        },
+        'mempool': {
+            'queue_capacity': 100_000,
+            'sync_retry_delay': 10_000,
+            'max_payload_size': 500_000,
+            'min_block_delay': 0
+        },
+        'protocol': 2, # 0 for 2-chain HotStuff, 1 for Gnosis, 2 for SMVBA
     }
     try:
-        ret = LocalBench(bench_params, node_params).run(debug=True).result()
+        ret = LocalBench(bench_params, node_params).run(debug=False).result()
         print(ret)
     except BenchError as e:
         Print.error(e)
 
+
 @task
-def create(ctx, nodes=7):
+def create(ctx, nodes=[4,4,4,4]): # 创建机器实例  nodes表示在一台机器上跑多少个节点
     ''' Create a testbed'''
     try:
+        nodes=[4,4,4,4]
         InstanceManager.make().create_instances(nodes)
     except BenchError as e:
         Print.error(e)
+
 
 @task
 def destroy(ctx):
@@ -57,13 +66,6 @@ def destroy(ctx):
     except BenchError as e:
         Print.error(e)
 
-@task
-def cleansecurity(ctx):
-    ''' Destroy the testbed '''
-    try:
-        InstanceManager.make().delete_security()
-    except BenchError as e:
-        Print.error(e)
 
 @task
 def start(ctx, max=10):
@@ -73,6 +75,7 @@ def start(ctx, max=10):
     except BenchError as e:
         Print.error(e)
 
+
 @task
 def stop(ctx):
     ''' Stop all machines '''
@@ -81,19 +84,6 @@ def stop(ctx):
     except BenchError as e:
         Print.error(e)
 
-@task
-def install(ctx):
-    try:
-        Bench(ctx).install()
-    except BenchError as e:
-        Print.error(e)
-
-@task
-def uploadexec(ctx):
-    try:
-        Bench(ctx).upload_exec()
-    except BenchError as e:
-        Print.error(e)
 
 @task
 def info(ctx):
@@ -103,65 +93,84 @@ def info(ctx):
     except BenchError as e:
         Print.error(e)
 
+
+@task
+def install(ctx):
+    ''' Install ParBFT1 on all machines '''
+    try:
+        Bench(ctx).install()
+    except BenchError as e:
+        Print.error(e)
+
+
 @task
 def remote(ctx):
     ''' Run benchmarks on AWS '''
     bench_params = {
-        'nodes': [31],
-        'node_instance': 1,                                             # the number of running instance for a node  (max = 4)
-        'duration': 40,
-        'rate': 5_000,                                                  # tx send rate
-        'batch_size': [1000],                              # the max number of tx that can be hold 
-        'log_level': 0b1111,                                            # 0x1 infolevel 0x2 debuglevel 0x4 warnlevel 0x8 errorlevel
-        'protocol_name': "Wahoo++",
-        'runs': 1
+        'nodes': [16],
+        'rate': [50_000, 10_000, 15_000],
+        'tx_size': 16,
+        'faults': 0, 
+        'duration': 100,
+        'runs': 1,
     }
     node_params = {
-        "pool": {
-            # "rate": 1_000,              # ignore: tx send rate 
-            "tx_size": 250,               # tx size
-            # "batch_size": 200,          # ignore: the max number of tx that can be hold 
-            "max_queue_size": 100_000 
-	    },
-        "consensus": {
-            "sync_timeout": 1_000,      # node sync time
-            "network_delay": 1_000,     # network delay
-            "min_block_delay": 0,       # send block delay
-            "ddos": False,              # DDOS attack
-            "faults": 0,                # the number of byzantine node
-            "retry_delay": 5_000        # request block period
-        }
+        'consensus': {
+            'node_sync_time': 60_000,
+            'timeout_delay': 300,
+            'sync_retry_delay': 100_000,
+            'max_payload_size': 1_000,
+            'min_block_delay': 0,
+            'network_delay': 20_000, # message delay on the leaders' proposals during DDoS
+            'ddos': False, # True for DDoS attack on the leader, False otherwise
+            'random_ddos': False,
+            'random_ddos_chance': 20,
+            'fallback_length': 2,
+            'exp': 1, # multiplicative factor for exponential fallback
+            'leader_window': 3
+        },
+        'mempool': {
+            'queue_capacity': 100_000,
+            'sync_retry_delay': 100_000,
+            'max_payload_size': 15_625,
+            'min_block_delay': 100
+        },
+        'protocol': 1, # 0 for 2-chain HotStuff, 1 for Ditto, 2 for 2-chain VABA
     }
     try:
         Bench(ctx).run(bench_params, node_params, debug=False)
     except BenchError as e:
         Print.error(e)
 
+
+@task
+def plot(ctx):
+    ''' Plot performance using the logs generated by "fab remote" '''
+    plot_params = {
+        'nodes': [10, 20, 50],
+        'tx_size': 512,
+        'faults': [0],
+        'max_latency': [3_000, 6_000]
+    }
+    try:
+        Ploter.plot(plot_params)
+    except PlotError as e:
+        Print.error(BenchError('Failed to plot performance', e))
+
+
 @task
 def kill(ctx):
-    ''' Stop any HotStuff execution on all machines '''
+    ''' Stop any ParBFT execution on all machines '''
     try:
         Bench(ctx).kill()
     except BenchError as e:
         Print.error(e)
 
-@task
-def download(ctx,node_instance=2,ts="2024-06-19-09-02-46"):
-    ''' download logs '''
-    try:
-        print(Bench(ctx).download(node_instance,ts).result())
-    except BenchError as e:
-        Print.error(e)
-
-@task
-def clean(ctx):
-    cmd = f'{CommandMaker.cleanup_configs()};rm -f main'
-    subprocess.run([cmd], shell=True, stderr=subprocess.DEVNULL)
 
 @task
 def logs(ctx):
     ''' Print a summary of the logs '''
-    # try:
-    print(LogParser.process('./logs/2024-06-03v11:18:47').result())
-    # except ParseError as e:
-    #     Print.error(BenchError('Failed to parse logs', e))
+    try:
+        LogParser.process('./logs').print("./results/temp_result.txt","./results/temp_txs.txt","./results/temp_latency.txt")
+    except ParseError as e:
+        Print.error(BenchError('Failed to parse logs', e))

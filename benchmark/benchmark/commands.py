@@ -6,49 +6,52 @@ from benchmark.utils import PathMaker
 class CommandMaker:
 
     @staticmethod
-    def cleanup_configs():
-        return f'rm -rf db-* ; rm -f .*.json'
-        
-    def cleanup_parameters():
-        return f'rm -f .parameters.json'
-
-    def cleanup_db():
-        return f'rm -rf db-*'
-    
-    @staticmethod
-    def make_logs_and_result_dir(ts):
-        return f'mkdir -p {PathMaker.logs_path(ts)} ; mkdir -p {PathMaker.results_path(ts)}'
+    def cleanup():
+        return (
+            f'rm -r .db-* ; rm .*.json ; mkdir -p {PathMaker.results_path()}'
+        )
 
     @staticmethod
-    def make_logs_dir(ts):
-        return f'mkdir -p {PathMaker.logs_path(ts)}'
-    
+    def clean_logs():
+        return f'rm -r {PathMaker.logs_path()} ; mkdir -p {PathMaker.logs_path()}'
+
     @staticmethod
     def compile():
-        return 'go build ../main.go'
+        return 'cargo build --quiet --release --features benchmark'
 
     @staticmethod
-    def generate_key(path,nodes):
-        assert isinstance(path, str)
-        return f'./main keys --path {path} --nodes {nodes}'
-    
+    def generate_key(filename):
+        assert isinstance(filename, str)
+        return f'./node keys --filename {filename}'
+
     @staticmethod
-    def generate_tss_key(path,N,T):
-        assert isinstance(path, str)
-        return f'./main threshold_keys --path {path} --N {N} --T {T}'
-    
-    @staticmethod
-    def run_node(nodeid,keys, threshold_keys, committee, store, parameters, ts,level):
-        assert isinstance(nodeid,int)
+    def run_node(keys, threshold_keys, committee, store, parameters, debug=False):
         assert isinstance(keys, str)
         assert isinstance(threshold_keys, str)
         assert isinstance(committee, str)
         assert isinstance(parameters, str)
+        assert isinstance(debug, bool)
+        v = '-vvv' if debug else '-vv'
+        return (f'./node {v} run --keys {keys} --threshold_keys {threshold_keys} --committee {committee} '
+                f'--store {store} --parameters {parameters}')
 
-        return (f'./main run --keys {keys} --threshold_keys {threshold_keys} --committee {committee} '
-                f'--store {store} --parameters {parameters} --log_level {level} '
-                f'--log_out {PathMaker.logs_path(ts)} --node_id {nodeid}')
+    @staticmethod
+    def run_client(address, size, rate, timeout, synctime,nodes=[]):
+        assert isinstance(address, str)
+        assert isinstance(size, int) and size > 0
+        assert isinstance(rate, int) and rate >= 0
+        assert isinstance(nodes, list)
+        assert all(isinstance(x, str) for x in nodes)
+        nodes = f'--nodes {" ".join(nodes)}' if nodes else ''
+        return (f'./client {address} --size {size} '
+                f'--rate {rate} --timeout {timeout} --synctime {synctime} {nodes}')
 
     @staticmethod
     def kill():
         return 'tmux kill-server'
+
+    @staticmethod
+    def alias_binaries(origin):
+        assert isinstance(origin, str)
+        node, client = join(origin, 'node'), join(origin, 'client')
+        return f'rm node ; rm client ; ln -s {node} . ; ln -s {client} .'
