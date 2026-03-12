@@ -142,6 +142,10 @@ type MVBAInstanceInterface interface {
 	GetHaltSent() bool
 	SetHaltSent(sent bool)
 
+	// PB2 started tracking
+	GetPB2Started() bool
+	SetPB2Started(started bool)
+
 	// View state reset
 	ResetViewState()
 
@@ -234,6 +238,9 @@ type BaseMVBAInstance struct {
 	HaltReceived map[string]*HALTMsg
 	Halted       bool
 	HaltSent     bool
+
+	// PB2 started flag (independent of status to avoid race condition)
+	PB2Started bool
 }
 
 // NewBaseMVBAInstance creates a new BaseMVBAInstance with initialized maps
@@ -341,6 +348,8 @@ func (b *BaseMVBAInstance) GetHalted() bool                        { return b.Ha
 func (b *BaseMVBAInstance) SetHalted(h bool)                       { b.Halted = h }
 func (b *BaseMVBAInstance) GetHaltSent() bool                      { return b.HaltSent }
 func (b *BaseMVBAInstance) SetHaltSent(s bool)                     { b.HaltSent = s }
+func (b *BaseMVBAInstance) GetPB2Started() bool                    { return b.PB2Started }
+func (b *BaseMVBAInstance) SetPB2Started(s bool)                   { b.PB2Started = s }
 
 func (b *BaseMVBAInstance) ResetViewState() {
 	// Reset PB state
@@ -373,6 +382,9 @@ func (b *BaseMVBAInstance) ResetViewState() {
 	b.HaltReceived = make(map[string]*HALTMsg)
 	b.Halted = false
 	b.HaltSent = false
+
+	// Reset PB2 started flag
+	b.PB2Started = false
 
 	// Reset status to Finish (waiting for n-f FINISH messages)
 	b.Status = MVBAStatusFinish

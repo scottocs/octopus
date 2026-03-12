@@ -49,8 +49,6 @@ type SMVBAContext struct {
 	BroadcastHaltMsg        func(msg interface{}) error
 	CommitBlock             func(epoch uint64, block interface{})
 
-	isViewChanging bool
-
 	// Logger
 	Logger interface {
 		Debug(msg string, keysAndValues ...interface{})
@@ -163,7 +161,7 @@ func (m *SMVBAManager) onSMVBAPB1LockReceived(epoch uint64, lock pb.LockOutput, 
 		mi.SetLockedValue(lock.ValueHash)
 		mi.SetLockedSigma1(lock.LockSig)
 	}
-	alreadyStartedPB2 := mi.GetStatus() >= MVBAStatusPB2
+	alreadyStartedPB2 := mi.GetPB2Started()
 	currentView := mi.GetView()
 	m.context.MVBALock.Unlock()
 
@@ -199,11 +197,15 @@ func (m *SMVBAManager) startSMVBAPB2(epoch uint64, view uint64, proposer string,
 	mi := mvbaInst.(MVBAInstanceInterface)
 
 	m.context.MVBALock.Lock()
-	if mi.GetStatus() >= MVBAStatusPB2 {
+	if mi.GetPB2Started() {
 		m.context.MVBALock.Unlock()
 		return
 	}
-	mi.SetStatus(MVBAStatusPB2)
+	mi.SetPB2Started(true)
+	// Only advance status if it hasn't already advanced past PB2
+	if mi.GetStatus() < MVBAStatusPB2 {
+		mi.SetStatus(MVBAStatusPB2)
+	}
 	m.context.MVBALock.Unlock()
 
 	pb2Inst := m.context.GetOrCreateSMVBAPB2(epoch, view)
@@ -436,19 +438,11 @@ func (m *SMVBAManager) enterVotingPhase(epoch uint64, mvbaInst interface{}) {
 		return
 	}
 
-	// Leader doesn't have FINISH message - this means leader didn't participate in SMVBA
-	// Even if we have a lock, we cannot commit without leader's Wi data
-	// Send PreVote-No to trigger view change and elect a valid leader
-	hasLock := len(mi.GetLockedValue()) > 0
+	// Leader doesn't have FINISH message - send PreVote-No to trigger view change
 	m.context.MVBALock.Unlock()
 
-	if hasLock {
-		if m.context.NodeIndex == 0 {
-			m.context.Logger.Info("elected leader has no FINISH message (no Wi data), sending PreVote-No to trigger view change", "epoch", epoch, "leader", leaderName, "leaderIndex", leader)
-		}
-	}
-
-	// Always send PreVote-No when leader has no Wi data, regardless of our lock status
+	m.context.Logger.Debug("leader has no FINISH, sending PreVote-No",
+		"epoch", epoch, "leader", leaderName, "leaderIndex", leader)
 	m.sendPreVoteNo(epoch, leader)
 }
 
@@ -724,11 +718,7 @@ func (m *SMVBAManager) HandleVoteMsg(msg *VOTEMsg, mvbaInst interface{}) {
 		go m.sendHaltWithAggregation(msg.ID, msg.Leader, decidedValue, stage2ShareList, mvbaInst)
 	} else if noCount == threshold && !alreadyHalted {
 		m.context.Logger.Debug("received 2f+1 Vote-No, initiating view change", "epoch", msg.ID, "currentView", msg.View)
-		if !m.context.isViewChanging {
-			m.context.isViewChanging = true
-			go m.handleViewChange(msg.ID, msg.View, msg.Leader, mvbaInst)
-			m.context.isViewChanging = false
-		}
+		go m.handleViewChange(msg.ID, msg.View, msg.Leader, mvbaInst)
 	}
 }
 

@@ -103,7 +103,7 @@ func TestDumboNG4NodesBasic(t *testing.T) {
 	batchSize := 1000          // Number of transactions per block
 	rounds := 100              // Number of consensus rounds to run (Total blocks = rounds * numNodes)
 	useThresholdCrypto := true // Whether to use threshold signatures
-	f := 3                     // Max faulty nodes
+	f := 1                     // Max faulty nodes
 	n := 3*f + 1               // Number of nodes
 
 	logLevel := 3 // Log level for nodes: see https://pkg.go.dev/github.com/hashicorp/go-hclog@v1.6.3#Level
