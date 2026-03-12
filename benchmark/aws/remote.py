@@ -1,6 +1,6 @@
 from fabric import Connection, ThreadingGroup as Group
 from fabric.exceptions import GroupException
-from paramiko import RSAKey
+from paramiko import RSAKey, Ed25519Key, ECDSAKey
 from paramiko.ssh_exception import PasswordRequiredException, SSHException
 from os.path import basename, splitext
 from time import sleep
@@ -34,9 +34,21 @@ class Bench:
         self.manager = InstanceManager.make()
         self.settings = self.manager.settings
         try:
-            ctx.connect_kwargs.pkey = RSAKey.from_private_key_file(
-                self.manager.settings.key_path
-            )
+            key_path = self.manager.settings.key_path
+            key_loaders = [RSAKey, Ed25519Key, ECDSAKey]
+            
+            pkey = None
+            for key_cls in key_loaders:
+                try:
+                    pkey = key_cls.from_private_key_file(key_path)
+                    break
+                except SSHException:
+                    continue
+            
+            if pkey is None:
+                raise SSHException('Unsupported private key type or invalid key format')
+            
+            ctx.connect_kwargs.pkey = pkey
             self.connect = ctx.connect_kwargs
         except (IOError, PasswordRequiredException, SSHException) as e:
             raise BenchError('Failed to load SSH key', e)
@@ -191,7 +203,7 @@ class Bench:
                 print(f'\rUploading config files: {"█" * int(percent / 4)}{"-" * (25 - int(percent / 4))}| {percent:.1f}%', end='', flush=True)
             print()  # New line after progress bar
 
-    def _run_single(self, hosts, bench_parameters, debug=False):
+    def _run_single(self, hosts, bench_parameters, protocol, debug=False):
         Print.info('Booting testbed...')
 
         # Kill any potentially unfinished run and delete logs.
@@ -328,7 +340,7 @@ class Bench:
                 Print.heading(f'Run {i+1}/{bench_parameters.runs}')
                 try:
                     self._run_single(
-                        hosts, bench_parameters, debug
+                        hosts, bench_parameters, protocol, debug
                     )
                     self._logs(hosts, faults, protocol).print(
                         PathMaker.result_file(n, bench_parameters.batch_size, bench_parameters.tx_size, faults),

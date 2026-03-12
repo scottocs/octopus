@@ -12,7 +12,7 @@
         "branch": "master"
     },
     "instances": {
-        "type": "m5d.xlarge",
+        "type": "m7i-flex.large",
         "regions": [
             "us-east-2",
             "eu-north-1",

@@ -39,3 +39,4 @@ benchmark/*.yaml
 /benchmark/stats
 octopus-node
 /benchmark/results
+/benchmark/download
