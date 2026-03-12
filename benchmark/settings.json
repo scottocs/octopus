@@ -9,7 +9,7 @@
     "repo": {
         "name": "octopus",
         "url": "https://github.com/scottocs/octopus",
-        "branch": "main"
+        "branch": "master"
     },
     "instances": {
         "type": "m5d.xlarge",

@@ -146,21 +146,23 @@ class Bench:
 
     def _config(self, hosts, bench_parameters):
         Print.info('Generating configuration files...')
+        protocol = bench_parameters.protocol
 
         # Cleanup all local configuration files.
         cmd = CommandMaker.cleanup()
         subprocess.run([cmd], shell=True, stderr=subprocess.DEVNULL)
+        os.makedirs(PathMaker.config_path(protocol), exist_ok=True)
 
         # Generate config_template.yaml with the actual IPs
         p2p_port = self.settings.p2p_port
         config_gen = GoConfigGenerator(hosts, p2p_port, bench_parameters)
-        config_gen.generate_template(PathMaker.config_template_file())
+        config_gen.generate_template(PathMaker.config_template_file(protocol))
 
         # Run config_gen to produce per-node YAML configs
         GoConfigGenerator.run_config_gen(
             PathMaker.config_gen_path(),
-            PathMaker.config_template_file(),
-            '.'  # Output to benchmark working directory
+            PathMaker.config_template_file(protocol),
+            PathMaker.config_path(protocol),
         )
 
         # Cleanup all nodes.
@@ -171,8 +173,10 @@ class Bench:
         # Upload configuration files in parallel.
         def upload_to_host(i, host):
             c = Connection(host, user='ubuntu', connect_kwargs=self.connect)
-            config_file = PathMaker.node_config_file(i)
-            c.put(config_file, '.')
+            config_file = PathMaker.node_config_file(i, protocol)
+            remote_config_dir = PathMaker.config_path(protocol).replace('\\', '/')
+            c.run(f'mkdir -p {remote_config_dir}', hide=True)
+            c.put(config_file, PathMaker.node_config_file(i, protocol).replace('\\', '/'))
             return i
 
         Print.info('Uploading config files...')
@@ -208,7 +212,7 @@ class Bench:
             # Ensure Unix-style path separator for remote execution
             remote_log_file = log_file.replace('\\', '/')
             cmd = CommandMaker.run_node(
-                PathMaker.node_config_file(i),
+                PathMaker.node_config_file(i, protocol).replace('\\', '/'),
                 stats_dir='./stats',
                 debug=debug,
             )

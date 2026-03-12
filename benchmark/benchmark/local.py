@@ -1,4 +1,5 @@
 import subprocess
+from os import makedirs
 from os.path import basename, splitext
 from time import sleep
 
@@ -62,14 +63,15 @@ class LocalBench:
             config_gen = GoConfigGenerator(
                 hosts, self.BASE_PORT, self.bench_parameters
             )
-            config_gen.generate_template(PathMaker.config_template_file())
+            makedirs(PathMaker.config_path(self.protocol), exist_ok=True)
+            config_gen.generate_template(PathMaker.config_template_file(self.protocol))
 
             # Run config_gen to produce per-node YAML configs.
             Print.info('Generating node configs...')
             GoConfigGenerator.run_config_gen(
                 PathMaker.config_gen_path(),
-                PathMaker.config_template_file(),
-                '.',  # output to benchmark working directory
+                PathMaker.config_template_file(self.protocol),
+                PathMaker.config_path(self.protocol),
             )
 
             # Do not boot faulty nodes.
@@ -82,7 +84,7 @@ class LocalBench:
             node_logs = [PathMaker.node_log_file(i) for i in range(active_nodes)]
             for i, log_file in enumerate(node_logs):
                 cmd = CommandMaker.run_node(
-                    PathMaker.node_config_file(i),
+                    PathMaker.node_config_file(i, self.protocol),
                     stats_dir='./stats',
                     debug=debug,
                 )

@@ -7,6 +7,7 @@ class CommandMaker:
     def cleanup():
         return (
             f'rm -rf .db-* ; rm -f *.yaml ; rm -f .config_template.yaml ; '
+            f'rm -rf {PathMaker.config_path()} ; mkdir -p {PathMaker.config_path()} ; '
             f'mkdir -p {PathMaker.results_path()} ; mkdir -p {PathMaker.stats_path()}'
         )
 
