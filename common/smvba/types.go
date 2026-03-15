@@ -354,13 +354,14 @@ func (b *BaseMVBAInstance) SetPB2Started(s bool)                   { b.PB2Starte
 func (b *BaseMVBAInstance) ResetViewState() {
 	// Reset PB state
 	b.PB1ValueReceived = make(map[string]bool)
-	b.PB1Values = make(map[string][]byte)
+	// Do NOT clear PB1Values across view changes: the leader's Wi data may be
+	// needed by HandleHaltMsg after a view change (HALT can arrive after view
+	// change, but leaderWiData must still be available to CommitBlocksFromWi).
 	b.PB2ValueReceived = make(map[string]*FINISHMsg)
 	b.PB2LockReceived = make(map[string]bool)
 
-	// Reset locked value for new view (will be set based on new view's input)
-	b.LockedValue = nil
-	b.LockedSigma1 = nil
+	// Keep locked value across views so the next view can continue using lock proof.
+	// A newer lock can still overwrite these fields when PB1/PREVOTE evidence arrives.
 
 	// Reset leader election state (each view needs new election)
 	b.DoneReceived = make(map[string]bool)

@@ -211,7 +211,7 @@ func (m *SMVBAManager) startSMVBAPB2(epoch uint64, view uint64, proposer string,
 	pb2Inst := m.context.GetOrCreateSMVBAPB2(epoch, view)
 
 	// Start listener for PB2 outputs (before broadcasting)
-	go m.listenSMVBAPB2Outputs(epoch, pb2Inst, proposer, mvbaInst)
+	go m.listenSMVBAPB2Outputs(epoch, view, pb2Inst, proposer, mvbaInst)
 
 	// Input (vs, σ1) to PB2
 	dataSN := epoch*uint64(m.context.NodeNum) + m.context.NodeIndex
@@ -223,14 +223,14 @@ func (m *SMVBAManager) startSMVBAPB2(epoch uint64, view uint64, proposer string,
 }
 
 // listenSMVBAPB2Outputs listens for SMVBA PB2 outputs
-func (m *SMVBAManager) listenSMVBAPB2Outputs(epoch uint64, pb2Inst *pb.ProvableBroadcaster, proposer string, mvbaInst interface{}) {
+func (m *SMVBAManager) listenSMVBAPB2Outputs(epoch uint64, view uint64, pb2Inst *pb.ProvableBroadcaster, proposer string, mvbaInst interface{}) {
 	valueCh := pb2Inst.ReturnValueChan()
 	lockCh := pb2Inst.ReturnLockChan()
 
 	// Listen for PB2 lock outputs
 	go func() {
 		for lock := range lockCh {
-			m.onSMVBAPB2LockReceived(epoch, lock)
+			m.onSMVBAPB2LockReceived(epoch, view, lock)
 		}
 	}()
 
@@ -243,11 +243,11 @@ func (m *SMVBAManager) listenSMVBAPB2Outputs(epoch uint64, pb2Inst *pb.ProvableB
 }
 
 // onSMVBAPB2LockReceived is called when SMVBA PB2 lock is received
-func (m *SMVBAManager) onSMVBAPB2LockReceived(epoch uint64, lock pb.LockOutput) {
+func (m *SMVBAManager) onSMVBAPB2LockReceived(epoch uint64, view uint64, lock pb.LockOutput) {
 	finishMsg := &FINISHMsg{
 		Proposer: lock.Proposer,
 		ID:       epoch,
-		View:     0,
+		View:     view,
 		V:        lock.ValueHash,
 		Sigma:    lock.LockSig,
 	}
@@ -263,6 +263,13 @@ func (m *SMVBAManager) HandleFinishMsg(msg *FINISHMsg, mvbaInst interface{}) {
 	alreadyStartedSMVBALE := false
 
 	m.context.MVBALock.Lock()
+	currentView := mi.GetView()
+	if msg.View != currentView {
+		m.context.Logger.Debug("ignoring FINISH from different view", "epoch", msg.ID, "msgView", msg.View, "currentView", currentView, "proposer", msg.Proposer)
+		m.context.MVBALock.Unlock()
+		return
+	}
+
 	if mi.GetStatus() == MVBAStatusDone || mi.GetLeaderDecided() {
 		alreadyStartedSMVBALE = true
 	}
@@ -363,6 +370,13 @@ func (m *SMVBAManager) HandleDoneMsg(msg *DONEMsg, mvbaInst interface{}) {
 	mi := mvbaInst.(MVBAInstanceInterface)
 
 	m.context.MVBALock.Lock()
+	currentView := mi.GetView()
+	if msg.View != currentView {
+		m.context.Logger.Debug("ignoring DONE from different view", "epoch", msg.ID, "msgView", msg.View, "currentView", currentView, "proposer", msg.Proposer)
+		m.context.MVBALock.Unlock()
+		return
+	}
+
 	if mi.GetStatus() >= MVBAStatusDone {
 		m.context.MVBALock.Unlock()
 		return
@@ -396,6 +410,7 @@ func (m *SMVBAManager) enterVotingPhase(epoch uint64, mvbaInst interface{}) {
 		return
 	}
 	mi.SetStatus(MVBAStatusPreVote)
+	currentView := mi.GetView()
 	leader := mi.GetElectedLeader()
 
 	leaderName := m.context.ClusterName[leader]
@@ -423,7 +438,7 @@ func (m *SMVBAManager) enterVotingPhase(epoch uint64, mvbaInst interface{}) {
 		haltMsg := &HALTMsg{
 			Proposer: m.context.NodeName,
 			ID:       epoch,
-			View:     0,
+			View:     currentView,
 			Leader:   leader,
 			V:        finishMsg.V,
 			Sigma2:   finishMsg.Sigma,
@@ -443,16 +458,16 @@ func (m *SMVBAManager) enterVotingPhase(epoch uint64, mvbaInst interface{}) {
 
 	m.context.Logger.Debug("leader has no FINISH, sending PreVote-No",
 		"epoch", epoch, "leader", leaderName, "leaderIndex", leader)
-	m.sendPreVoteNo(epoch, leader)
+	m.sendPreVoteNo(epoch, currentView, leader)
 }
 
 // sendPreVoteYes sends a PreVote-Yes message
-func (m *SMVBAManager) sendPreVoteYes(epoch uint64, leader uint64, v []byte, sigma []byte) {
+func (m *SMVBAManager) sendPreVoteYes(epoch uint64, view uint64, leader uint64, v []byte, sigma []byte) {
 	m.context.Logger.Debug("sending PreVote-Yes with lock", "epoch", epoch, "leader", leader)
 	prevoteMsg := &PREVOTEMsg{
 		Proposer: m.context.NodeName,
 		ID:       epoch,
-		View:     0,
+		View:     view,
 		Leader:   leader,
 		Yes:      true,
 		V:        v,
@@ -465,10 +480,10 @@ func (m *SMVBAManager) sendPreVoteYes(epoch uint64, leader uint64, v []byte, sig
 }
 
 // sendPreVoteNo sends a PreVote-No message with threshold signature share
-func (m *SMVBAManager) sendPreVoteNo(epoch uint64, leader uint64) {
+func (m *SMVBAManager) sendPreVoteNo(epoch uint64, view uint64, leader uint64) {
 	m.context.Logger.Debug("sending PreVote-No (no lock)", "epoch", epoch, "leader", leader)
 
-	noDigestBytes, err := m.encodePreVoteNoDigest(epoch, 0, leader)
+	noDigestBytes, err := m.encodePreVoteNoDigest(epoch, view, leader)
 	if err != nil {
 		m.context.Logger.Error("failed to encode digest for PreVote-No share", "epoch", epoch, "error", err)
 		return
@@ -485,7 +500,7 @@ func (m *SMVBAManager) sendPreVoteNo(epoch uint64, leader uint64) {
 	prevoteMsg := &PREVOTEMsg{
 		Proposer: m.context.NodeName,
 		ID:       epoch,
-		View:     0,
+		View:     view,
 		Leader:   leader,
 		Yes:      false,
 		V:        nil,
@@ -502,6 +517,13 @@ func (m *SMVBAManager) HandlePreVoteMsg(msg *PREVOTEMsg, mvbaInst interface{}) {
 	mi := mvbaInst.(MVBAInstanceInterface)
 
 	m.context.MVBALock.Lock()
+	currentView := mi.GetView()
+	if msg.View != currentView {
+		m.context.Logger.Debug("ignoring PREVOTE from different view", "epoch", msg.ID, "msgView", msg.View, "currentView", currentView, "proposer", msg.Proposer)
+		m.context.MVBALock.Unlock()
+		return
+	}
+
 	if mi.GetPreVoteReceived(msg.Proposer) != nil {
 		m.context.MVBALock.Unlock()
 		return
@@ -522,19 +544,21 @@ func (m *SMVBAManager) HandlePreVoteMsg(msg *PREVOTEMsg, mvbaInst interface{}) {
 	noCount := mi.GetPreVoteNoCount()
 	threshold := m.context.QuorumNum
 	alreadyVoted := mi.GetStatus() >= MVBAStatusVote
+	lockedValue := mi.GetLockedValue()
+	lockedSigma1 := mi.GetLockedSigma1()
 	m.context.MVBALock.Unlock()
 
 	if yesCount >= threshold && !alreadyVoted {
 		m.context.Logger.Debug("received 2f+1 PreVote-Yes", "epoch", msg.ID)
-		go m.sendVoteYes(msg.ID, msg.Leader, msg.V, msg.Sigma, mvbaInst)
+		go m.sendVoteYes(msg.ID, msg.View, msg.Leader, lockedValue, lockedSigma1, mvbaInst)
 	} else if noCount >= threshold && !alreadyVoted {
 		m.context.Logger.Debug("received 2f+1 PreVote-No", "epoch", msg.ID)
-		go m.sendVoteNo(msg.ID, msg.Leader, msg.NoShare, mvbaInst)
+		go m.sendVoteNo(msg.ID, msg.View, msg.Leader, mvbaInst)
 	}
 }
 
 // sendVoteYes sends a Vote-Yes message
-func (m *SMVBAManager) sendVoteYes(epoch uint64, leader uint64, v []byte, sigma1 []byte, mvbaInst interface{}) {
+func (m *SMVBAManager) sendVoteYes(epoch uint64, view uint64, leader uint64, v []byte, sigma1 []byte, mvbaInst interface{}) {
 	mi := mvbaInst.(MVBAInstanceInterface)
 
 	m.context.MVBALock.Lock()
@@ -574,7 +598,7 @@ func (m *SMVBAManager) sendVoteYes(epoch uint64, leader uint64, v []byte, sigma1
 	voteMsg := &VOTEMsg{
 		Proposer:      m.context.NodeName,
 		ID:            epoch,
-		View:          0,
+		View:          view,
 		Leader:        leader,
 		Yes:           true,
 		V:             v,
@@ -590,7 +614,7 @@ func (m *SMVBAManager) sendVoteYes(epoch uint64, leader uint64, v []byte, sigma1
 }
 
 // sendVoteNo sends a Vote-No message
-func (m *SMVBAManager) sendVoteNo(epoch uint64, leader uint64, noShare []byte, mvbaInst interface{}) {
+func (m *SMVBAManager) sendVoteNo(epoch uint64, view uint64, leader uint64, mvbaInst interface{}) {
 	mi := mvbaInst.(MVBAInstanceInterface)
 
 	m.context.MVBALock.Lock()
@@ -613,7 +637,7 @@ func (m *SMVBAManager) sendVoteNo(epoch uint64, leader uint64, noShare []byte, m
 
 	var sigmaPN []byte
 	if len(preVoteNoShares) >= m.context.QuorumNum {
-		noDigestBytes, err := m.encodePreVoteNoDigest(epoch, 0, leader)
+		noDigestBytes, err := m.encodePreVoteNoDigest(epoch, view, leader)
 		if err != nil {
 			m.context.Logger.Error("failed to encode digest for σPN aggregation", "epoch", epoch, "error", err)
 			return
@@ -635,7 +659,7 @@ func (m *SMVBAManager) sendVoteNo(epoch uint64, leader uint64, noShare []byte, m
 		sigmaPN = []byte{}
 	}
 
-	unlockedDigestBytes, err := m.encodeUnlockedDigest(epoch, 0, leader)
+	unlockedDigestBytes, err := m.encodeUnlockedDigest(epoch, view, leader)
 	if err != nil {
 		m.context.Logger.Error("failed to encode digest for Unlocked share", "epoch", epoch, "error", err)
 		return
@@ -653,7 +677,7 @@ func (m *SMVBAManager) sendVoteNo(epoch uint64, leader uint64, noShare []byte, m
 	voteMsg := &VOTEMsg{
 		Proposer:      m.context.NodeName,
 		ID:            epoch,
-		View:          0,
+		View:          view,
 		Leader:        leader,
 		Yes:           false,
 		V:             nil,
@@ -673,6 +697,13 @@ func (m *SMVBAManager) HandleVoteMsg(msg *VOTEMsg, mvbaInst interface{}) {
 	mi := mvbaInst.(MVBAInstanceInterface)
 
 	m.context.MVBALock.Lock()
+	currentView := mi.GetView()
+	if msg.View != currentView {
+		m.context.Logger.Debug("ignoring VOTE from different view", "epoch", msg.ID, "msgView", msg.View, "currentView", currentView, "proposer", msg.Proposer)
+		m.context.MVBALock.Unlock()
+		return
+	}
+
 	if mi.GetVoteReceived(msg.Proposer) != nil {
 		m.context.MVBALock.Unlock()
 		return
@@ -683,10 +714,6 @@ func (m *SMVBAManager) HandleVoteMsg(msg *VOTEMsg, mvbaInst interface{}) {
 		mi.IncrementVoteYesCount()
 		if len(msg.Stage2Share) > 0 {
 			mi.SetStage2Share(msg.Proposer, msg.Stage2Share)
-		}
-		if len(msg.V) > 0 && len(mi.GetDecidedValue()) == 0 {
-			mi.SetDecidedValue(msg.V)
-			mi.SetDecidedSigma2(msg.Sigma1)
 		}
 	} else {
 		mi.IncrementVoteNoCount()
@@ -709,21 +736,21 @@ func (m *SMVBAManager) HandleVoteMsg(msg *VOTEMsg, mvbaInst interface{}) {
 				stage2ShareList = append(stage2ShareList, share)
 			}
 		}
-		decidedValue = mi.GetDecidedValue()
+		decidedValue = mi.GetLockedValue()
 	}
 	m.context.MVBALock.Unlock()
 
-	if yesCount == threshold && !alreadyHalted {
+	if yesCount >= threshold && !alreadyHalted {
 		m.context.Logger.Debug("received 2f+1 Vote-Yes, aggregating σ2", "epoch", msg.ID, "shareCount", len(stage2ShareList))
-		go m.sendHaltWithAggregation(msg.ID, msg.Leader, decidedValue, stage2ShareList, mvbaInst)
-	} else if noCount == threshold && !alreadyHalted {
+		go m.sendHaltWithAggregation(msg.ID, msg.View, msg.Leader, decidedValue, stage2ShareList, mvbaInst)
+	} else if noCount >= threshold && !alreadyHalted {
 		m.context.Logger.Debug("received 2f+1 Vote-No, initiating view change", "epoch", msg.ID, "currentView", msg.View)
-		go m.handleViewChange(msg.ID, msg.View, msg.Leader, mvbaInst)
+		go m.handleViewChange(msg.ID, currentView, msg.Leader, mvbaInst)
 	}
 }
 
 // sendHaltWithAggregation aggregates σ2 and sends HALT
-func (m *SMVBAManager) sendHaltWithAggregation(epoch uint64, leader uint64, v []byte, stage2Shares [][]byte, mvbaInst interface{}) {
+func (m *SMVBAManager) sendHaltWithAggregation(epoch uint64, view uint64, leader uint64, v []byte, stage2Shares [][]byte, mvbaInst interface{}) {
 	mi := mvbaInst.(MVBAInstanceInterface)
 
 	m.context.MVBALock.Lock()
@@ -785,7 +812,7 @@ func (m *SMVBAManager) sendHaltWithAggregation(epoch uint64, leader uint64, v []
 	haltMsg := &HALTMsg{
 		Proposer: m.context.NodeName,
 		ID:       epoch,
-		View:     0,
+		View:     view,
 		Leader:   leader,
 		V:        v,
 		Sigma2:   sigma2,
@@ -812,6 +839,10 @@ func (m *SMVBAManager) handleViewChange(epoch uint64, currentView uint64, leader
 
 	m.context.MVBALock.Lock()
 	if mi.GetStatus() >= MVBAStatusHalt {
+		m.context.MVBALock.Unlock()
+		return
+	}
+	if mi.GetView() != currentView {
 		m.context.MVBALock.Unlock()
 		return
 	}
@@ -900,11 +931,10 @@ func (m *SMVBAManager) HandleHaltMsg(msg *HALTMsg, mvbaInst interface{}) {
 		return
 	}
 
-	if mi.GetLeaderDecided() && msg.Leader != mi.GetElectedLeader() {
-		m.context.Logger.Warn("received HALT for wrong leader", "epoch", msg.ID, "haltLeader", msg.Leader, "electedLeader", mi.GetElectedLeader())
-		m.context.MVBALock.Unlock()
-		return
-	}
+	// Do NOT filter HALT by local elected-leader: a node that is still in view V may
+	// receive a valid HALT from nodes that have already completed view V+1 with a
+	// different elected leader. The σ2 threshold signature is self-verifying; any HALT
+	// whose σ2 validates is a legitimate terminal certificate and must be accepted.
 
 	if len(msg.Sigma2) == 0 {
 		m.context.Logger.Warn("received HALT message without σ2", "epoch", msg.ID, "proposer", msg.Proposer)

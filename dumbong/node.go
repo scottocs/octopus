@@ -13,6 +13,8 @@ import (
 	"github.com/scottocs/octopus/conn"
 )
 
+const defaultMVBADecisionTimeout = 10 * time.Second
+
 // Node represents a Dumbo-NG node
 // Key difference from sDumbo: broadcast and agreement are decoupled into separate processes
 type Node struct {
@@ -64,12 +66,13 @@ type Node struct {
 	statisticsFinish chan bool
 
 	// Control channels
-	nextEpoch        chan uint64
-	broadcastDone    chan uint64     // signal when broadcast for an Epoch is done
-	mvbaReady        chan struct{}   // signal when ready to start next MVBA
-	currentMVBAEpoch uint64          // current MVBA epoch
-	mvbaEpochStarted map[uint64]bool // track which MVBA epochs have started
-	stopChan         chan struct{}   // signal to stop both processes
+	nextEpoch           chan uint64
+	broadcastDone       chan uint64     // signal when broadcast for an Epoch is done
+	mvbaReady           chan struct{}   // signal when ready to start next MVBA
+	currentMVBAEpoch    uint64          // current MVBA epoch
+	mvbaEpochStarted    map[uint64]bool // track which MVBA epochs have started
+	mvbaDecisionTimeout time.Duration   // fail-safe timeout while waiting for nextEpoch
+	stopChan            chan struct{}   // signal to stop both processes
 }
 
 // NewNode creates a new Dumbo-NG node
@@ -169,6 +172,7 @@ func NewNode(conf *config.Config) *Node {
 	n.mvbaReady = make(chan struct{}, 1)
 	n.currentMVBAEpoch = 0
 	n.mvbaEpochStarted = make(map[uint64]bool, 100)
+	n.mvbaDecisionTimeout = defaultMVBADecisionTimeout
 	n.stopChan = make(chan struct{})
 
 	return &n
@@ -274,7 +278,24 @@ func (n *Node) AgreementProcess() {
 
 			n.startSMVBA(mvbaEpoch)
 
-			nextEpoch := <-n.nextEpoch
+			// Fail-safe: never block forever waiting for MVBA completion signal.
+			nextEpoch := mvbaEpoch + 1
+			select {
+			case signaledEpoch := <-n.nextEpoch:
+				nextEpoch = signaledEpoch
+			case <-time.After(n.mvbaDecisionTimeout):
+				n.Logger.Warn("MVBA decision timeout, forcing epoch advance",
+					"mvbaEpoch", mvbaEpoch,
+					"timeout", n.mvbaDecisionTimeout)
+			case <-n.stopChan:
+				n.calculateAndLogStatistics()
+				return
+			}
+
+			// Monotonic progression: ignore stale nextEpoch signals.
+			if nextEpoch <= mvbaEpoch {
+				nextEpoch = mvbaEpoch + 1
+			}
 
 			// Move to next MVBA epoch
 			n.broadcastLock.Lock()

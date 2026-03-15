@@ -106,7 +106,7 @@ func TestSDumbo4NodesBasic(t *testing.T) {
 	nodes := setupSDumboNodes(logLevel, n, f, batchSize, rounds, useThresholdCrypto, txSize)
 	// Start core loops
 	for i := 0; i < n; i++ {
-		if i >= n {
+		if i >= n-3 {
 			fmt.Printf("sdumbo node%d is faulty\n", i)
 			nodes[i].IsFaulty = true
 			go nodes[i].HandleMsgLoop()
