@@ -86,6 +86,7 @@ func runOctopus(conf *config.Config, statsDir string) {
 
 	exportStats(node.Stats(), conf.BatchSize, conf.Name, statsDir)
 	fmt.Println("Octopus protocol completed.")
+	time.Sleep(5 * time.Second) // wait for other nodes to finish before exiting
 }
 
 func runSDumbo(conf *config.Config, statsDir string) {
@@ -114,6 +115,7 @@ func runSDumbo(conf *config.Config, statsDir string) {
 
 	exportStats(node.Stats(), conf.BatchSize, conf.Name, statsDir)
 	fmt.Println("sDumbo protocol completed.")
+	time.Sleep(5 * time.Second) // wait for other nodes to finish before exiting
 }
 
 func runDumboNG(conf *config.Config, statsDir string) {
@@ -135,6 +137,7 @@ func runDumboNG(conf *config.Config, statsDir string) {
 
 	exportStats(node.Stats(), conf.BatchSize, conf.Name, statsDir)
 	fmt.Println("Dumbo-NG protocol completed.")
+	time.Sleep(5 * time.Second) // wait for other nodes to finish before exiting
 }
 
 func exportStats(stats *base.Statistics, batchSize int, nodeName string, statsDir string) {
