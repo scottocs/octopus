@@ -88,7 +88,8 @@ class LogAggregator:
         self.max_latencies = max_latencies
 
         data = ''
-        for filename in glob(join(PathMaker.results_path(), '*.txt')):
+        pattern = join(PathMaker.download_path(), '*', '*', 'results', '*.txt')
+        for filename in glob(pattern):
             with open(filename, 'r') as f:
                 data += f.read()
 

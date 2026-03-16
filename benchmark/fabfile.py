@@ -1,3 +1,5 @@
+import os
+
 from fabric import task
 
 from benchmark.local import LocalBench
@@ -95,9 +97,9 @@ def remote(ctx):
         'nodes': [4],
         'tx_size': 200,
         'faults': 0,
-        'duration': 50,
+        'duration': 100,
         'runs': 1,
-        'protocol': 'dumbong',   # octopus / sdumbo / dumbong
+        'protocol': 'sdumbo',   # octopus / sdumbo / dumbong
         'batch_size': 1000,
         'round': 50,
         'log_level': 1,
@@ -135,12 +137,32 @@ def kill(ctx):
 
 
 @task
-def logs(ctx):
+def logs(ctx, protocol='octopus', config_name=''):
     ''' Print a summary of the logs '''
     try:
+        if not config_name:
+            protocol_dir = PathMaker.protocol_path(protocol)
+            if not os.path.isdir(protocol_dir):
+                Print.warn(f'No benchmark outputs found for protocol={protocol}')
+                return
+
+            candidates = [
+                name for name in os.listdir(protocol_dir)
+                if os.path.isdir(os.path.join(protocol_dir, name))
+            ]
+            if not candidates:
+                Print.warn(f'No config directories found under {protocol_dir}')
+                return
+
+            config_name = max(
+                candidates,
+                key=lambda name: os.path.getmtime(os.path.join(protocol_dir, name)),
+            )
+
         print(LogParser.process(
-            PathMaker.logs_path(),
-            PathMaker.stats_path(),
+            PathMaker.logs_path(protocol, config_name),
+            PathMaker.stats_path(protocol, config_name),
+            protocol=protocol,
         ).result())
     except ParseError as e:
         Print.error(BenchError('Failed to parse logs', e))

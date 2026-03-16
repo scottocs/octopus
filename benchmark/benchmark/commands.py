@@ -4,18 +4,23 @@ from benchmark.utils import PathMaker
 class CommandMaker:
 
     @staticmethod
-    def cleanup():
+    def cleanup(protocol=None, config_name=None):
+        config_dir = PathMaker.config_path(protocol, config_name).replace('\\', '/')
+        results_dir = PathMaker.results_path(protocol, config_name).replace('\\', '/')
+        stats_dir = PathMaker.stats_path(protocol, config_name).replace('\\', '/')
         return (
             f'rm -rf .db-* ; rm -f *.yaml ; rm -f .config_template.yaml ; '
-            f'rm -rf {PathMaker.config_path()} ; mkdir -p {PathMaker.config_path()} ; '
-            f'mkdir -p {PathMaker.results_path()} ; mkdir -p {PathMaker.stats_path()}'
+            f'rm -rf {config_dir} ; mkdir -p {config_dir} ; '
+            f'mkdir -p {results_dir} ; mkdir -p {stats_dir}'
         )
 
     @staticmethod
-    def clean_logs():
+    def clean_logs(protocol=None, config_name=None):
+        logs_dir = PathMaker.logs_path(protocol, config_name).replace('\\', '/')
+        stats_dir = PathMaker.stats_path(protocol, config_name).replace('\\', '/')
         return (
-            f'rm -rf {PathMaker.logs_path()} ; mkdir -p {PathMaker.logs_path()} ; '
-            f'rm -rf {PathMaker.stats_path()} ; mkdir -p {PathMaker.stats_path()}'
+            f'rm -rf {logs_dir} ; mkdir -p {logs_dir} ; '
+            f'rm -rf {stats_dir} ; mkdir -p {stats_dir}'
         )
 
     @staticmethod

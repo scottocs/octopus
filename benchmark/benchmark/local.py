@@ -43,9 +43,10 @@ class LocalBench:
         try:
             Print.info('Setting up testbed...')
             nodes = self.nodes[0]
+            config_name = self.bench_parameters.config_name(nodes)
 
             # Cleanup all files.
-            cmd = f'{CommandMaker.clean_logs()} ; {CommandMaker.cleanup()}'
+            cmd = f'{CommandMaker.clean_logs(self.protocol, config_name)} ; {CommandMaker.cleanup(self.protocol, config_name)}'
             subprocess.run([cmd], shell=True, stderr=subprocess.DEVNULL)
             sleep(0.5)
 
@@ -63,15 +64,15 @@ class LocalBench:
             config_gen = GoConfigGenerator(
                 hosts, self.BASE_PORT, self.bench_parameters
             )
-            makedirs(PathMaker.config_path(self.protocol), exist_ok=True)
-            config_gen.generate_template(PathMaker.config_template_file(self.protocol))
+            makedirs(PathMaker.config_path(self.protocol, config_name), exist_ok=True)
+            config_gen.generate_template(PathMaker.config_template_file(self.protocol, config_name))
 
             # Run config_gen to produce per-node YAML configs.
             Print.info('Generating node configs...')
             GoConfigGenerator.run_config_gen(
                 PathMaker.config_gen_path(),
-                PathMaker.config_template_file(self.protocol),
-                PathMaker.config_path(self.protocol),
+                PathMaker.config_template_file(self.protocol, config_name),
+                PathMaker.config_path(self.protocol, config_name),
             )
 
             # Do not boot faulty nodes.
@@ -81,11 +82,14 @@ class LocalBench:
             Print.info(f'{self.faults} faults, {active_nodes} active nodes')
 
             # Run the nodes.
-            node_logs = [PathMaker.node_log_file(i) for i in range(active_nodes)]
+            node_logs = [
+                PathMaker.node_log_file(i, self.protocol, config_name)
+                for i in range(active_nodes)
+            ]
             for i, log_file in enumerate(node_logs):
                 cmd = CommandMaker.run_node(
-                    PathMaker.node_config_file(i, self.protocol),
-                    stats_dir='./stats',
+                    PathMaker.node_config_file(i, self.protocol, config_name),
+                    stats_dir=PathMaker.stats_path(self.protocol, config_name),
                     debug=debug,
                 )
                 self._background_run(cmd, log_file)
@@ -102,8 +106,8 @@ class LocalBench:
             # Parse logs and return the parser.
             Print.info('Parsing logs...')
             return LogParser.process(
-                PathMaker.logs_path(),
-                PathMaker.stats_path(),
+                PathMaker.logs_path(self.protocol, config_name),
+                PathMaker.stats_path(self.protocol, config_name),
                 faults=self.faults,
                 protocol=self.protocol,
                 nodes=nodes,

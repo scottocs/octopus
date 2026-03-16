@@ -156,39 +156,39 @@ class Bench:
         
         Print.info('Binary uploaded to all nodes')
 
-    def _config(self, hosts, bench_parameters):
+    def _config(self, hosts, bench_parameters, config_name):
         Print.info('Generating configuration files...')
         protocol = bench_parameters.protocol
 
         # Cleanup all local configuration files.
-        cmd = CommandMaker.cleanup()
+        cmd = CommandMaker.cleanup(protocol, config_name)
         subprocess.run([cmd], shell=True, stderr=subprocess.DEVNULL)
-        os.makedirs(PathMaker.config_path(protocol), exist_ok=True)
+        os.makedirs(PathMaker.config_path(protocol, config_name), exist_ok=True)
 
         # Generate config_template.yaml with the actual IPs
         p2p_port = self.settings.p2p_port
         config_gen = GoConfigGenerator(hosts, p2p_port, bench_parameters)
-        config_gen.generate_template(PathMaker.config_template_file(protocol))
+        config_gen.generate_template(PathMaker.config_template_file(protocol, config_name))
 
         # Run config_gen to produce per-node YAML configs
         GoConfigGenerator.run_config_gen(
             PathMaker.config_gen_path(),
-            PathMaker.config_template_file(protocol),
-            PathMaker.config_path(protocol),
+            PathMaker.config_template_file(protocol, config_name),
+            PathMaker.config_path(protocol, config_name),
         )
 
         # Cleanup all nodes.
-        cmd = f'{CommandMaker.cleanup()} || true'
+        cmd = f'{CommandMaker.cleanup(protocol, config_name)} || true'
         g = Group(*hosts, user='ubuntu', connect_kwargs=self.connect)
         g.run(cmd, hide=True)
 
         # Upload configuration files in parallel.
         def upload_to_host(i, host):
             c = Connection(host, user='ubuntu', connect_kwargs=self.connect)
-            config_file = PathMaker.node_config_file(i, protocol)
-            remote_config_dir = PathMaker.config_path(protocol).replace('\\', '/')
+            config_file = PathMaker.node_config_file(i, protocol, config_name)
+            remote_config_dir = PathMaker.config_path(protocol, config_name).replace('\\', '/')
             c.run(f'mkdir -p {remote_config_dir}', hide=True)
-            c.put(config_file, PathMaker.node_config_file(i, protocol).replace('\\', '/'))
+            c.put(config_file, PathMaker.node_config_file(i, protocol, config_name).replace('\\', '/'))
             return i
 
         Print.info('Uploading config files...')
@@ -203,7 +203,7 @@ class Bench:
                 print(f'\rUploading config files: {"█" * int(percent / 4)}{"-" * (25 - int(percent / 4))}| {percent:.1f}%', end='', flush=True)
             print()  # New line after progress bar
 
-    def _run_single(self, hosts, bench_parameters, protocol, debug=False):
+    def _run_single(self, hosts, bench_parameters, protocol, config_name, debug=False):
         Print.info('Booting testbed...')
 
         # Kill any potentially unfinished run and delete logs.
@@ -224,7 +224,7 @@ class Bench:
             # Ensure Unix-style path separator for remote execution
             remote_log_file = log_file.replace('\\', '/')
             cmd = CommandMaker.run_node(
-                PathMaker.node_config_file(i, protocol).replace('\\', '/'),
+                PathMaker.node_config_file(i, protocol, config_name).replace('\\', '/'),
                 stats_dir='./stats',
                 debug=debug,
             )
@@ -240,9 +240,9 @@ class Bench:
             sleep(duration / 100)
         self.kill(hosts=hosts, delete_logs=False)
 
-    def _logs(self, hosts, faults, protocol):
+    def _logs(self, hosts, faults, protocol, config_name):
         # Delete local logs (if any).
-        cmd = CommandMaker.clean_logs()
+        cmd = CommandMaker.clean_logs(protocol, config_name)
         subprocess.run([cmd], shell=True, stderr=subprocess.DEVNULL)
 
         # Download log files and stats files in parallel.
@@ -255,17 +255,17 @@ class Bench:
             
             # Download node log
             try:
-                c.get(remote_log, local=PathMaker.node_log_file(i))
+                c.get(remote_log, local=PathMaker.node_log_file(i, protocol, config_name))
             except Exception:
                 pass
             # Download stats CSV
             try:
-                c.get(remote_stats_csv, local=PathMaker.node_stats_csv(i))
+                c.get(remote_stats_csv, local=PathMaker.node_stats_csv(i, protocol, config_name))
             except Exception:
                 pass
             # Download stats log
             try:
-                c.get(remote_stats_log, local=PathMaker.node_stats_log(i))
+                c.get(remote_stats_log, local=PathMaker.node_stats_log(i, protocol, config_name))
             except Exception:
                 pass
             return i
@@ -285,8 +285,8 @@ class Bench:
         # Parse logs and return the parser.
         Print.info('Parsing logs and computing performance...')
         return LogParser.process(
-            PathMaker.logs_path(),
-            PathMaker.stats_path(),
+            PathMaker.logs_path(protocol, config_name),
+            PathMaker.stats_path(protocol, config_name),
             faults=faults,
             protocol=protocol,
             nodes=len(hosts),
@@ -316,18 +316,20 @@ class Bench:
         Print.info(f'Running protocol: {bench_parameters.protocol}')
         Print.info(f'{bench_parameters.faults} faults')
 
-        hosts = selected_hosts[:bench_parameters.nodes[0]]
-        # Upload all configuration files.
-        try:
-            self._config(hosts, bench_parameters)
-        except (subprocess.SubprocessError, GroupException) as e:
-            e = FabricError(e) if isinstance(e, GroupException) else e
-            Print.error(BenchError('Failed to configure nodes', e))
-
         # Run benchmarks.
         for n in bench_parameters.nodes:
             Print.heading(f'\nRunning {n} nodes (protocol: {bench_parameters.protocol})')
+            config_name = bench_parameters.config_name(n)
+            Print.info(f'Output folder: {config_name}')
+
+            # Upload all configuration files for this node size.
             hosts = selected_hosts[:n]
+            try:
+                self._config(hosts, bench_parameters, config_name)
+            except (subprocess.SubprocessError, GroupException) as e:
+                e = FabricError(e) if isinstance(e, GroupException) else e
+                Print.error(BenchError('Failed to configure nodes', e))
+                continue
 
             # Do not boot faulty nodes.
             faults = bench_parameters.faults
@@ -340,10 +342,17 @@ class Bench:
                 Print.heading(f'Run {i+1}/{bench_parameters.runs}')
                 try:
                     self._run_single(
-                        hosts, bench_parameters, protocol, debug
+                        hosts, bench_parameters, protocol, config_name, debug
                     )
-                    self._logs(hosts, faults, protocol).print(
-                        PathMaker.result_file(n, bench_parameters.batch_size, bench_parameters.tx_size, faults),
+                    self._logs(hosts, faults, protocol, config_name).print(
+                        PathMaker.result_file(
+                            n,
+                            bench_parameters.batch_size,
+                            bench_parameters.tx_size,
+                            faults,
+                            protocol,
+                            config_name,
+                        ),
                     )
                 except (subprocess.SubprocessError, GroupException, ParseError) as e:
                     self.kill(hosts=hosts)
