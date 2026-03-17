@@ -91,25 +91,30 @@ def install(ctx):
 
 
 @task
-def remote(ctx):
-    ''' Run benchmarks on AWS '''
-    bench_params = {
-        'nodes': [4],
-        'tx_size': 200,
-        'faults': 0,
-        'duration': 100,
-        'runs': 1,
-        'protocol': 'sdumbo',   # octopus / sdumbo / dumbong
-        'batch_size': 1000,
-        'round': 50,
-        'log_level': 1,
-        'aba_row_threshold': 10,
-        'producer_space': 30,
-    }
-    try:
-        Bench(ctx).run(bench_params, debug=False)
-    except BenchError as e:
-        Print.error(e)
+def remote(ctx, protocols='octopus,sdumbo,dumbong', batch_sizes='500,1000'):
+    ''' Run benchmarks on AWS for multiple protocols and batch sizes '''
+    protocol_list = [p.strip() for p in protocols.split(',')]
+    batch_size_list = [int(b) for b in batch_sizes.split(',')]
+    for protocol in protocol_list:
+        for batch_size in batch_size_list:
+            bench_params = {
+                'nodes': [4],
+                'tx_size': 200,
+                'faults': 0,
+                'duration': 200,
+                'runs': 1,
+                'protocol': protocol,
+                'batch_size': batch_size,
+                'round': 50,
+                'log_level': 1,
+                'aba_row_threshold': 10,
+                'producer_space': 30,
+            }
+            try:
+                print(f'Running protocol={protocol}, batch_size={batch_size}')
+                Bench(ctx).run(bench_params, debug=False)
+            except BenchError as e:
+                Print.error(e)
 
 
 @task
