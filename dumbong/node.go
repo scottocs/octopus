@@ -13,7 +13,7 @@ import (
 	"github.com/scottocs/octopus/conn"
 )
 
-const defaultMVBADecisionTimeout = 2 * time.Second
+const defaultMVBADecisionTimeout = 5 * time.Second
 
 // Node represents a Dumbo-NG node
 // Key difference from sDumbo: broadcast and agreement are decoupled into separate processes
