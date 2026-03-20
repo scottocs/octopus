@@ -219,7 +219,7 @@ func (n *BaseNode) WaitUntilCondition(
 		checkInterval = 100 * time.Millisecond
 	}
 	if logInterval == 0 {
-		logInterval = 5 * time.Second
+		logInterval = 10 * time.Second
 	}
 
 	ticker := time.NewTicker(checkInterval)

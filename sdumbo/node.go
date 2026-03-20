@@ -269,6 +269,8 @@ func (n *Node) commitBlock(epoch uint64, block *Block) {
 	// Record final commit time
 	dataSN := epoch*uint64(n.NodeNum) + proposerID
 	n.stats.SetFinalCommitTime(dataSN, commitTime)
+	// set MVBA decision timeout based on last agreement time (for next MVBA epoch)
+	n.mvbaDecisionTimeout = time.Duration(n.stats.FinalCommitTimes[dataSN]-n.stats.AgreementStartTimes[dataSN])*2 + 1*time.Second
 
 	n.Logger.Debug("committed block", "epoch", epoch, "proposer", block.Proposer, "proposerID", proposerID)
 }

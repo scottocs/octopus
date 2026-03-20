@@ -108,7 +108,13 @@ func (n *Node) PrepareWiData(epoch uint64) ([]byte, error) {
 //
 //	Each block has its own slot index (Block.Epoch), which may differ from MVBA epoch
 func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
-	defer func() { n.nextEpoch <- epoch + 1 }()
+	defer func() {
+		n.broadcastLock.Lock()
+		if epoch >= n.currentMVBAEpoch {
+			n.currentMVBAEpoch = epoch + 1
+		}
+		n.broadcastLock.Unlock()
+	}()
 
 	if len(wiData) == 0 {
 		n.Logger.Debug("no Wi data available, skipping block commit (consensus reached via HALT)", "epoch", epoch)
@@ -299,14 +305,21 @@ func (n *Node) HandleSMVBAPB1Val(m *pb.VALMsg) {
 		return
 	}
 
+	n.smvbaLock.Lock()
+	defer n.smvbaLock.Unlock()
+
+	n.broadcastLock.Lock()
 	if epoch > n.currentMVBAEpoch {
 		n.currentMVBAEpoch = epoch
 		mvbaInst := n.getOrCreateMVBAInstance(epoch)
 		mvbaInst.AgreementStartTime = time.Now().UnixNano()
+		n.broadcastLock.Unlock()
 	} else {
 		if epoch < n.currentMVBAEpoch {
+			n.broadcastLock.Unlock()
 			return
 		}
+		n.broadcastLock.Unlock()
 	}
 
 	pb1Inst := n.getOrCreateSMVBAPB1(epoch, view)
@@ -429,7 +442,6 @@ func (n *Node) getSMVBAManager() *smvba.SMVBAManager {
 		TsPrivateKey:       n.TsPrivateKey,
 		TsPublicKey:        n.TsPublicKey,
 		UseThresholdCrypto: n.useThresholdCrypto,
-		NextEpoch:          n.nextEpoch,
 		GetOrCreateMVBAInstance: func(epoch uint64) interface{} {
 			return n.getOrCreateMVBAInstance(epoch)
 		},

@@ -111,7 +111,7 @@ func TestDumboNG4NodesBasic(t *testing.T) {
 
 	// Start all nodes
 	for i := 0; i < n; i++ {
-		if i >= n-3 {
+		if i >= n {
 			fmt.Printf("dumbo-ng node%d is faulty\n", i)
 			nodes[i].IsFaulty = true
 			go nodes[i].HandleMsgLoop()
