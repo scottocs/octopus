@@ -274,6 +274,7 @@ func (n *BaseNode) CalculateAndLogStatistics(
 		"total broadcast time:\t\t\t%.2f%%\n"+
 		"total wait time:\t\t\t%.2f%%\n"+
 		"total agreement time:\t\t\t%.2f%%\n"+
+		"total run time:\t\t\t\t%.4f seconds\n"+
 		"============================================================",
 		metrics.BlockNum,
 		metrics.ValidBlockNum,
@@ -282,7 +283,8 @@ func (n *BaseNode) CalculateAndLogStatistics(
 		metrics.TotalCommitTime,
 		(metrics.TotalBroadcastTime/metrics.TotalCommitTime)*100,
 		(metrics.TotalWaitTime/metrics.TotalCommitTime)*100,
-		(metrics.TotalAgreementTime/metrics.TotalCommitTime)*100)
+		(metrics.TotalAgreementTime/metrics.TotalCommitTime)*100,
+		metrics.TotalRunTime)
 	n.Logger.Info(statsOutput)
 
 	if statisticsFinish != nil {

@@ -153,6 +153,7 @@ type MetricsResult struct {
 	TotalBroadcastTime float64 // total time from broadcast start to end (seconds)
 	TotalWaitTime      float64 // total time from broadcast end to agreement start (seconds)
 	TotalAgreementTime float64 // total time from agreement start to commit (seconds)
+	TotalRunTime       float64 // total time from first broadcast start to last commit (seconds)
 }
 
 // CalculateMetrics calculates performance metrics from collected statistics
@@ -231,6 +232,7 @@ func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
 
 		// Throughput: based on protocol start time to last commit time
 		timeSpan := float64(lastCommitTime-firstBroadcastTime) / 1e9
+		result.TotalRunTime = timeSpan
 		if timeSpan > 0 {
 			result.Throughput = float64(validBlockCount*batchSize) / timeSpan
 		}
@@ -335,6 +337,7 @@ func (s *Statistics) ExportMetricsToLog(filename string, batchSize int) error {
 		"Total broadcast time:\t\t\t%.2f%%\n"+
 		"Total wait time:\t\t\t%.2f%%\n"+
 		"Total agreement time:\t\t\t%.2f%%\n"+
+		"Total run time:\t\t\t\t%.4f seconds\n"+
 		"============================================================\n",
 		metrics.BlockNum,
 		metrics.ValidBlockNum,
@@ -344,6 +347,7 @@ func (s *Statistics) ExportMetricsToLog(filename string, batchSize int) error {
 		broadcastPercent,
 		waitPercent,
 		agreementPercent,
+		metrics.TotalRunTime,
 	)
 
 	// Write to file

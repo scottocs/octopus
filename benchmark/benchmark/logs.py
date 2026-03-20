@@ -29,6 +29,7 @@ class NodeStats:
         self.broadcast_pct = 0.0
         self.wait_pct = 0.0
         self.agreement_pct = 0.0
+        self.total_run_time = 0.0
 
 
 def _parse_stats_csv(filepath):
@@ -65,6 +66,7 @@ def _parse_metrics_log(filepath):
         Total broadcast time:         XX.XX%
         Total wait time:              XX.XX%
         Total agreement time:         XX.XX%
+        Total run time:               X.XXXX seconds
     """
     stats = NodeStats()
     try:
@@ -85,6 +87,7 @@ def _parse_metrics_log(filepath):
     stats.broadcast_pct = _extract(r'Total broadcast time:\s+([\d.]+)')
     stats.wait_pct = _extract(r'Total wait time:\s+([\d.]+)')
     stats.agreement_pct = _extract(r'Total agreement time:\s+([\d.]+)')
+    stats.total_run_time = _extract(r'Total run time:\s+([\d.]+)')
     return stats
 
 

@@ -69,9 +69,9 @@ func runOctopus(conf *config.Config, statsDir string) {
 	}
 
 	fmt.Println("Waiting for peer connections...")
-	time.Sleep(20 * time.Second)
+	time.Sleep(10 * time.Second)
 	go node.EstablishP2PConns()
-	time.Sleep(20 * time.Second)
+	time.Sleep(10 * time.Second)
 
 	fmt.Println("Starting octopus protocol...")
 	go node.HandleMsgLoop()

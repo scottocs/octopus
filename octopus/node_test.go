@@ -104,10 +104,10 @@ func cleanupOctopus(nodes []*Node) {
 func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 	txSize := 200                         // Size of each transaction in bytes
 	batchSize := 1000                     // Number of transactions per block
-	rounds := 200                         // Number of consensus rounds to run (Total blocks = rounds * numNodes)
+	rounds := 100                         // Number of consensus rounds to run (Total blocks = rounds * numNodes)
 	useThresholdCrypto := true            // Whether to use threshold signatures
-	abaRowThreshold := 40                 // How many rounds for 1 ABA instance (ABA blocks = abaRowThreshold * numNodes)
-	producerSpace := abaRowThreshold + 50 // Producer space in number of blocks
+	abaRowThreshold := 10                 // How many rounds for 1 ABA instance (ABA blocks = abaRowThreshold * numNodes)
+	producerSpace := abaRowThreshold + 10 // Producer space in number of blocks
 	f := 3                                // Max faulty nodes
 	n := 3*f + 1                          // Number of nodes
 

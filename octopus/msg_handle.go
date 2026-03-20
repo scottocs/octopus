@@ -260,35 +260,35 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 		abaInst.Propose(start, end, true)
 	} else {
 
-		// Scan previous un-triggered batche: receiving a new RQC for the current
-		quorum := n.NodeNum - n.GetFaultyNum()
-		if startEpoch < uint64(n.abaRowThreshold) {
-			return
-		}
-		prevStart := startEpoch - uint64(n.abaRowThreshold)
-		prevEnd := prevStart + uint64(n.abaRowThreshold) - 1
-		// Skip if ABA already started for the previous batch
-		firstDataSN := uint64(n.NodeNum) * prevStart
-		if n.abaStarted[firstDataSN] {
-			return
-		}
-		// Count RQC blocks in the current batch; if it reaches quorum, trigger ABA for the previous batch
-		rqcCount := n.CountReceivedRQC(startEpoch, endEpoch)
-		if rqcCount >= quorum*n.abaRowThreshold {
-			prevAllRQC := n.CountReceivedRQC(prevStart, prevEnd) >= n.NodeNum*n.abaRowThreshold
-			agreementStartTime := time.Now().UnixNano()
-			for e := prevStart; e <= prevEnd; e++ {
-				for i := 0; i < n.NodeNum; i++ {
-					dsn := uint64(n.NodeNum)*e + uint64(i)
-					n.stats.SetAgreementStartTime(dsn, agreementStartTime)
-					n.abaStarted[dsn] = true
-				}
-			}
-			pStart := uint64(n.NodeNum) * prevStart
-			pEnd := uint64(n.NodeNum)*prevEnd + uint64(n.NodeNum) - 1
-			abaInst := n.getOrCreateABAInstance(prevStart)
-			go abaInst.Propose(pStart, pEnd, prevAllRQC)
-		}
+		// // Scan previous un-triggered batche: receiving a new RQC for the current
+		// quorum := n.NodeNum - n.GetFaultyNum()
+		// if startEpoch < uint64(n.abaRowThreshold) {
+		// 	return
+		// }
+		// prevStart := startEpoch - uint64(n.abaRowThreshold)
+		// prevEnd := prevStart + uint64(n.abaRowThreshold) - 1
+		// // Skip if ABA already started for the previous batch
+		// firstDataSN := uint64(n.NodeNum) * prevStart
+		// if n.abaStarted[firstDataSN] {
+		// 	return
+		// }
+		// // Count RQC blocks in the current batch; if it reaches quorum, trigger ABA for the previous batch
+		// rqcCount := n.CountReceivedRQC(startEpoch, endEpoch)
+		// if rqcCount >= quorum*n.abaRowThreshold {
+		// 	prevAllRQC := n.CountReceivedRQC(prevStart, prevEnd) >= n.NodeNum*n.abaRowThreshold
+		// 	agreementStartTime := time.Now().UnixNano()
+		// 	for e := prevStart; e <= prevEnd; e++ {
+		// 		for i := 0; i < n.NodeNum; i++ {
+		// 			dsn := uint64(n.NodeNum)*e + uint64(i)
+		// 			n.stats.SetAgreementStartTime(dsn, agreementStartTime)
+		// 			n.abaStarted[dsn] = true
+		// 		}
+		// 	}
+		// 	pStart := uint64(n.NodeNum) * prevStart
+		// 	pEnd := uint64(n.NodeNum)*prevEnd + uint64(n.NodeNum) - 1
+		// 	abaInst := n.getOrCreateABAInstance(prevStart)
+		// 	go abaInst.Propose(pStart, pEnd, prevAllRQC)
+		// }
 	}
 }
 
