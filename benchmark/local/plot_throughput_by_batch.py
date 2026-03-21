@@ -17,6 +17,7 @@ PROTOCOLS = {
 }
 
 BATCH_PATTERN = re.compile(r"bt(\d+)")
+OCTOPUS_VARIANT_PATTERN = re.compile(r"aba(\d+)-ps(\d+)")
 THROUGHPUT_PATTERN = re.compile(r"Throughput:\s*([\d,]+)\s*tx/s")
 
 
@@ -32,12 +33,19 @@ def extract_throughput(result_text: str) -> int | None:
     return int(match.group(1).replace(",", ""))
 
 
-def load_protocol_points(download_dir: Path, protocol: str) -> list[tuple[int, int]]:
+def extract_octopus_variant(config_dir_name: str) -> tuple[int, int] | None:
+    match = OCTOPUS_VARIANT_PATTERN.search(config_dir_name)
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def load_protocol_points(download_dir: Path, protocol: str) -> dict[str, list[tuple[int, int]]]:
     protocol_dir = download_dir / protocol
     if not protocol_dir.exists():
-        return []
+        return {}
 
-    points: dict[int, int] = {}
+    grouped_points: dict[str, dict[int, int]] = {}
     for config_dir in protocol_dir.iterdir():
         if not config_dir.is_dir():
             continue
@@ -57,17 +65,32 @@ def load_protocol_points(download_dir: Path, protocol: str) -> list[tuple[int, i
         throughput = extract_throughput(result_files[0].read_text(encoding="utf-8", errors="ignore"))
         if throughput is None:
             continue
+        if throughput <= 0:
+            continue
 
-        points[batch_size] = throughput
+        if protocol == "octopus":
+            variant = extract_octopus_variant(config_dir.name)
+            if variant is None:
+                continue
+            aba, ps = variant
+            series_label = f"{PROTOCOLS[protocol]} (aba={aba}, ps={ps})"
+        else:
+            series_label = PROTOCOLS[protocol]
 
-    return sorted(points.items(), key=lambda x: x[0])
+        if series_label not in grouped_points:
+            grouped_points[series_label] = {}
+        grouped_points[series_label][batch_size] = throughput
+
+    return {
+        label: sorted(points.items(), key=lambda x: x[0])
+        for label, points in grouped_points.items()
+    }
 
 
 def plot_throughput(data: dict[str, list[tuple[int, int]]], output_file: Path) -> None:
     plt.figure(figsize=(9, 5.5))
 
-    for protocol, label in PROTOCOLS.items():
-        points = data.get(protocol, [])
+    for label, points in sorted(data.items()):
         if not points:
             continue
 
@@ -113,14 +136,14 @@ def main() -> None:
 
     data: dict[str, list[tuple[int, int]]] = {}
     for protocol in PROTOCOLS:
-        points = load_protocol_points(args.download_dir, protocol)
-        data[protocol] = points
+        series = load_protocol_points(args.download_dir, protocol)
+        data.update(series)
 
-    for protocol, points in data.items():
+    for label, points in sorted(data.items()):
         if not points:
-            print(f"[WARN] No valid points found for protocol: {protocol}")
+            print(f"[WARN] No valid points found for series: {label}")
             continue
-        print(f"{protocol}: {points}")
+        print(f"{label}: {points}")
 
     plot_throughput(data, args.output)
     print(f"Saved plot: {args.output}")

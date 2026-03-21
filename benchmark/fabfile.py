@@ -101,14 +101,14 @@ def remote(ctx, protocols='octopus,sdumbo,dumbong', batch_sizes='500,1000'):
                 'nodes': [4],
                 'tx_size': 250,
                 'faults': 0,
-                'duration': 100,
+                'duration': 50+batch_size*0.005,
                 'runs': 1,
                 'protocol': protocol,
                 'batch_size': batch_size,
                 'round': 100,
-                'log_level': 3,
-                'aba_row_threshold': 10,
-                'producer_space': 30,
+                'log_level': 1,
+                'aba_row_threshold': 1,
+                'producer_space': 5,
             }
             try:
                 print(f'Running protocol={protocol}, batch_size={batch_size}')
