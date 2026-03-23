@@ -300,8 +300,6 @@ func (n *Node) isAllRQCReceivedLocked(blockHeight uint64) bool {
 			receivedCount++
 		}
 	}
-	// We need at least n-f (quorum) blocks to proceed, not all n blocks
-	// This allows the protocol to progress even when f nodes are faulty/silent
 	return receivedCount >= n.NodeNum
 }
 
@@ -334,16 +332,27 @@ func (n *Node) onABADecided(decision aba.Decision) {
 		return
 	}
 
-	// ABA output 1: Process all blocks in the dataSN range [decision.Start, decision.End]
-	// Broadcast pull requests for any missing blocks
+	// ABA output 1: Mark all decided blocks as already fetched
+	// (simulating immediate pull - skip actual pull request)
+	n.Lock.Lock()
 	for dataSN := decision.Start; dataSN <= decision.End; dataSN++ {
 		epoch := dataSN / uint64(n.NodeNum)
 		proposerID := dataSN % uint64(n.NodeNum)
-		n.pullMissingBlocks(epoch, proposerID, proposerID)
-	}
 
-	// Process decided blocks immediately (don't wait synchronously for pulls)
-	// Pull responses will arrive asynchronously and update blocks in background
+		// Ensure map exists
+		if n.pendingBlocks[epoch] == nil {
+			n.pendingBlocks[epoch] = make(map[uint64]*Block)
+		}
+
+		// Mark existing Unknown blocks as UnresolvedRQC (simulating pull)
+		if block, ok := n.pendingBlocks[epoch][proposerID]; ok && block.BlockStatus == Unknown {
+			block.BlockStatus = UnresolvedRQC
+		}
+	}
+	n.Lock.Unlock()
+
+	// Process decided blocks immediately
+	// Unknown blocks will be auto-created as DQC in processDecidedBlocks
 	for dataSN := decision.Start; dataSN <= decision.End; dataSN++ {
 		epoch := dataSN / uint64(n.NodeNum)
 		proposerID := dataSN % uint64(n.NodeNum)
