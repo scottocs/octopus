@@ -1,6 +1,6 @@
 from re import search
 from collections import defaultdict
-from statistics import mean, stdev
+from statistics import mean, median, stdev
 from glob import glob
 from copy import deepcopy
 from os.path import join
@@ -69,14 +69,43 @@ class Result:
         return cls(tps, latency)
 
     @classmethod
+    def _outlier_indices(cls, values, threshold=3.5):
+        if len(values) < 3:
+            return set()
+
+        center = median(values)
+        abs_deviations = [abs(x - center) for x in values]
+        mad = median(abs_deviations)
+        if mad == 0:
+            return set()
+
+        indices = set()
+        for i, x in enumerate(values):
+            modified_z = 0.6745 * (x - center) / mad
+            if abs(modified_z) > threshold:
+                indices.add(i)
+        return indices
+
+    @classmethod
     def aggregate(cls, results):
         if len(results) == 1:
             return results[0]
 
-        mean_tps = round(mean([x.mean_tps for x in results]))
-        mean_latency = round(mean([x.mean_latency for x in results]))
-        std_tps = round(stdev([x.mean_tps for x in results]))
-        std_latency = round(stdev([x.mean_latency for x in results]))
+        tps_values = [x.mean_tps for x in results]
+        latency_values = [x.mean_latency for x in results]
+
+        # Use MAD-based robust z-score to drop obvious bad runs before averaging.
+        outlier_indices = cls._outlier_indices(tps_values)
+        outlier_indices |= cls._outlier_indices(latency_values)
+
+        filtered = [x for i, x in enumerate(results) if i not in outlier_indices]
+        if len(filtered) < 2:
+            filtered = results
+
+        mean_tps = round(mean([x.mean_tps for x in filtered]))
+        mean_latency = round(mean([x.mean_latency for x in filtered]))
+        std_tps = round(stdev([x.mean_tps for x in filtered])) if len(filtered) > 1 else 0
+        std_latency = round(stdev([x.mean_latency for x in filtered])) if len(filtered) > 1 else 0
         return cls(mean_tps, mean_latency, std_tps, std_latency)
 
 
