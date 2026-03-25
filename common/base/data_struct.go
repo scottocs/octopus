@@ -178,6 +178,7 @@ func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
 	var lastCommitTime int64
 	var firstBroadcastTime int64 = -1
 	missingTimingCount := 0
+	totalLatencyCounted := 0
 
 	for dataSN, commitTime := range s.FinalCommitTimes {
 		broadcastStart, hasBroadcastStart := s.BroadcastStartTimes[dataSN]
@@ -187,6 +188,10 @@ func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
 		// Track first broadcast time for throughput calculation
 		if hasBroadcastStart && (firstBroadcastTime == -1 || broadcastStart < firstBroadcastTime) {
 			firstBroadcastTime = broadcastStart
+			// Calculate latency for each block: from broadcast start to commit
+			blockLatency := commitTime - broadcastStart
+			totalLatency += blockLatency
+			totalLatencyCounted++
 		}
 
 		// Track last commit time for throughput calculation
@@ -199,10 +204,6 @@ func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
 			missingTimingCount++
 			continue
 		}
-
-		// Calculate latency for each block: from broadcast start to commit
-		blockLatency := commitTime - broadcastStart
-		totalLatency += blockLatency
 
 		totalBroadcast += IfThenElse(broadcastEnd > broadcastStart, broadcastEnd-broadcastStart, int64(0)).(int64)
 		totalWait += IfThenElse(agreementStart > broadcastEnd, agreementStart-broadcastEnd, int64(0)).(int64)
@@ -232,7 +233,7 @@ func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
 	// Convert to seconds and store in result
 	if validBlockCount > 0 {
 		// Latency: average time from each block's broadcast start to its commit
-		result.Latency = float64(totalLatency) / 1e9 / float64(validBlockCount)
+		result.Latency = float64(totalLatency) / 1e9 / float64(totalLatencyCounted)
 
 		result.TotalBroadcastTime = float64(totalBroadcast) / 1e9
 		result.TotalWaitTime = float64(totalWait) / 1e9
@@ -340,7 +341,7 @@ func (s *Statistics) ExportMetricsToLog(filename string, batchSize int) error {
 		"Performance Statistics\n"+
 		"============================================================\n"+
 		"Total committed blocks:\t\t\t%d\n"+
-		"Valid blocks (with complete timing):\t%d\n"+
+		"Stats blocks (with complete timing):\t%d\n"+
 		"Throughput:\t\t\t\t%.2f tx/s\n"+
 		"Average latency:\t\t\t%.4f seconds\n"+
 		"Total commit time:\t\t\t%.4f seconds\n"+

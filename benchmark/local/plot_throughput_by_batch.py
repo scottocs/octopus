@@ -18,6 +18,7 @@ PROTOCOLS = {
 
 BATCH_PATTERN = re.compile(r"bt(\d+)")
 OCTOPUS_VARIANT_PATTERN = re.compile(r"aba(\d+)-ps(\d+)")
+NODE_COUNT_PATTERN = re.compile(r"(?:^|-)n(\d+)(?:-|$)")
 THROUGHPUT_PATTERN = re.compile(r"Throughput:\s*([\d,]+)\s*tx/s")
 LATENCY_PATTERN = re.compile(r"Latency:\s*([\d,]+(?:\.\d+)?)\s*ms")
 
@@ -46,6 +47,13 @@ def extract_octopus_variant(config_dir_name: str) -> tuple[int, int] | None:
     if not match:
         return None
     return int(match.group(1)), int(match.group(2))
+
+
+def extract_node_count(config_dir_name: str) -> int | None:
+    match = NODE_COUNT_PATTERN.search(config_dir_name)
+    if not match:
+        return None
+    return int(match.group(1))
 
 
 def load_protocol_points(download_dir: Path, protocol: str) -> dict[str, list[tuple[int, int, float]]]:
@@ -85,10 +93,11 @@ def load_protocol_points(download_dir: Path, protocol: str) -> dict[str, list[tu
 
         if protocol == "octopus":
             variant = extract_octopus_variant(config_dir.name)
-            if variant is None:
+            node_count = extract_node_count(config_dir.name)
+            if variant is None or node_count is None:
                 continue
             aba, ps = variant
-            series_label = f"{PROTOCOLS[protocol]} (aba={aba}, ps={ps})"
+            series_label = f"{PROTOCOLS[protocol]} (n={node_count}, aba={aba}, ps={ps})"
         else:
             series_label = PROTOCOLS[protocol]
 
