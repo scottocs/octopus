@@ -234,7 +234,7 @@ func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
 		timeSpan := float64(lastCommitTime-firstBroadcastTime) / 1e9
 		result.TotalRunTime = timeSpan
 		if timeSpan > 0 {
-			result.Throughput = float64(validBlockCount*batchSize) / timeSpan
+			result.Throughput = float64(blockNum*batchSize) / timeSpan
 		}
 	}
 
