@@ -184,6 +184,16 @@ func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
 		broadcastEnd, hasBroadcastEnd := s.BroadcastEndTimes[dataSN]
 		agreementStart, hasAgreementStart := s.AgreementStartTimes[dataSN]
 
+		// Track first broadcast time for throughput calculation
+		if hasBroadcastStart && (firstBroadcastTime == -1 || broadcastStart < firstBroadcastTime) {
+			firstBroadcastTime = broadcastStart
+		}
+
+		// Track last commit time for throughput calculation
+		if commitTime > lastCommitTime {
+			lastCommitTime = commitTime
+		}
+
 		// Check if all timing information is available
 		if !hasBroadcastStart || !hasBroadcastEnd || !hasAgreementStart {
 			missingTimingCount++
