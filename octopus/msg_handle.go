@@ -260,35 +260,35 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 		abaInst.Propose(start, end, true)
 	} else {
 
-		// Scan previous un-triggered batche: receiving a new RQC for the current
-		quorum := n.NodeNum - n.GetFaultyNum()
-		if startEpoch < uint64(n.abaRowThreshold) {
-			return
-		}
-		prevStart := startEpoch - uint64(n.abaRowThreshold)
-		prevEnd := prevStart + uint64(n.abaRowThreshold) - 1
-		// Skip if ABA already started for the previous batch
-		firstDataSN := uint64(n.NodeNum) * prevStart
-		if n.abaStarted[firstDataSN] {
-			return
-		}
-		// Count RQC blocks in the current batch; if it reaches quorum, trigger ABA for the previous batch
-		rqcCount := n.CountReceivedRQC(startEpoch, endEpoch)
-		if rqcCount >= quorum*n.abaRowThreshold {
-			prevAllRQC := n.CountReceivedRQC(prevStart, prevEnd) >= n.NodeNum*n.abaRowThreshold
-			agreementStartTime := time.Now().UnixNano()
-			for e := prevStart; e <= prevEnd; e++ {
-				for i := 0; i < n.NodeNum; i++ {
-					dsn := uint64(n.NodeNum)*e + uint64(i)
-					n.stats.SetAgreementStartTime(dsn, agreementStartTime)
-					n.abaStarted[dsn] = true
-				}
-			}
-			pStart := uint64(n.NodeNum) * prevStart
-			pEnd := uint64(n.NodeNum)*prevEnd + uint64(n.NodeNum) - 1
-			abaInst := n.getOrCreateABAInstance(prevStart)
-			go abaInst.Propose(pStart, pEnd, prevAllRQC)
-		}
+		// // Scan previous un-triggered batche: receiving a new RQC for the current
+		// quorum := n.NodeNum - n.GetFaultyNum()
+		// if startEpoch < uint64(n.abaRowThreshold) {
+		// 	return
+		// }
+		// prevStart := startEpoch - uint64(n.abaRowThreshold)
+		// prevEnd := prevStart + uint64(n.abaRowThreshold) - 1
+		// // Skip if ABA already started for the previous batch
+		// firstDataSN := uint64(n.NodeNum) * prevStart
+		// if n.abaStarted[firstDataSN] {
+		// 	return
+		// }
+		// // Count RQC blocks in the current batch; if it reaches quorum, trigger ABA for the previous batch
+		// rqcCount := n.CountReceivedRQC(startEpoch, endEpoch)
+		// if rqcCount >= quorum*n.abaRowThreshold {
+		// 	prevAllRQC := n.CountReceivedRQC(prevStart, prevEnd) >= n.NodeNum*n.abaRowThreshold
+		// 	agreementStartTime := time.Now().UnixNano()
+		// 	for e := prevStart; e <= prevEnd; e++ {
+		// 		for i := 0; i < n.NodeNum; i++ {
+		// 			dsn := uint64(n.NodeNum)*e + uint64(i)
+		// 			n.stats.SetAgreementStartTime(dsn, agreementStartTime)
+		// 			n.abaStarted[dsn] = true
+		// 		}
+		// 	}
+		// 	pStart := uint64(n.NodeNum) * prevStart
+		// 	pEnd := uint64(n.NodeNum)*prevEnd + uint64(n.NodeNum) - 1
+		// 	abaInst := n.getOrCreateABAInstance(prevStart)
+		// 	go abaInst.Propose(pStart, pEnd, prevAllRQC)
+		// }
 	}
 }
 
@@ -300,8 +300,6 @@ func (n *Node) isAllRQCReceivedLocked(blockHeight uint64) bool {
 			receivedCount++
 		}
 	}
-	// We need at least n-f (quorum) blocks to proceed, not all n blocks
-	// This allows the protocol to progress even when f nodes are faulty/silent
 	return receivedCount >= n.NodeNum
 }
 
@@ -324,9 +322,7 @@ func (n *Node) onABADecided(decision aba.Decision) {
 		if decision.Start == decision.End {
 			// Single block case: mark as DQC (line 11-14 in Algorithm 5)
 			n.markBlockAsDQC(decision.Start)
-			if n.Index == 0 {
-				n.Logger.Info("ABA decided false for blocks", "index", decision.Start)
-			}
+			n.Logger.Info("ABA decided false for blocks", "index", decision.Start)
 		} else {
 			// Multiple blocks: initiate binary search (line 16 in Algorithm 5)
 			n.binarySearchABA(decision.Start, decision.End)
@@ -334,26 +330,36 @@ func (n *Node) onABADecided(decision aba.Decision) {
 		return
 	}
 
-	// ABA output 1: Process all blocks in the dataSN range [decision.Start, decision.End]
-	// Broadcast pull requests for any missing blocks
+	// ABA output 1: Mark all decided blocks as already fetched
+	// (simulating immediate pull - skip actual pull request)
+	n.Lock.Lock()
 	for dataSN := decision.Start; dataSN <= decision.End; dataSN++ {
 		epoch := dataSN / uint64(n.NodeNum)
 		proposerID := dataSN % uint64(n.NodeNum)
-		n.pullMissingBlocks(epoch, proposerID, proposerID)
-	}
 
-	// Process decided blocks immediately (don't wait synchronously for pulls)
-	// Pull responses will arrive asynchronously and update blocks in background
+		// Ensure map exists
+		if n.pendingBlocks[epoch] == nil {
+			n.pendingBlocks[epoch] = make(map[uint64]*Block)
+		}
+
+		// Mark existing Unknown blocks as UnresolvedRQC (simulating pull)
+		if block, ok := n.pendingBlocks[epoch][proposerID]; ok && block.BlockStatus == Unknown {
+			block.BlockStatus = UnresolvedRQC
+		}
+	}
+	n.Lock.Unlock()
+
+	// Process decided blocks immediately
+	// Unknown blocks will be auto-created as DQC in processDecidedBlocks
 	for dataSN := decision.Start; dataSN <= decision.End; dataSN++ {
 		epoch := dataSN / uint64(n.NodeNum)
 		proposerID := dataSN % uint64(n.NodeNum)
 		n.processDecidedBlocks(epoch, proposerID, proposerID)
 	}
 
-	if n.Index == 0 {
-		blockInterval := fmt.Sprintf("[%d,%d]", decision.Start, decision.End)
-		n.Logger.Info("ABA decided true for blocks", "range", blockInterval)
-	}
+	blockInterval := fmt.Sprintf("[%d,%d]", decision.Start, decision.End)
+	n.Logger.Info("ABA decided true for blocks", "range", blockInterval)
+
 }
 
 // It splits the range [h0, h1] into two halves and initiates ABA' for each half

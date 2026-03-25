@@ -14,6 +14,8 @@ import (
 	"github.com/scottocs/octopus/conn"
 )
 
+const defaultMVBADecisionTimeout = 2 * time.Second
+
 type Node struct {
 	*base.BaseNode // Embedded base node with common fields
 
@@ -45,7 +47,8 @@ type Node struct {
 	statisticsFinish chan bool
 
 	// Control channels
-	nextEpoch chan uint64
+	nextEpoch           chan uint64
+	mvbaDecisionTimeout time.Duration // fail-safe timeout while waiting for nextEpoch
 }
 
 func NewNode(conf *config.Config) *Node {
@@ -112,6 +115,7 @@ func NewNode(conf *config.Config) *Node {
 	n.stats = base.NewStatistics()
 	n.statisticsFinish = make(chan bool, 1)
 	n.nextEpoch = make(chan uint64, 10)
+	n.mvbaDecisionTimeout = defaultMVBADecisionTimeout
 
 	return &n
 }
@@ -120,14 +124,29 @@ func NewNode(conf *config.Config) *Node {
 func (n *Node) RunLoop() {
 	n.stats.StartTime = time.Now()
 
-	for epoch := uint64(0); epoch <= n.roundNumber; epoch++ {
+	for epoch := uint64(0); epoch <= n.roundNumber; {
 		n.Logger.Debug("starting epoch", "epoch", epoch)
 
 		// Broadcast this node's block
 		go n.broadcastBlock(epoch, n.Index)
 
-		// Wait for epoch to complete
-		<-n.nextEpoch
+		// Fail-safe: never block forever waiting for SMVBA completion signal.
+		nextEpoch := epoch + 1
+		select {
+		case signaledEpoch := <-n.nextEpoch:
+			nextEpoch = signaledEpoch
+		case <-time.After(n.mvbaDecisionTimeout):
+			n.Logger.Warn("SMVBA decision timeout, forcing epoch advance",
+				"epoch", epoch,
+				"timeout", n.mvbaDecisionTimeout)
+		}
+
+		// Monotonic progression: ignore stale nextEpoch signals.
+		if nextEpoch <= epoch {
+			nextEpoch = epoch + 1
+		}
+
+		epoch = nextEpoch
 	}
 
 	// Wait for all blocks to commit
@@ -250,6 +269,8 @@ func (n *Node) commitBlock(epoch uint64, block *Block) {
 	// Record final commit time
 	dataSN := epoch*uint64(n.NodeNum) + proposerID
 	n.stats.SetFinalCommitTime(dataSN, commitTime)
+	// set MVBA decision timeout based on last agreement time (for next MVBA epoch)
+	n.mvbaDecisionTimeout = time.Duration(n.stats.FinalCommitTimes[dataSN]-n.stats.AgreementStartTimes[dataSN])*2 + 1*time.Second
 
 	n.Logger.Debug("committed block", "epoch", epoch, "proposer", block.Proposer, "proposerID", proposerID)
 }

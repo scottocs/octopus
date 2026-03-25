@@ -22,6 +22,11 @@ class PathMaker:
         return join(PathMaker.download_path(), protocol)
 
     @staticmethod
+    def benchmark_path(protocol, config_name):
+        assert isinstance(config_name, str) and config_name
+        return join(PathMaker.protocol_path(protocol), config_name)
+
+    @staticmethod
     def binary_path():
         return join('..', 'octopus-node')
 
@@ -34,18 +39,20 @@ class PathMaker:
         return join('..', 'config_gen')
 
     @staticmethod
-    def config_path(protocol=None):
+    def config_path(protocol=None, config_name=None):
         base = 'config'
+        if protocol and config_name:
+            return join(PathMaker.benchmark_path(protocol, config_name), base)
         return join(PathMaker.protocol_path(protocol), base) if protocol else base
 
     @staticmethod
-    def config_template_file(protocol=None):
-        return join(PathMaker.config_path(protocol), '.config_template.yaml')
+    def config_template_file(protocol=None, config_name=None):
+        return join(PathMaker.config_path(protocol, config_name), '.config_template.yaml')
 
     @staticmethod
-    def node_config_file(i, protocol=None):
+    def node_config_file(i, protocol=None, config_name=None):
         assert isinstance(i, int) and i >= 0
-        return join(PathMaker.config_path(protocol), f'node{i}_0.yaml')
+        return join(PathMaker.config_path(protocol, config_name), f'node{i}_0.yaml')
 
     @staticmethod
     def db_path(i):
@@ -53,53 +60,59 @@ class PathMaker:
         return f'.db-{i}'
 
     @staticmethod
-    def logs_path(protocol=None):
+    def logs_path(protocol=None, config_name=None):
         base = 'logs'
+        if protocol and config_name:
+            return join(PathMaker.benchmark_path(protocol, config_name), base)
         return join(PathMaker.protocol_path(protocol), base) if protocol else base
 
     @staticmethod
-    def stats_path(protocol=None):
+    def stats_path(protocol=None, config_name=None):
         base = 'stats'
+        if protocol and config_name:
+            return join(PathMaker.benchmark_path(protocol, config_name), base)
         return join(PathMaker.protocol_path(protocol), base) if protocol else base
 
     @staticmethod
-    def node_log_file(i, protocol=None):
+    def node_log_file(i, protocol=None, config_name=None):
         assert isinstance(i, int) and i >= 0
-        return join(PathMaker.logs_path(protocol), f'node-{i}.log')
+        return join(PathMaker.logs_path(protocol, config_name), f'node-{i}.log')
 
     @staticmethod
-    def node_stats_csv(i, protocol=None):
+    def node_stats_csv(i, protocol=None, config_name=None):
         assert isinstance(i, int) and i >= 0
-        return join(PathMaker.stats_path(protocol), f'node{i}_data.csv')
+        return join(PathMaker.stats_path(protocol, config_name), f'node{i}_data.csv')
 
     @staticmethod
-    def node_stats_log(i, protocol=None):
+    def node_stats_log(i, protocol=None, config_name=None):
         assert isinstance(i, int) and i >= 0
-        return join(PathMaker.stats_path(protocol), f'node{i}_metrics.log')
+        return join(PathMaker.stats_path(protocol, config_name), f'node{i}_metrics.log')
 
     @staticmethod
-    def results_path(protocol=None):
+    def results_path(protocol=None, config_name=None):
         base = 'results'
+        if protocol and config_name:
+            return join(PathMaker.benchmark_path(protocol, config_name), base)
         return join(PathMaker.protocol_path(protocol), base) if protocol else base
 
     @staticmethod
-    def result_file(nodes, rate, tx_size, faults, protocol=None):
+    def result_file(nodes, rate, tx_size, faults, protocol=None, config_name=None):
         return join(
-            PathMaker.results_path(protocol),
+            PathMaker.results_path(protocol, config_name),
             f'bench-{nodes}-{rate}-{tx_size}-{faults}.txt'
         )
 
     @staticmethod
-    def txs_file(nodes, rate, tx_size, faults, protocol=None):
+    def txs_file(nodes, rate, tx_size, faults, protocol=None, config_name=None):
         return join(
-            PathMaker.results_path(protocol),
+            PathMaker.results_path(protocol, config_name),
             f'txs-{nodes}-{rate}-{tx_size}-{faults}.txt'
         )
 
     @staticmethod
-    def latency_file(nodes, rate, tx_size, faults, protocol=None):
+    def latency_file(nodes, rate, tx_size, faults, protocol=None, config_name=None):
         return join(
-            PathMaker.results_path(protocol),
+            PathMaker.results_path(protocol, config_name),
             f'latency-{nodes}-{rate}-{tx_size}-{faults}.txt'
         )
 

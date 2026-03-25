@@ -153,6 +153,7 @@ type MetricsResult struct {
 	TotalBroadcastTime float64 // total time from broadcast start to end (seconds)
 	TotalWaitTime      float64 // total time from broadcast end to agreement start (seconds)
 	TotalAgreementTime float64 // total time from agreement start to commit (seconds)
+	TotalRunTime       float64 // total time from first broadcast start to last commit (seconds)
 }
 
 // CalculateMetrics calculates performance metrics from collected statistics
@@ -177,21 +178,35 @@ func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
 	var lastCommitTime int64
 	var firstBroadcastTime int64 = -1
 	missingTimingCount := 0
+	totalLatencyCounted := 0
 
 	for dataSN, commitTime := range s.FinalCommitTimes {
 		broadcastStart, hasBroadcastStart := s.BroadcastStartTimes[dataSN]
 		broadcastEnd, hasBroadcastEnd := s.BroadcastEndTimes[dataSN]
 		agreementStart, hasAgreementStart := s.AgreementStartTimes[dataSN]
 
+		// Track first broadcast time for throughput calculation
+		if hasBroadcastStart {
+			// Calculate latency for each block: from broadcast start to commit
+			blockLatency := commitTime - broadcastStart
+			totalLatency += blockLatency
+			totalLatencyCounted++
+
+			if firstBroadcastTime == -1 || broadcastStart < firstBroadcastTime {
+				firstBroadcastTime = broadcastStart
+			}
+		}
+
+		// Track last commit time for throughput calculation
+		if commitTime > lastCommitTime {
+			lastCommitTime = commitTime
+		}
+
 		// Check if all timing information is available
 		if !hasBroadcastStart || !hasBroadcastEnd || !hasAgreementStart {
 			missingTimingCount++
 			continue
 		}
-
-		// Calculate latency for each block: from broadcast start to commit
-		blockLatency := commitTime - broadcastStart
-		totalLatency += blockLatency
 
 		totalBroadcast += IfThenElse(broadcastEnd > broadcastStart, broadcastEnd-broadcastStart, int64(0)).(int64)
 		totalWait += IfThenElse(agreementStart > broadcastEnd, agreementStart-broadcastEnd, int64(0)).(int64)
@@ -221,18 +236,19 @@ func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
 	// Convert to seconds and store in result
 	if validBlockCount > 0 {
 		// Latency: average time from each block's broadcast start to its commit
-		result.Latency = float64(totalLatency) / 1e9 / float64(validBlockCount)
+		result.Latency = float64(totalLatency) / 1e9 / float64(totalLatencyCounted)
 
 		result.TotalBroadcastTime = float64(totalBroadcast) / 1e9
 		result.TotalWaitTime = float64(totalWait) / 1e9
 		result.TotalAgreementTime = float64(totalAgreement) / 1e9
 		// Total commit time equals total latency (sum of all block latencies)
-		result.TotalCommitTime = float64(totalLatency) / 1e9
+		result.TotalCommitTime = result.TotalBroadcastTime + result.TotalWaitTime + result.TotalAgreementTime
 
 		// Throughput: based on protocol start time to last commit time
 		timeSpan := float64(lastCommitTime-firstBroadcastTime) / 1e9
+		result.TotalRunTime = timeSpan
 		if timeSpan > 0 {
-			result.Throughput = float64(validBlockCount*batchSize) / timeSpan
+			result.Throughput = float64(blockNum*batchSize) / timeSpan
 		}
 	}
 
@@ -328,13 +344,14 @@ func (s *Statistics) ExportMetricsToLog(filename string, batchSize int) error {
 		"Performance Statistics\n"+
 		"============================================================\n"+
 		"Total committed blocks:\t\t\t%d\n"+
-		"Valid blocks (with complete timing):\t%d\n"+
-		"Throughput:\t\t\t\t%.2f tx/s\n"+
+		"Stats blocks (with complete timing):\t%d\n"+
+		"Throughput:\t\t\t\t\t%.2f tx/s\n"+
 		"Average latency:\t\t\t%.4f seconds\n"+
 		"Total commit time:\t\t\t%.4f seconds\n"+
-		"Total broadcast time:\t\t\t%.2f%%\n"+
+		"Total broadcast time:\t\t%.2f%%\n"+
 		"Total wait time:\t\t\t%.2f%%\n"+
-		"Total agreement time:\t\t\t%.2f%%\n"+
+		"Total agreement time:\t\t%.2f%%\n"+
+		"Total run time:\t\t\t\t%.4f seconds\n"+
 		"============================================================\n",
 		metrics.BlockNum,
 		metrics.ValidBlockNum,
@@ -344,6 +361,7 @@ func (s *Statistics) ExportMetricsToLog(filename string, batchSize int) error {
 		broadcastPercent,
 		waitPercent,
 		agreementPercent,
+		metrics.TotalRunTime,
 	)
 
 	// Write to file

@@ -13,7 +13,7 @@ import (
 	"github.com/scottocs/octopus/conn"
 )
 
-const defaultMVBADecisionTimeout = 2 * time.Second
+const defaultMVBADecisionTimeout = 5 * time.Second
 
 // Node represents a Dumbo-NG node
 // Key difference from sDumbo: broadcast and agreement are decoupled into separate processes
@@ -66,12 +66,11 @@ type Node struct {
 	statisticsFinish chan bool
 
 	// Control channels
-	nextEpoch           chan uint64
 	broadcastDone       chan uint64     // signal when broadcast for an Epoch is done
 	mvbaReady           chan struct{}   // signal when ready to start next MVBA
 	currentMVBAEpoch    uint64          // current MVBA epoch
 	mvbaEpochStarted    map[uint64]bool // track which MVBA epochs have started
-	mvbaDecisionTimeout time.Duration   // fail-safe timeout while waiting for nextEpoch
+	mvbaDecisionTimeout time.Duration   // fail-safe timeout while waiting for currentMVBAEpoch to advance
 	stopChan            chan struct{}   // signal to stop both processes
 }
 
@@ -167,7 +166,6 @@ func NewNode(conf *config.Config) *Node {
 
 	n.stats = base.NewStatistics()
 	n.statisticsFinish = make(chan bool, 1)
-	n.nextEpoch = make(chan uint64, 100)
 	n.broadcastDone = make(chan uint64)
 	n.mvbaReady = make(chan struct{}, 1)
 	n.currentMVBAEpoch = 0
@@ -272,35 +270,18 @@ func (n *Node) AgreementProcess() {
 		case <-n.mvbaReady:
 			// At least n-f proposers have new transactions (current_j > ordered_j)
 			// Start SMVBA for current MVBA epoch
+			n.broadcastLock.RLock()
 			mvbaEpoch := n.currentMVBAEpoch
+			n.broadcastLock.RUnlock()
 
 			n.Logger.Debug("attempting to start SMVBA for MVBA epoch", "mvbaEpoch", mvbaEpoch)
 
 			n.startSMVBA(mvbaEpoch)
 
-			// Fail-safe: never block forever waiting for MVBA completion signal.
-			nextEpoch := mvbaEpoch + 1
-			select {
-			case signaledEpoch := <-n.nextEpoch:
-				nextEpoch = signaledEpoch
-			case <-time.After(n.mvbaDecisionTimeout):
-				n.Logger.Warn("MVBA decision timeout, forcing epoch advance",
-					"mvbaEpoch", mvbaEpoch,
-					"timeout", n.mvbaDecisionTimeout)
-			case <-n.stopChan:
+			if !n.waitForMVBAEpochAdvance(mvbaEpoch) {
 				n.calculateAndLogStatistics()
 				return
 			}
-
-			// Monotonic progression: ignore stale nextEpoch signals.
-			if nextEpoch <= mvbaEpoch {
-				nextEpoch = mvbaEpoch + 1
-			}
-
-			// Move to next MVBA epoch
-			n.broadcastLock.Lock()
-			n.currentMVBAEpoch = nextEpoch
-			n.broadcastLock.Unlock()
 
 			if n.stats.CommittedBlockCount() > int(float64(n.rounds*n.QuorumNum)) {
 				return
@@ -309,6 +290,41 @@ func (n *Node) AgreementProcess() {
 			// Check if ready for next MVBA
 			n.checkAndSignalMVBAReady()
 
+		}
+	}
+}
+
+// waitForMVBAEpochAdvance waits until currentMVBAEpoch moves past mvbaEpoch.
+// If timeout elapses, it force-advances to keep liveness.
+func (n *Node) waitForMVBAEpochAdvance(mvbaEpoch uint64) bool {
+	deadline := time.NewTimer(n.mvbaDecisionTimeout)
+	defer deadline.Stop()
+
+	checkTicker := time.NewTicker(50 * time.Millisecond)
+	defer checkTicker.Stop()
+
+	for {
+		select {
+		case <-n.stopChan:
+			return false
+		case <-checkTicker.C:
+			n.broadcastLock.RLock()
+			advanced := n.currentMVBAEpoch > mvbaEpoch
+			n.broadcastLock.RUnlock()
+			if advanced {
+				return true
+			}
+		case <-deadline.C:
+			n.Logger.Warn("MVBA decision timeout, forcing epoch advance",
+				"mvbaEpoch", mvbaEpoch,
+				"timeout", n.mvbaDecisionTimeout)
+
+			n.broadcastLock.Lock()
+			if n.currentMVBAEpoch <= mvbaEpoch {
+				n.currentMVBAEpoch = mvbaEpoch + 1
+			}
+			n.broadcastLock.Unlock()
+			return true
 		}
 	}
 }
@@ -422,6 +438,9 @@ func (n *Node) commitBlock(epoch uint64, block *Block) {
 	// Record final commit time
 	dataSN := epoch*uint64(n.NodeNum) + proposerID
 	n.stats.SetFinalCommitTime(dataSN, commitTime)
+
+	// set MVBA decision timeout based on last agreement time (for next MVBA epoch)
+	n.mvbaDecisionTimeout = time.Duration(n.stats.FinalCommitTimes[dataSN]-n.stats.AgreementStartTimes[dataSN])*2 + 1*time.Second
 
 	n.Logger.Debug("committed block", "epoch", epoch, "proposer", block.Proposer)
 }

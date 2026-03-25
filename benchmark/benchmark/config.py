@@ -36,7 +36,7 @@ class GoConfigGenerator:
             'round': bp.round,
             'faulty_number': bp.faults,
             'protocol': bp.protocol,
-            'use_threshold_crypto': True,
+            'use_threshold_crypto': bp.use_threshold_crypto,
             'tx_size': bp.tx_size,
             'aba_row_threshold': bp.aba_row_threshold,
             'producer_space': bp.producer_space,
@@ -64,6 +64,21 @@ class GoConfigGenerator:
 
 class BenchParameters:
     def __init__(self, json):
+        def _to_bool(value, default=True):
+            if value is None:
+                return default
+            if isinstance(value, bool):
+                return value
+            if isinstance(value, (int, float)):
+                return bool(value)
+            if isinstance(value, str):
+                lowered = value.strip().lower()
+                if lowered in {'1', 'true', 'yes', 'y', 'on'}:
+                    return True
+                if lowered in {'0', 'false', 'no', 'n', 'off'}:
+                    return False
+            raise ValueError('Invalid boolean value')
+
         try:
             nodes = json['nodes']
             nodes = nodes if isinstance(nodes, list) else [nodes]
@@ -81,6 +96,7 @@ class BenchParameters:
             self.log_level = int(json.get('log_level', 1))
             self.aba_row_threshold = int(json.get('aba_row_threshold', 1))
             self.producer_space = int(json.get('producer_space', self.aba_row_threshold + 50))
+            self.use_threshold_crypto = _to_bool(json.get('use_threshold_crypto', True), default=True)
         except KeyError as e:
             raise ConfigError(f'Malformed bench parameters: missing key {e}')
         except ValueError:
@@ -88,6 +104,16 @@ class BenchParameters:
 
         if min(self.nodes) <= self.faults:
             raise ConfigError('There should be more nodes than faults')
+
+    def config_name(self, nodes):
+        nodes = int(nodes)
+        ts = 1 if self.use_threshold_crypto else 0
+        name = (
+            f'n{nodes}-f{self.faults}-tx{self.tx_size}-ts{ts}-bt{self.batch_size}'
+        )
+        if self.protocol == 'octopus':
+            name += f'-aba{self.aba_row_threshold}-ps{self.producer_space}'
+        return name
 
 
 class PlotParameters:

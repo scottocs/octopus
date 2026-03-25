@@ -108,7 +108,13 @@ func (n *Node) PrepareWiData(epoch uint64) ([]byte, error) {
 //
 //	Each block has its own slot index (Block.Epoch), which may differ from MVBA epoch
 func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
-	defer func() { n.nextEpoch <- epoch + 1 }()
+	defer func() {
+		n.broadcastLock.Lock()
+		if epoch >= n.currentMVBAEpoch {
+			n.currentMVBAEpoch = epoch + 1
+		}
+		n.broadcastLock.Unlock()
+	}()
 
 	if len(wiData) == 0 {
 		n.Logger.Debug("no Wi data available, skipping block commit (consensus reached via HALT)", "epoch", epoch)
@@ -186,7 +192,7 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 
 		// Check if TX_{j,current'_j} was received
 		if n.receivedBlocks[currentPrime] == nil || n.receivedBlocks[currentPrime][j] == nil {
-			n.Logger.Info("sending pull request", "epoch", epoch, "proposer", j, "slot", currentPrime)
+			n.Logger.Debug("sending pull request", "epoch", epoch, "proposer", j, "slot", currentPrime)
 			// Send pull request to retrieve the missing block
 			go func(slot, proposerID uint64) {
 				if err := n.broadcastPullRequest(slot, proposerID); err != nil {
@@ -205,7 +211,7 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 		}
 		blockDigest := utils.GenMsgHashSum(blockData)
 		if len(digestPrime) > 0 && !bytes.Equal(digestPrime, blockDigest) {
-			n.Logger.Info("digest mismatch, sending pull request", "epoch", epoch, "proposer", j, "slot", currentPrime)
+			n.Logger.Debug("digest mismatch, sending pull request", "epoch", epoch, "proposer", j, "slot", currentPrime)
 			// Send pull request to retrieve the correct block
 			go func(slot, proposerID uint64) {
 				if err := n.broadcastPullRequest(slot, proposerID); err != nil {
@@ -236,7 +242,7 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 				committedCount++
 				n.Logger.Debug("committed fixed TX", "mvbaEpoch", epoch, "proposer", j, "slot", slot)
 			} else {
-				n.Logger.Info("missing TX in range, sending pull request", "mvbaEpoch", epoch, "proposer", j, "slot", slot,
+				n.Logger.Debug("missing TX in range, sending pull request", "mvbaEpoch", epoch, "proposer", j, "slot", slot,
 					"range", fmt.Sprintf("[%d, %d]", startSlot, currentPrime))
 				// Send pull request to retrieve the missing block
 				go func(missingSlot, proposerID uint64) {
@@ -267,9 +273,7 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 	}
 	committedRange := fmt.Sprintf("%v->%v", lastFinalSlots, currentFinalSlots)
 
-	if n.Index == 0 {
-		n.Logger.Info("completed MVBA output processing", "committedBlocks", committedRange)
-	}
+	n.Logger.Info("completed MVBA output processing", "committedBlocks", committedRange)
 }
 
 // getBlockToCommit retrieves a block for commitment, preferring fixedTX over receivedBlocks
@@ -299,14 +303,21 @@ func (n *Node) HandleSMVBAPB1Val(m *pb.VALMsg) {
 		return
 	}
 
+	n.smvbaLock.Lock()
+	defer n.smvbaLock.Unlock()
+
+	n.broadcastLock.Lock()
 	if epoch > n.currentMVBAEpoch {
 		n.currentMVBAEpoch = epoch
 		mvbaInst := n.getOrCreateMVBAInstance(epoch)
 		mvbaInst.AgreementStartTime = time.Now().UnixNano()
+		n.broadcastLock.Unlock()
 	} else {
 		if epoch < n.currentMVBAEpoch {
+			n.broadcastLock.Unlock()
 			return
 		}
+		n.broadcastLock.Unlock()
 	}
 
 	pb1Inst := n.getOrCreateSMVBAPB1(epoch, view)
@@ -429,7 +440,6 @@ func (n *Node) getSMVBAManager() *smvba.SMVBAManager {
 		TsPrivateKey:       n.TsPrivateKey,
 		TsPublicKey:        n.TsPublicKey,
 		UseThresholdCrypto: n.useThresholdCrypto,
-		NextEpoch:          n.nextEpoch,
 		GetOrCreateMVBAInstance: func(epoch uint64) interface{} {
 			return n.getOrCreateMVBAInstance(epoch)
 		},

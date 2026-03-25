@@ -15,6 +15,8 @@ import (
 	"github.com/scottocs/octopus/sdumbo"
 )
 
+var waitTime = 20 * time.Second
+
 func main() {
 	configFile := flag.String("config", "config.yaml", "path to the node configuration file")
 	statsDir := flag.String("stats-dir", "./stats", "directory for statistics output files")
@@ -69,9 +71,9 @@ func runOctopus(conf *config.Config, statsDir string) {
 	}
 
 	fmt.Println("Waiting for peer connections...")
-	time.Sleep(5 * time.Second)
+	time.Sleep(waitTime)
 	go node.EstablishP2PConns()
-	time.Sleep(5 * time.Second)
+	time.Sleep(waitTime)
 
 	fmt.Println("Starting octopus protocol...")
 	go node.HandleMsgLoop()
@@ -86,7 +88,7 @@ func runOctopus(conf *config.Config, statsDir string) {
 
 	exportStats(node.Stats(), conf.BatchSize, conf.Name, statsDir)
 	fmt.Println("Octopus protocol completed.")
-	time.Sleep(5 * time.Second) // wait for other nodes to finish before exiting
+	time.Sleep(waitTime) // wait for other nodes to finish before exiting
 }
 
 func runSDumbo(conf *config.Config, statsDir string) {
@@ -98,9 +100,9 @@ func runSDumbo(conf *config.Config, statsDir string) {
 	}
 
 	fmt.Println("Waiting for peer connections...")
-	time.Sleep(5 * time.Second)
+	time.Sleep(waitTime)
 	go node.EstablishP2PConns()
-	time.Sleep(5 * time.Second)
+	time.Sleep(waitTime)
 
 	fmt.Println("Starting sDumbo protocol...")
 	go node.HandleMsgLoop()
@@ -115,7 +117,7 @@ func runSDumbo(conf *config.Config, statsDir string) {
 
 	exportStats(node.Stats(), conf.BatchSize, conf.Name, statsDir)
 	fmt.Println("sDumbo protocol completed.")
-	time.Sleep(5 * time.Second) // wait for other nodes to finish before exiting
+	time.Sleep(waitTime) // wait for other nodes to finish before exiting
 }
 
 func runDumboNG(conf *config.Config, statsDir string) {
@@ -127,9 +129,9 @@ func runDumboNG(conf *config.Config, statsDir string) {
 	}
 
 	fmt.Println("Waiting for peer connections...")
-	time.Sleep(5 * time.Second)
+	time.Sleep(waitTime)
 	go node.EstablishP2PConns()
-	time.Sleep(5 * time.Second)
+	time.Sleep(waitTime)
 
 	fmt.Println("Starting Dumbo-NG protocol...")
 	node.Start() // Start() blocks until completion
@@ -137,7 +139,7 @@ func runDumboNG(conf *config.Config, statsDir string) {
 
 	exportStats(node.Stats(), conf.BatchSize, conf.Name, statsDir)
 	fmt.Println("Dumbo-NG protocol completed.")
-	time.Sleep(5 * time.Second) // wait for other nodes to finish before exiting
+	time.Sleep(waitTime) // wait for other nodes to finish before exiting
 }
 
 func exportStats(stats *base.Statistics, batchSize int, nodeName string, statsDir string) {

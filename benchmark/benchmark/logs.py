@@ -3,7 +3,7 @@ import os
 from glob import glob
 from os.path import join
 from re import search
-from statistics import mean
+from statistics import mean, median
 
 from benchmark.utils import Print
 
@@ -29,6 +29,7 @@ class NodeStats:
         self.broadcast_pct = 0.0
         self.wait_pct = 0.0
         self.agreement_pct = 0.0
+        self.total_run_time = 0.0
 
 
 def _parse_stats_csv(filepath):
@@ -58,13 +59,14 @@ def _parse_metrics_log(filepath):
 
     Expected format (from ExportMetricsToLog):
         Total committed blocks:       N
-        Valid blocks (with complete timing):  N
+        Stats blocks (with complete timing):  N
         Throughput:                    X.XX tx/s
         Average latency:              X.XXXX seconds
         Total commit time:            X.XXXX seconds
         Total broadcast time:         XX.XX%
         Total wait time:              XX.XX%
         Total agreement time:         XX.XX%
+        Total run time:               X.XXXX seconds
     """
     stats = NodeStats()
     try:
@@ -78,13 +80,14 @@ def _parse_metrics_log(filepath):
         return float(m.group(1)) if m else default
 
     stats.total_blocks = int(_extract(r'Total committed blocks:\s+(\d+)'))
-    stats.valid_blocks = int(_extract(r'Valid blocks.*?:\s+(\d+)'))
+    stats.valid_blocks = int(_extract(r'Stats blocks.*?:\s+(\d+)'))
     stats.throughput = _extract(r'Throughput:\s+([\d.]+)')
     stats.latency = _extract(r'Average latency:\s+([\d.]+)')
     stats.total_commit_time = _extract(r'Total commit time:\s+([\d.]+)')
     stats.broadcast_pct = _extract(r'Total broadcast time:\s+([\d.]+)')
     stats.wait_pct = _extract(r'Total wait time:\s+([\d.]+)')
     stats.agreement_pct = _extract(r'Total agreement time:\s+([\d.]+)')
+    stats.total_run_time = _extract(r'Total run time:\s+([\d.]+)')
     return stats
 
 
@@ -106,20 +109,49 @@ class LogParser:
         if not node_stats_list:
             raise ParseError('No node stats to parse')
 
+    @staticmethod
+    def _drop_outliers(values, threshold=3.5):
+        """Drop obvious outliers using MAD-based robust z-score."""
+        if len(values) < 3:
+            return values
+
+        center = median(values)
+        abs_deviations = [abs(x - center) for x in values]
+        mad = median(abs_deviations)
+        if mad == 0:
+            return values
+
+        filtered = []
+        for x in values:
+            modified_z = 0.6745 * (x - center) / mad
+            if abs(modified_z) <= threshold:
+                filtered.append(x)
+
+        # Avoid dropping all or almost all samples on small committees.
+        if len(filtered) < 2:
+            return values
+        return filtered
+
+    def _robust_mean(self, values):
+        if not values:
+            return 0.0
+        filtered = self._drop_outliers(values)
+        return mean(filtered)
+
     def _aggregate_throughput(self):
         """Average throughput across nodes (tx/s)."""
         vals = [s.throughput for s in self.node_stats if s.throughput > 0]
-        return mean(vals) if vals else 0.0
+        return self._robust_mean(vals)
 
     def _aggregate_latency(self):
         """Average latency across nodes (seconds)."""
         vals = [s.latency for s in self.node_stats if s.latency > 0]
-        return mean(vals) if vals else 0.0
+        return self._robust_mean(vals)
 
     def _aggregate_blocks(self):
         """Average committed block count across nodes."""
         vals = [s.valid_blocks for s in self.node_stats if s.valid_blocks > 0]
-        return mean(vals) if vals else 0.0
+        return self._robust_mean(vals)
 
     def _phase_breakdown(self):
         """Average broadcast / wait / agreement percentages."""
@@ -127,9 +159,9 @@ class LogParser:
         wt = [s.wait_pct for s in self.node_stats if s.wait_pct > 0]
         ag = [s.agreement_pct for s in self.node_stats if s.agreement_pct > 0]
         return (
-            mean(bc) if bc else 0.0,
-            mean(wt) if wt else 0.0,
-            mean(ag) if ag else 0.0,
+            self._robust_mean(bc),
+            self._robust_mean(wt),
+            self._robust_mean(ag),
         )
 
     def result(self):

@@ -219,7 +219,7 @@ func (n *BaseNode) WaitUntilCondition(
 		checkInterval = 100 * time.Millisecond
 	}
 	if logInterval == 0 {
-		logInterval = 5 * time.Second
+		logInterval = 10 * time.Second
 	}
 
 	ticker := time.NewTicker(checkInterval)
@@ -267,13 +267,14 @@ func (n *BaseNode) CalculateAndLogStatistics(
 	statsOutput := fmt.Sprintf("\n============================================================\n"+
 		"Performance Statistics\n"+
 		"total committed blocks:\t\t\t%d\n"+
-		"valid blocks (with complete timing):\t%d\n"+
-		"throughput:\t\t\t\t%.2f tx/s\n"+
+		"stats blocks (with complete timing):\t%d\n"+
+		"throughput:\t\t\t\t\t%.2f tx/s\n"+
 		"average latency:\t\t\t%.4f seconds\n"+
 		"total commit time:\t\t\t%.4f seconds\n"+
-		"total broadcast time:\t\t\t%.2f%%\n"+
+		"total broadcast time:\t\t%.2f%%\n"+
 		"total wait time:\t\t\t%.2f%%\n"+
-		"total agreement time:\t\t\t%.2f%%\n"+
+		"total agreement time:\t\t%.2f%%\n"+
+		"total run time:\t\t\t\t%.4f seconds\n"+
 		"============================================================",
 		metrics.BlockNum,
 		metrics.ValidBlockNum,
@@ -282,7 +283,8 @@ func (n *BaseNode) CalculateAndLogStatistics(
 		metrics.TotalCommitTime,
 		(metrics.TotalBroadcastTime/metrics.TotalCommitTime)*100,
 		(metrics.TotalWaitTime/metrics.TotalCommitTime)*100,
-		(metrics.TotalAgreementTime/metrics.TotalCommitTime)*100)
+		(metrics.TotalAgreementTime/metrics.TotalCommitTime)*100,
+		metrics.TotalRunTime)
 	n.Logger.Info(statsOutput)
 
 	if statisticsFinish != nil {
