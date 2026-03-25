@@ -187,7 +187,7 @@ func (n *Node) handleBroadcastProposal(m *BroadcastProposalMsg) {
 	n.broadcastLock.Lock()
 	lastSeenSlot, exists := n.lastBroadcastedEpoch[proposerID]
 	if exists && Epoch > lastSeenSlot+1 {
-		n.Logger.Info("received future Epoch proposal, missing slots",
+		n.Logger.Warn("received future Epoch proposal, missing slots",
 			"Epoch", Epoch, "lastSeen", lastSeenSlot, "proposer", m.Proposer)
 	}
 	n.lastBroadcastedEpoch[proposerID] = Epoch
@@ -533,7 +533,7 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 
 	// Check if we still need this block
 	if n.receivedBlocks[Epoch] != nil && n.receivedBlocks[Epoch][proposerID] != nil {
-		n.Logger.Info("received pull response but already have block", "Epoch", Epoch, "proposerID", proposerID, "from", msg.Sender)
+		n.Logger.Warn("received pull response but already have block", "Epoch", Epoch, "proposerID", proposerID, "from", msg.Sender)
 		return // Already have it
 	}
 

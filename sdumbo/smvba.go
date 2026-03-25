@@ -87,9 +87,7 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 
 	n.nextEpoch <- epoch + 1
 
-	if n.Index == 0 {
-		n.Logger.Info("committed blocks from Wi", "epoch", epoch, "lockVector", lockVectorIndexs)
-	}
+	n.Logger.Info("committed blocks from Wi", "epoch", epoch, "lockVector", lockVectorIndexs)
 }
 
 // HandleSMVBAPB1Val handles SMVBA PB1 VAL messages (called from msg_handle.go)

@@ -101,7 +101,7 @@ def remote(ctx, protocols='octopus,sdumbo,dumbong', batch_sizes='500,1000'):
                 'nodes': [8],
                 'tx_size': 250,
                 'faults': 0,
-                'duration': 200,
+                'duration': 150,
                 'runs': 1,
                 'protocol': protocol,
                 'batch_size': batch_size,

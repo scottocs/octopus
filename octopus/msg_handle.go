@@ -322,9 +322,7 @@ func (n *Node) onABADecided(decision aba.Decision) {
 		if decision.Start == decision.End {
 			// Single block case: mark as DQC (line 11-14 in Algorithm 5)
 			n.markBlockAsDQC(decision.Start)
-			if n.Index == 0 {
-				n.Logger.Info("ABA decided false for blocks", "index", decision.Start)
-			}
+			n.Logger.Info("ABA decided false for blocks", "index", decision.Start)
 		} else {
 			// Multiple blocks: initiate binary search (line 16 in Algorithm 5)
 			n.binarySearchABA(decision.Start, decision.End)
@@ -359,10 +357,9 @@ func (n *Node) onABADecided(decision aba.Decision) {
 		n.processDecidedBlocks(epoch, proposerID, proposerID)
 	}
 
-	if n.Index == 0 {
-		blockInterval := fmt.Sprintf("[%d,%d]", decision.Start, decision.End)
-		n.Logger.Info("ABA decided true for blocks", "range", blockInterval)
-	}
+	blockInterval := fmt.Sprintf("[%d,%d]", decision.Start, decision.End)
+	n.Logger.Info("ABA decided true for blocks", "range", blockInterval)
+
 }
 
 // It splits the range [h0, h1] into two halves and initiates ABA' for each half

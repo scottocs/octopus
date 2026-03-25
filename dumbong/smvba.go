@@ -192,7 +192,7 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 
 		// Check if TX_{j,current'_j} was received
 		if n.receivedBlocks[currentPrime] == nil || n.receivedBlocks[currentPrime][j] == nil {
-			n.Logger.Info("sending pull request", "epoch", epoch, "proposer", j, "slot", currentPrime)
+			n.Logger.Debug("sending pull request", "epoch", epoch, "proposer", j, "slot", currentPrime)
 			// Send pull request to retrieve the missing block
 			go func(slot, proposerID uint64) {
 				if err := n.broadcastPullRequest(slot, proposerID); err != nil {
@@ -211,7 +211,7 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 		}
 		blockDigest := utils.GenMsgHashSum(blockData)
 		if len(digestPrime) > 0 && !bytes.Equal(digestPrime, blockDigest) {
-			n.Logger.Info("digest mismatch, sending pull request", "epoch", epoch, "proposer", j, "slot", currentPrime)
+			n.Logger.Debug("digest mismatch, sending pull request", "epoch", epoch, "proposer", j, "slot", currentPrime)
 			// Send pull request to retrieve the correct block
 			go func(slot, proposerID uint64) {
 				if err := n.broadcastPullRequest(slot, proposerID); err != nil {
@@ -242,7 +242,7 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 				committedCount++
 				n.Logger.Debug("committed fixed TX", "mvbaEpoch", epoch, "proposer", j, "slot", slot)
 			} else {
-				n.Logger.Info("missing TX in range, sending pull request", "mvbaEpoch", epoch, "proposer", j, "slot", slot,
+				n.Logger.Debug("missing TX in range, sending pull request", "mvbaEpoch", epoch, "proposer", j, "slot", slot,
 					"range", fmt.Sprintf("[%d, %d]", startSlot, currentPrime))
 				// Send pull request to retrieve the missing block
 				go func(missingSlot, proposerID uint64) {
@@ -273,9 +273,7 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 	}
 	committedRange := fmt.Sprintf("%v->%v", lastFinalSlots, currentFinalSlots)
 
-	if n.Index == 0 {
-		n.Logger.Info("completed MVBA output processing", "committedBlocks", committedRange)
-	}
+	n.Logger.Info("completed MVBA output processing", "committedBlocks", committedRange)
 }
 
 // getBlockToCommit retrieves a block for commitment, preferring fixedTX over receivedBlocks
