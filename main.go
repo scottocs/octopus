@@ -15,7 +15,7 @@ import (
 	"github.com/scottocs/octopus/sdumbo"
 )
 
-var waitTime = 30 * time.Second
+var waitTime = 20 * time.Second
 
 func main() {
 	configFile := flag.String("config", "config.yaml", "path to the node configuration file")

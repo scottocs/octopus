@@ -59,7 +59,7 @@ def _parse_metrics_log(filepath):
 
     Expected format (from ExportMetricsToLog):
         Total committed blocks:       N
-        Valid blocks (with complete timing):  N
+        Stats blocks (with complete timing):  N
         Throughput:                    X.XX tx/s
         Average latency:              X.XXXX seconds
         Total commit time:            X.XXXX seconds
@@ -80,7 +80,7 @@ def _parse_metrics_log(filepath):
         return float(m.group(1)) if m else default
 
     stats.total_blocks = int(_extract(r'Total committed blocks:\s+(\d+)'))
-    stats.valid_blocks = int(_extract(r'Valid blocks.*?:\s+(\d+)'))
+    stats.valid_blocks = int(_extract(r'Stats blocks.*?:\s+(\d+)'))
     stats.throughput = _extract(r'Throughput:\s+([\d.]+)')
     stats.latency = _extract(r'Average latency:\s+([\d.]+)')
     stats.total_commit_time = _extract(r'Total commit time:\s+([\d.]+)')

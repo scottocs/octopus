@@ -186,12 +186,15 @@ func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
 		agreementStart, hasAgreementStart := s.AgreementStartTimes[dataSN]
 
 		// Track first broadcast time for throughput calculation
-		if hasBroadcastStart && (firstBroadcastTime == -1 || broadcastStart < firstBroadcastTime) {
-			firstBroadcastTime = broadcastStart
+		if hasBroadcastStart {
 			// Calculate latency for each block: from broadcast start to commit
 			blockLatency := commitTime - broadcastStart
 			totalLatency += blockLatency
 			totalLatencyCounted++
+
+			if firstBroadcastTime == -1 || broadcastStart < firstBroadcastTime {
+				firstBroadcastTime = broadcastStart
+			}
 		}
 
 		// Track last commit time for throughput calculation
@@ -239,7 +242,7 @@ func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
 		result.TotalWaitTime = float64(totalWait) / 1e9
 		result.TotalAgreementTime = float64(totalAgreement) / 1e9
 		// Total commit time equals total latency (sum of all block latencies)
-		result.TotalCommitTime = float64(totalLatency) / 1e9
+		result.TotalCommitTime = result.TotalBroadcastTime + result.TotalWaitTime + result.TotalAgreementTime
 
 		// Throughput: based on protocol start time to last commit time
 		timeSpan := float64(lastCommitTime-firstBroadcastTime) / 1e9
@@ -342,12 +345,12 @@ func (s *Statistics) ExportMetricsToLog(filename string, batchSize int) error {
 		"============================================================\n"+
 		"Total committed blocks:\t\t\t%d\n"+
 		"Stats blocks (with complete timing):\t%d\n"+
-		"Throughput:\t\t\t\t%.2f tx/s\n"+
+		"Throughput:\t\t\t\t\t%.2f tx/s\n"+
 		"Average latency:\t\t\t%.4f seconds\n"+
 		"Total commit time:\t\t\t%.4f seconds\n"+
-		"Total broadcast time:\t\t\t%.2f%%\n"+
+		"Total broadcast time:\t\t%.2f%%\n"+
 		"Total wait time:\t\t\t%.2f%%\n"+
-		"Total agreement time:\t\t\t%.2f%%\n"+
+		"Total agreement time:\t\t%.2f%%\n"+
 		"Total run time:\t\t\t\t%.4f seconds\n"+
 		"============================================================\n",
 		metrics.BlockNum,

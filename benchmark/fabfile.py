@@ -91,30 +91,60 @@ def install(ctx):
 
 
 @task
-def remote(ctx, protocols='octopus,sdumbo,dumbong', batch_sizes='500,1000'):
+def remote(
+    ctx,
+    protocols='octopus,sdumbo,dumbong',
+    batch_sizes='1000',
+    aba_row_thresholds='10',
+    producer_spaces='30',
+):
     ''' Run benchmarks on AWS for multiple protocols and batch sizes '''
     protocol_list = [p.strip() for p in protocols.split(',')]
     batch_size_list = [int(b) for b in batch_sizes.split(',')]
+    aba_row_threshold_list = [int(a) for a in aba_row_thresholds.split(',')]
+    producer_space_list = [int(p) for p in producer_spaces.split(',')]
+    octopus_param_pairs = list(zip(aba_row_threshold_list, producer_space_list))
+
+    if len(aba_row_threshold_list) != len(producer_space_list):
+        Print.error(BenchError(
+            'Invalid octopus params',
+            ValueError('aba_row_thresholds and producer_spaces must have the same number of items'),
+        ))
+        return
+
     for protocol in protocol_list:
         for batch_size in batch_size_list:
-            bench_params = {
-                'nodes': [8],
+            base_params = {
+                'nodes': [4],
                 'tx_size': 250,
                 'faults': 0,
-                'duration': 150,
+                'duration': 50,
                 'runs': 1,
                 'protocol': protocol,
                 'batch_size': batch_size,
                 'round': 100,
                 'log_level': 3,
-                'aba_row_threshold': 10,
-                'producer_space': 30,
             }
-            try:
-                print(f'Running protocol={protocol}, batch_size={batch_size}')
-                Bench(ctx).run(bench_params, debug=False)
-            except BenchError as e:
-                Print.error(e)
+
+            if protocol == 'octopus':
+                for aba_row_threshold, producer_space in octopus_param_pairs:
+                    bench_params = dict(base_params)
+                    bench_params['aba_row_threshold'] = aba_row_threshold
+                    bench_params['producer_space'] = producer_space
+                    try:
+                        print(
+                            f'Running protocol={protocol}, batch_size={batch_size}, '
+                            f'aba_row_threshold={aba_row_threshold}, producer_space={producer_space}'
+                        )
+                        Bench(ctx).run(bench_params, debug=False)
+                    except BenchError as e:
+                        Print.error(e)
+            else:
+                try:
+                    print(f'Running protocol={protocol}, batch_size={batch_size}')
+                    Bench(ctx).run(base_params, debug=False)
+                except BenchError as e:
+                    Print.error(e)
 
 
 @task
