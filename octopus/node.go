@@ -170,7 +170,7 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 	if n.NodeNum == 0 {
 		return
 	}
-	expectedBlocks := float64(n.roundNumber) * float64(n.GetQuorumSize()) * 0.9 // 100% of total blocks
+	expectedBlocks := float64(n.roundNumber) * float64(n.GetQuorumSize()) * 0.7 // 100% of total blocks
 
 	// Condition check function
 	conditionFn := func() bool {

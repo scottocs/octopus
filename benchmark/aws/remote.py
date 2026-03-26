@@ -30,6 +30,11 @@ class ExecutionError(Exception):
 
 
 class Bench:
+    SSH_CONNECT_TIMEOUT = 30
+    UPLOAD_RETRIES = 3
+    RETRY_DELAY_SECONDS = 2
+    REMOTE_CMD_RETRIES = 3
+
     def __init__(self, ctx):
         self.manager = InstanceManager.make()
         self.settings = self.manager.settings
@@ -52,6 +57,14 @@ class Bench:
             self.connect = ctx.connect_kwargs
         except (IOError, PasswordRequiredException, SSHException) as e:
             raise BenchError('Failed to load SSH key', e)
+
+    def _new_connection(self, host):
+        return Connection(
+            host,
+            user='ubuntu',
+            connect_kwargs=self.connect,
+            connect_timeout=self.SSH_CONNECT_TIMEOUT,
+        )
 
     def _check_stderr(self, output):
         if isinstance(output, dict):
@@ -78,17 +91,50 @@ class Bench:
             e = FabricError(e) if isinstance(e, GroupException) else e
             raise BenchError('Failed to install dependencies on testbed', e)
 
-    def kill(self, hosts=[], delete_logs=False):
+    def kill(self, hosts=[], delete_logs=False, strict=True):
         assert isinstance(hosts, list)
         assert isinstance(delete_logs, bool)
+        assert isinstance(strict, bool)
         hosts = hosts if hosts else self.manager.hosts(flat=True)
+        if not hosts:
+            return
         delete_logs = CommandMaker.clean_logs() if delete_logs else 'true'
         cmd = [delete_logs, f'({CommandMaker.kill()} || true)']
-        try:
-            g = Group(*hosts, user='ubuntu', connect_kwargs=self.connect)
-            g.run(' && '.join(cmd), hide=True)
-        except GroupException as e:
-            raise BenchError('Failed to kill nodes', FabricError(e))
+        shell_cmd = ' && '.join(cmd)
+
+        def kill_on_host(host):
+            last_exc = None
+            for attempt in range(1, self.REMOTE_CMD_RETRIES + 1):
+                try:
+                    c = self._new_connection(host)
+                    c.run(shell_cmd, hide=True)
+                    return
+                except Exception as exc:
+                    last_exc = exc
+                    if attempt < self.REMOTE_CMD_RETRIES:
+                        sleep(self.RETRY_DELAY_SECONDS)
+            return str(last_exc)
+
+        failures = {}
+        with ThreadPoolExecutor(max_workers=min(len(hosts), 16)) as executor:
+            futures = {executor.submit(kill_on_host, host): host for host in hosts}
+            for future in as_completed(futures):
+                host = futures[future]
+                err = future.result()
+                if err:
+                    failures[host] = err
+
+        if failures:
+            preview = [f'{host}: {err}' for host, err in list(failures.items())[:5]]
+            remaining = len(failures) - len(preview)
+            details = '\n'.join(preview)
+            if remaining > 0:
+                details += f'\n... and {remaining} more host(s)'
+
+            if strict:
+                raise BenchError('Failed to kill nodes', ExecutionError(details))
+
+            Print.warn(f'Kill failed on {len(failures)} host(s), continuing:\n{details}')
 
     def _select_hosts(self, bench_parameters):
         nodes = max(bench_parameters.nodes)
@@ -98,16 +144,67 @@ class Bench:
         if sum(len(x) for x in hosts.values()) < nodes:
             return []
 
-        # Select the hosts in different data centers.
-        ordered = [x for y in hosts.values() for x in y]
-        return ordered[:nodes]
+        # Select hosts in round-robin order across regions so overprovisioned
+        # instances remain available as same-region standbys.
+        region_queues = {region: list(region_hosts) for region, region_hosts in hosts.items()}
+        selected = []
+        while len(selected) < nodes:
+            progressed = False
+            for region in hosts.keys():
+                queue = region_queues[region]
+                if not queue:
+                    continue
+                selected.append(queue.pop(0))
+                progressed = True
+                if len(selected) >= nodes:
+                    break
+            if not progressed:
+                break
+
+        return selected
 
     def _background_run(self, host, command, log_file):
         name = splitext(basename(log_file))[0]
         cmd = f'tmux new -d -s "{name}" "{command} |& tee {log_file}"'
-        c = Connection(host, user='ubuntu', connect_kwargs=self.connect)
+        c = self._new_connection(host)
         output = c.run(cmd, hide=True)
         self._check_stderr(output)
+
+    def _upload_binary_hosts(self, hosts, binary_path, binary_name):
+        def upload_binary(host):
+            last_exc = None
+            for attempt in range(1, self.UPLOAD_RETRIES + 1):
+                try:
+                    c = self._new_connection(host)
+                    c.put(binary_path, binary_name)
+                    c.run(f'chmod +x {binary_name}', hide=True)
+                    return
+                except Exception as exc:
+                    last_exc = exc
+                    if attempt < self.UPLOAD_RETRIES:
+                        sleep(self.RETRY_DELAY_SECONDS)
+
+            raise ExecutionError(
+                f'upload failed on {host} after {self.UPLOAD_RETRIES} attempts: {last_exc}'
+            )
+
+        failures = {}
+        with ThreadPoolExecutor(max_workers=min(len(hosts), 16)) as executor:
+            futures = {executor.submit(upload_binary, host): host for host in hosts}
+            completed = 0
+            total = len(hosts)
+            for future in as_completed(futures):
+                completed += 1
+                host = futures[future]
+                try:
+                    future.result()
+                except Exception as e:
+                    failures[host] = str(e)
+                percent = (completed / total) * 100
+                print(f'\rUploading binary: {"█" * int(percent / 4)}{"-" * (25 - int(percent / 4))}| {percent:.1f}%', end='', flush=True)
+            print()  # New line after progress bar
+
+        return failures
 
     def _update(self, hosts):
         Print.info('Building binary locally with cross-compilation...')
@@ -134,27 +231,59 @@ class Bench:
             Print.info(f'Binary compiled successfully: {binary_path}')
         except subprocess.CalledProcessError as e:
             raise BenchError(f'Failed to compile binary: {e.stderr}')
-        
-        # Upload binary to all hosts in parallel
-        def upload_binary(host):
-            c = Connection(host, user='ubuntu', connect_kwargs=self.connect)
-            c.put(binary_path, binary_name)
-            c.run(f'chmod +x {binary_name}', hide=True)
-            return host
-        
-        Print.info(f'Uploading binary to {len(hosts)} nodes...')
-        with ThreadPoolExecutor(max_workers=min(len(hosts), 16)) as executor:
-            futures = {executor.submit(upload_binary, host): host for host in hosts}
-            completed = 0
-            total = len(hosts)
-            for future in as_completed(futures):
-                completed += 1
-                future.result()  # Raise exception if any occurred
-                percent = (completed / total) * 100
-                print(f'\rUploading binary: {"█" * int(percent / 4)}{"-" * (25 - int(percent / 4))}| {percent:.1f}%', end='', flush=True)
-            print()  # New line after progress bar
+
+        # Upload binary to all selected hosts. If one host is unreachable,
+        # replace it with a standby host from the same region and retry.
+        selected_hosts = list(hosts)
+        hosts_by_region = self.manager.hosts()
+        host_to_region = {
+            host: region for region, region_hosts in hosts_by_region.items()
+            for host in region_hosts
+        }
+        standby_by_region = {
+            region: [h for h in region_hosts if h not in selected_hosts]
+            for region, region_hosts in hosts_by_region.items()
+        }
+
+        pending_hosts = list(selected_hosts)
+        while pending_hosts:
+            Print.info(f'Uploading binary to {len(pending_hosts)} nodes...')
+            failures = self._upload_binary_hosts(pending_hosts, binary_path, binary_name)
+            if not failures:
+                break
+
+            unrecoverable = []
+            next_pending = []
+            for failed_host, err in failures.items():
+                region = host_to_region.get(failed_host)
+                standby_pool = standby_by_region.get(region, [])
+                if standby_pool:
+                    replacement = standby_pool.pop(0)
+                    idx = selected_hosts.index(failed_host)
+                    selected_hosts[idx] = replacement
+                    host_to_region[replacement] = region
+                    next_pending.append(replacement)
+                    Print.warn(
+                        f'Host {failed_host} in region {region} unreachable; '
+                        f'switched to standby {replacement}'
+                    )
+                else:
+                    unrecoverable.append(err)
+
+            if unrecoverable:
+                preview = unrecoverable[:5]
+                remaining = len(unrecoverable) - len(preview)
+                details = '\n'.join(preview)
+                if remaining > 0:
+                    details += f'\n... and {remaining} more host(s)'
+                raise ExecutionError(
+                    f'Binary upload failed on {len(unrecoverable)} host(s) without same-region standby:\n{details}'
+                )
+
+            pending_hosts = next_pending
         
         Print.info('Binary uploaded to all nodes')
+        return selected_hosts
 
     def _config(self, hosts, bench_parameters, config_name):
         Print.info('Generating configuration files...')
@@ -184,7 +313,7 @@ class Bench:
 
         # Upload configuration files in parallel.
         def upload_to_host(i, host):
-            c = Connection(host, user='ubuntu', connect_kwargs=self.connect)
+            c = self._new_connection(host)
             config_file = PathMaker.node_config_file(i, protocol, config_name)
             remote_config_dir = PathMaker.config_path(protocol, config_name).replace('\\', '/')
             c.run(f'mkdir -p {remote_config_dir}', hide=True)
@@ -238,7 +367,7 @@ class Bench:
         duration = bench_parameters.duration
         for _ in progress_bar(range(100), prefix=f'Running benchmark ({duration} sec):'):
             sleep(duration / 100)
-        self.kill(hosts=hosts, delete_logs=False)
+        self.kill(hosts=hosts, delete_logs=False, strict=False)
 
     def _logs(self, hosts, faults, protocol, config_name):
         # Delete local logs (if any).
@@ -247,7 +376,7 @@ class Bench:
 
         # Download log files and stats files in parallel.
         def download_from_host(i, host):
-            c = Connection(host, user='ubuntu', connect_kwargs=self.connect)
+            c = self._new_connection(host)
             # Use Unix-style paths for remote files
             remote_log = PathMaker.node_log_file(i).replace('\\', '/')
             remote_stats_csv = PathMaker.node_stats_csv(i).replace('\\', '/')
@@ -308,7 +437,7 @@ class Bench:
 
         # Update nodes.
         try:
-            self._update(selected_hosts)
+            selected_hosts = self._update(selected_hosts)
         except (GroupException, ExecutionError) as e:
             e = FabricError(e) if isinstance(e, GroupException) else e
             raise BenchError('Failed to update nodes', e)
@@ -355,7 +484,10 @@ class Bench:
                         ),
                     )
                 except (subprocess.SubprocessError, GroupException, ParseError) as e:
-                    self.kill(hosts=hosts)
+                    try:
+                        self.kill(hosts=hosts, strict=False)
+                    except BenchError:
+                        pass
                     if isinstance(e, GroupException):
                         e = FabricError(e)
                     Print.error(BenchError('Benchmark failed', e))

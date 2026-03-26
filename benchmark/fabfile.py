@@ -93,6 +93,7 @@ def install(ctx):
 @task
 def remote(
     ctx,
+    nodes='4',
     protocols='octopus,sdumbo,dumbong',
     batch_sizes='1000',
     aba_row_thresholds='10',
@@ -115,14 +116,14 @@ def remote(
     for protocol in protocol_list:
         for batch_size in batch_size_list:
             base_params = {
-                'nodes': [4],
+                'nodes': [int(nodes)],
                 'tx_size': 250,
                 'faults': 0,
-                'duration': 50,
+                'duration': 200+batch_size/20000*100,
                 'runs': 1,
                 'protocol': protocol,
                 'batch_size': batch_size,
-                'round': 100,
+                'round': 60,
                 'log_level': 3,
             }
 

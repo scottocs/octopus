@@ -343,6 +343,17 @@ func (n *Node) onABADecided(decision aba.Decision) {
 		}
 
 		// Mark existing Unknown blocks as UnresolvedRQC (simulating pull)
+		if _, ok := n.pendingBlocks[epoch][proposerID]; !ok {
+			// Create a placeholder block with status UnresolvedRQC for the decided block
+			n.pendingBlocks[epoch][proposerID] = &Block{
+				Proposer:    "node-" + fmt.Sprint(proposerID),
+				ProposerID:  proposerID,
+				Epoch:       epoch,
+				BlockStatus: UnresolvedRQC,
+				Timestamp:   time.Now().UnixNano(),
+			}
+		}
+
 		if block, ok := n.pendingBlocks[epoch][proposerID]; ok && block.BlockStatus == Unknown {
 			block.BlockStatus = UnresolvedRQC
 		}
