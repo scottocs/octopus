@@ -1,0 +1,132 @@
+package aleabft
+
+import (
+	"crypto/ed25519"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/scottocs/octopus/config"
+	"github.com/scottocs/octopus/sign"
+)
+
+func setupAleaNodes(logLevel int, n int, f int, batchSize int, rounds int, useThresholdCrypto bool, txSize int) []*Node {
+	const basePort = 8300
+
+	names := make([]string, n)
+	clusterAddrWithPorts := make(map[string]uint8)
+	clusterIndex := make(map[string]int)
+	clusterAddr := make(map[string]string)
+	clusterPort := make(map[string]int)
+
+	for i := 0; i < n; i++ {
+		name := "node" + strconv.Itoa(i)
+		addr := "127.0.0.1"
+		port := basePort + i
+
+		names[i] = name
+		clusterAddrWithPorts[addr+":"+strconv.Itoa(port)] = uint8(i)
+		clusterIndex[name] = i
+		clusterAddr[name] = addr
+		clusterPort[name] = port
+	}
+
+	privKeys := make([]ed25519.PrivateKey, n)
+	pubKeys := make([]ed25519.PublicKey, n)
+	for i := 0; i < n; i++ {
+		privKeys[i], pubKeys[i] = sign.GenED25519Keys()
+	}
+	pubKeyMap := make(map[string]ed25519.PublicKey)
+	for i := 0; i < n; i++ {
+		pubKeyMap[names[i]] = pubKeys[i]
+	}
+
+	shares, pubPoly := sign.GenTSKeys(n-f, n)
+
+	confs := make([]*config.Config, n)
+	nodes := make([]*Node, n)
+	for i := 0; i < n; i++ {
+		confs[i] = config.New(
+			names[i],
+			10,
+			clusterIndex,
+			clusterAddr,
+			clusterPort,
+			nil,
+			clusterAddrWithPorts,
+			nil,
+			pubKeyMap,
+			privKeys[i],
+			pubPoly,
+			shares[i],
+			logLevel,
+			false,
+			batchSize,
+			rounds,
+			useThresholdCrypto,
+			txSize,
+		)
+		nodes[i] = NewNode(confs[i])
+		if err := nodes[i].StartP2PListen(); err != nil {
+			panic(err)
+		}
+	}
+
+	for i := 0; i < n; i++ {
+		go nodes[i].EstablishP2PConns()
+	}
+	time.Sleep(2 * time.Second)
+
+	return nodes
+}
+
+func cleanupAleaNodes(nodes []*Node) {
+	for _, n := range nodes {
+		if n != nil && n.Trans != nil {
+			_ = n.Trans.Close()
+		}
+	}
+}
+
+func waitForFinish(t *testing.T, ch chan bool, timeout time.Duration, label string) {
+	t.Helper()
+	select {
+	case <-ch:
+		return
+	case <-time.After(timeout):
+		t.Fatalf("timeout waiting for %s", label)
+	}
+}
+
+func TestAleaBFT4NodesBasic(t *testing.T) {
+	txSize := 250
+	batchSize := 1000
+	rounds := 50
+	useThresholdCrypto := true
+	f := 1
+	n := 3*f + 1
+	logLevel := 3
+
+	nodes := setupAleaNodes(logLevel, n, f, batchSize, rounds, useThresholdCrypto, txSize)
+	defer cleanupAleaNodes(nodes)
+
+	for i := 0; i < n; i++ {
+		go nodes[i].Start()
+	}
+
+	for i := 0; i < n-f; i++ {
+		waitForFinish(t, nodes[i].statisticsFinish, 45*time.Second, "alea statistics finish")
+	}
+
+	for i := 0; i < n-f; i++ {
+		if len(nodes[i].cbcInstances) == 0 {
+			t.Fatalf("node %d should have created CBC instances", i)
+		}
+		if len(nodes[i].abaInstances) == 0 {
+			t.Fatalf("node %d should have created ABA instances", i)
+		}
+		if nodes[i].stats.CommittedBlockCount() == 0 {
+			t.Fatalf("node %d should commit at least one block", i)
+		}
+	}
+}

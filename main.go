@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/scottocs/octopus/aleabft"
 	"github.com/scottocs/octopus/common/base"
 	"github.com/scottocs/octopus/config"
 	"github.com/scottocs/octopus/dumbong"
@@ -50,8 +51,10 @@ func main() {
 		runSDumbo(conf, *statsDir)
 	case "dumbong":
 		runDumboNG(conf, *statsDir)
+	case "aleabft":
+		runAleaBFT(conf, *statsDir)
 	default:
-		fmt.Fprintf(os.Stderr, "unknown protocol: %s (supported: octopus, sdumbo, dumbong)\n", conf.Protocol)
+		fmt.Fprintf(os.Stderr, "unknown protocol: %s (supported: octopus, sdumbo, dumbong, aleabft)\n", conf.Protocol)
 		os.Exit(1)
 	}
 }
@@ -140,6 +143,28 @@ func runDumboNG(conf *config.Config, statsDir string) {
 	exportStats(node.Stats(), conf.BatchSize, conf.Name, statsDir)
 	fmt.Println("Dumbo-NG protocol completed.")
 	time.Sleep(waitTime) // wait for other nodes to finish before exiting
+}
+
+func runAleaBFT(conf *config.Config, statsDir string) {
+	node := aleabft.NewNode(conf)
+
+	if err := node.StartP2PListen(); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to start P2P listener: %v\n", err)
+		os.Exit(1)
+	}
+
+	fmt.Println("Waiting for peer connections...")
+	time.Sleep(waitTime)
+	go node.EstablishP2PConns()
+	time.Sleep(waitTime)
+
+	fmt.Println("Starting Alea-BFT protocol...")
+	node.Start() // blocks until initial run loop completes
+	<-node.StatisticsFinish()
+
+	exportStats(node.Stats(), conf.BatchSize, conf.Name, statsDir)
+	fmt.Println("Alea-BFT protocol completed.")
+	time.Sleep(waitTime)
 }
 
 func exportStats(stats *base.Statistics, batchSize int, nodeName string, statsDir string) {
