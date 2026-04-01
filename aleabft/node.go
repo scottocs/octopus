@@ -123,29 +123,35 @@ func (n *Node) RunLoop() {
 		}
 		n.roundLock.Unlock()
 
+		n.Logger.Debug("Proposing to ABA", "round", round, "proposer", proposerID, "present", present)
 		n.getOrCreateABAInstance(round).Propose(round, round, present)
 
-		decidedOne, ok := n.waitRoundDecision(round, 10*time.Second)
+		decidedOne, ok := n.waitRoundDecision(round, 15*time.Second)
 		if !ok || !decidedOne {
+			n.Logger.Debug("ABA decision timeout or 0", "round", round, "ok", ok, "decidedOne", decidedOne)
 			continue
 		}
-
+		n.Logger.Debug("ABA decided 1", "round", round, "proposer", proposerID, "slot", slot)
 		dataSN := slot*uint64(n.NodeNum) + proposerID
 		n.stats.SetAgreementStartTime(dataSN, time.Now().UnixNano())
 
-		value, hasValue := n.waitForQueueValue(proposerID, slot, 3*time.Second)
+		value, hasValue := n.waitForQueueValue(proposerID, slot, 4*time.Second)
 		if !hasValue {
+			n.Logger.Debug("FILL-GAP triggered", "round", round, "proposer", proposerID, "slot", slot)
 			_ = n.broadcastFillGap(proposerID, slot)
-			value, hasValue = n.waitForQueueValue(proposerID, slot, 3*time.Second)
+			value, hasValue = n.waitForQueueValue(proposerID, slot, 4*time.Second)
 			if !hasValue {
+				n.Logger.Debug("Still no value after FILL-GAP", "round", round, "proposer", proposerID, "slot", slot)
 				continue
 			}
 		}
 
+		n.Logger.Info("AC-DELIVER", "round", round, "proposer", proposerID, "slot", slot, "dataSN", dataSN)
 		n.queues.DequeueEverywhere(value)
 		n.stats.SetFinalCommitTime(dataSN, time.Now().UnixNano())
 	}
 
+	n.Logger.Info("RunLoop finished all rounds", "rounds", n.roundNumber)
 	n.BaseNode.CalculateAndLogStatistics(n.stats, n.BatchSize, n.roundNumber, nil)
 	select {
 	case n.statisticsFinish <- true:
@@ -155,6 +161,7 @@ func (n *Node) RunLoop() {
 
 // BroadcastLoop continuously proposes this node's values through CBC (VCBC core).
 func (n *Node) BroadcastLoop() {
+	n.Logger.Info("BroadcastLoop started", "node", n.Name, "rounds", n.roundNumber)
 	for slot := uint64(0); slot <= n.roundNumber; slot++ {
 		dataSN := slot*uint64(n.NodeNum) + n.Index
 		block := n.newBlock(slot)
@@ -168,6 +175,7 @@ func (n *Node) BroadcastLoop() {
 			n.Logger.Error("failed to broadcast VCBC value", "slot", slot, "error", err)
 		}
 	}
+	n.Logger.Info("BroadcastLoop finished", "node", n.Name)
 }
 
 func (n *Node) selectProposer(round uint64) uint64 {
@@ -179,18 +187,24 @@ func (n *Node) selectProposer(round uint64) uint64 {
 }
 
 func (n *Node) waitRoundDecision(round uint64, timeout time.Duration) (bool, bool) {
-	n.roundLock.RLock()
-	ch, ok := n.roundDecisions[round]
-	n.roundLock.RUnlock()
-	if !ok {
-		return false, false
-	}
+	ch := n.getOrCreateRoundDecisionCh(round)
 	select {
 	case v := <-ch:
 		return v, true
 	case <-time.After(timeout):
 		return false, false
 	}
+}
+
+func (n *Node) getOrCreateRoundDecisionCh(round uint64) chan bool {
+	n.roundLock.Lock()
+	defer n.roundLock.Unlock()
+	ch, ok := n.roundDecisions[round]
+	if !ok {
+		ch = make(chan bool, 1)
+		n.roundDecisions[round] = ch
+	}
+	return ch
 }
 
 func (n *Node) waitForQueueValue(proposerID uint64, slot uint64, timeout time.Duration) ([]byte, bool) {
@@ -322,6 +336,7 @@ func (n *Node) onVCBCDelivered(decision cbc.Decision) {
 		n.Logger.Error("failed to decode VCBC decision", "error", err)
 		return
 	}
+	n.Logger.Debug("VCBC delivered", "proposer", block.ProposerID, "slot", block.Epoch)
 	if !n.queues.Enqueue(block.ProposerID, block.Epoch, decision.Data) {
 		// Ignore duplicate/out-of-window enqueue; keep recovery cache update.
 	}
@@ -344,12 +359,8 @@ func (n *Node) onVCBCDelivered(decision cbc.Decision) {
 
 func (n *Node) onABADecided(decision aba.Decision) {
 	round := decision.Start
-	n.roundLock.RLock()
-	ch, ok := n.roundDecisions[round]
-	n.roundLock.RUnlock()
-	if !ok {
-		return
-	}
+	n.Logger.Debug("ABA decided", "round", round, "value", decision.Value)
+	ch := n.getOrCreateRoundDecisionCh(round)
 	select {
 	case ch <- decision.Value:
 	default:

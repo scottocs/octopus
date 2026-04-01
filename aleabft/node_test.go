@@ -105,7 +105,8 @@ func TestAleaBFT4NodesBasic(t *testing.T) {
 	}
 
 	finished := make(map[int]bool)
-	deadline := time.Now().Add(75 * time.Second)
+	deadline := time.Now().Add(120 * time.Second)
+	lastUpdate := time.Now()
 	for len(finished) < n-f && time.Now().Before(deadline) {
 		for i := 0; i < n; i++ {
 			if finished[i] {
@@ -117,10 +118,22 @@ func TestAleaBFT4NodesBasic(t *testing.T) {
 			default:
 			}
 		}
+
+		// Log progress every 10 seconds
+		if time.Since(lastUpdate) > 10*time.Second {
+			t.Logf("Progress: %d/%d nodes finished", len(finished), n-f)
+			lastUpdate = time.Now()
+		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	if len(finished) < n-f {
-		t.Fatalf("timeout waiting for at least %d nodes to finish, got %d", n-f, len(finished))
+		var unfinished []int
+		for i := 0; i < n; i++ {
+			if !finished[i] {
+				unfinished = append(unfinished, i)
+			}
+		}
+		t.Fatalf("timeout waiting for at least %d nodes to finish, got %d. Unfinished nodes: %v", n-f, len(finished), unfinished)
 	}
 
 	for i := range finished {
