@@ -142,6 +142,16 @@ func (m *QueueManager) Enqueue(proposerID uint64, slot uint64, value []byte) boo
 	return true
 }
 
+func (m *QueueManager) HeadSlot(proposerID uint64) uint64 {
+	m.lock.RLock()
+	defer m.lock.RUnlock()
+	q, ok := m.queues[proposerID]
+	if !ok {
+		return 0
+	}
+	return q.Head()
+}
+
 func (m *QueueManager) HeadInputBit(proposerID uint64) bool {
 	m.lock.RLock()
 	defer m.lock.RUnlock()

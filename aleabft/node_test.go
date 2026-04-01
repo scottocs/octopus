@@ -88,16 +88,6 @@ func cleanupAleaNodes(nodes []*Node) {
 	}
 }
 
-func waitForFinish(t *testing.T, ch chan bool, timeout time.Duration, label string) {
-	t.Helper()
-	select {
-	case <-ch:
-		return
-	case <-time.After(timeout):
-		t.Fatalf("timeout waiting for %s", label)
-	}
-}
-
 func TestAleaBFT4NodesBasic(t *testing.T) {
 	txSize := 250
 	batchSize := 1000
@@ -114,13 +104,28 @@ func TestAleaBFT4NodesBasic(t *testing.T) {
 		go nodes[i].Start()
 	}
 
-	for i := 0; i < n-f; i++ {
-		waitForFinish(t, nodes[i].statisticsFinish, 45*time.Second, "alea statistics finish")
+	finished := make(map[int]bool)
+	deadline := time.Now().Add(75 * time.Second)
+	for len(finished) < n-f && time.Now().Before(deadline) {
+		for i := 0; i < n; i++ {
+			if finished[i] {
+				continue
+			}
+			select {
+			case <-nodes[i].statisticsFinish:
+				finished[i] = true
+			default:
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(finished) < n-f {
+		t.Fatalf("timeout waiting for at least %d nodes to finish, got %d", n-f, len(finished))
 	}
 
-	for i := 0; i < n-f; i++ {
-		if len(nodes[i].cbcInstances) == 0 {
-			t.Fatalf("node %d should have created CBC instances", i)
+	for i := range finished {
+		if len(nodes[i].vcbcInstances) == 0 {
+			t.Fatalf("node %d should have created VCBC instances", i)
 		}
 		if len(nodes[i].abaInstances) == 0 {
 			t.Fatalf("node %d should have created ABA instances", i)

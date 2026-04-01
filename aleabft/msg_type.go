@@ -8,9 +8,9 @@ import (
 )
 
 const (
-	CBCValTag uint8 = iota
-	CBCEchoTag
-	CBCFinalTag
+	VCBCValTag uint8 = iota
+	VCBCEchoTag
+	VCBCFinalTag
 	ABA_BVALTag
 	ABA_AUXTag
 	ABA_CONFTag
@@ -22,14 +22,15 @@ const (
 	FillerTag
 )
 
-// FillGapMsg requests a missing head slot value after ABA decides 1.
+// FillGapMsg requests a missing VCBC-delivered head slot value after ABA decides 1.
 type FillGapMsg struct {
 	Sender     string
 	ProposerID uint64
 	Slot       uint64
 }
 
-// FillerMsg carries value and VCBC proof material for immediate recovery.
+// FillerMsg is the VCBC inform payload: value plus succinct proof material
+// that allows a lagging node to recover the slot outcome.
 type FillerMsg struct {
 	Sender     string
 	ProposerID uint64
@@ -52,9 +53,9 @@ var fillGapMsg FillGapMsg
 var fillerMsg FillerMsg
 
 var reflectedTypesMap = map[uint8]reflect.Type{
-	CBCValTag:        reflect.TypeOf(cbcValMsg),
-	CBCEchoTag:       reflect.TypeOf(cbcEchoMsg),
-	CBCFinalTag:      reflect.TypeOf(cbcFinalMsg),
+	VCBCValTag:       reflect.TypeOf(cbcValMsg),
+	VCBCEchoTag:      reflect.TypeOf(cbcEchoMsg),
+	VCBCFinalTag:     reflect.TypeOf(cbcFinalMsg),
 	ABA_BVALTag:      reflect.TypeOf(abaBVALMsg),
 	ABA_AUXTag:       reflect.TypeOf(abaAUXMsg),
 	ABA_CONFTag:      reflect.TypeOf(abaCONFMsg),
@@ -66,10 +67,10 @@ var reflectedTypesMap = map[uint8]reflect.Type{
 	FillerTag:        reflect.TypeOf(fillerMsg),
 }
 
-var cbcMsgType = map[string]uint8{
-	"VAL":   CBCValTag,
-	"ECHO":  CBCEchoTag,
-	"FINAL": CBCFinalTag,
+var vcbcMsgType = map[string]uint8{
+	"VAL":   VCBCValTag,
+	"ECHO":  VCBCEchoTag,
+	"FINAL": VCBCFinalTag,
 }
 
 var abaMsgType = map[string]uint8{

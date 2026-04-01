@@ -25,9 +25,9 @@ type Node struct {
 
 	queues *QueueManager
 
-	cbcInstances map[uint64]*cbc.ConsistentBroadcaster
-	cbcListeners map[uint64]bool
-	cbcLock      sync.RWMutex
+	vcbcInstances map[uint64]*cbc.ConsistentBroadcaster
+	vcbcListeners map[uint64]bool
+	vcbcLock      sync.RWMutex
 
 	abaInstances map[uint64]*aba.AsynchronousBinaryAgreement
 	abaListeners map[uint64]bool
@@ -86,8 +86,8 @@ func NewNode(conf *config.Config) *Node {
 		stats:              base.NewStatistics(),
 		statisticsFinish:   make(chan bool, 1),
 		queues:             NewQueueManager(nodeNum, queueWindow),
-		cbcInstances:       make(map[uint64]*cbc.ConsistentBroadcaster),
-		cbcListeners:       make(map[uint64]bool),
+		vcbcInstances:      make(map[uint64]*cbc.ConsistentBroadcaster),
+		vcbcListeners:      make(map[uint64]bool),
 		abaInstances:       make(map[uint64]*aba.AsynchronousBinaryAgreement),
 		abaListeners:       make(map[uint64]bool),
 		recovery:           make(map[string]FillerMsg),
@@ -164,7 +164,7 @@ func (n *Node) BroadcastLoop() {
 			continue
 		}
 		n.stats.SetBroadcastStartTime(dataSN, block.Timestamp)
-		if err := n.getOrCreateCBCInstance(slot).BroadcastVALMsg(n.PrivateKey, dataSN, payload); err != nil {
+		if err := n.getOrCreateVCBCInstance(slot).BroadcastVALMsg(n.PrivateKey, dataSN, payload); err != nil {
 			n.Logger.Error("failed to broadcast VCBC value", "slot", slot, "error", err)
 		}
 	}
@@ -232,10 +232,10 @@ func (n *Node) newBlock(slot uint64) *base.Block {
 	}
 }
 
-func (n *Node) getOrCreateCBCInstance(slot uint64) *cbc.ConsistentBroadcaster {
-	n.cbcLock.Lock()
-	defer n.cbcLock.Unlock()
-	if inst, ok := n.cbcInstances[slot]; ok {
+func (n *Node) getOrCreateVCBCInstance(slot uint64) *cbc.ConsistentBroadcaster {
+	n.vcbcLock.Lock()
+	defer n.vcbcLock.Unlock()
+	if inst, ok := n.vcbcInstances[slot]; ok {
 		return inst
 	}
 
@@ -251,7 +251,7 @@ func (n *Node) getOrCreateCBCInstance(slot uint64) *cbc.ConsistentBroadcaster {
 		n.ClusterAddr,
 		n.ClusterPort,
 		n.ClusterAddrWithPorts,
-		cbcMsgType,
+		vcbcMsgType,
 		n.Trans,
 		f, nVal, t, int(n.Logger.GetLevel()),
 		n.TsPublicKey,
@@ -259,10 +259,10 @@ func (n *Node) getOrCreateCBCInstance(slot uint64) *cbc.ConsistentBroadcaster {
 		n.useThresholdCrypto,
 	)
 
-	n.cbcInstances[slot] = inst
-	if !n.cbcListeners[slot] {
-		n.cbcListeners[slot] = true
-		go n.startCBCListener(inst)
+	n.vcbcInstances[slot] = inst
+	if !n.vcbcListeners[slot] {
+		n.vcbcListeners[slot] = true
+		go n.startVCBCListener(inst)
 	}
 	return inst
 }
@@ -302,9 +302,10 @@ func (n *Node) getOrCreateABAInstance(round uint64) *aba.AsynchronousBinaryAgree
 	return inst
 }
 
-func (n *Node) startCBCListener(cbcInst *cbc.ConsistentBroadcaster) {
+// startVCBCListener receives VCBC outcomes and feeds queue/recovery state.
+func (n *Node) startVCBCListener(cbcInst *cbc.ConsistentBroadcaster) {
 	for d := range cbcInst.ReturnDataChan() {
-		n.onCBCDelivered(d)
+		n.onVCBCDelivered(d)
 	}
 }
 
@@ -314,7 +315,8 @@ func (n *Node) startABAListener(abaInst *aba.AsynchronousBinaryAgreement) {
 	}
 }
 
-func (n *Node) onCBCDelivered(decision cbc.Decision) {
+// onVCBCDelivered updates queue and recovery cache after a local VCBC delivery.
+func (n *Node) onVCBCDelivered(decision cbc.Decision) {
 	block := &base.Block{}
 	if err := utils.Decode(decision.Data, block); err != nil {
 		n.Logger.Error("failed to decode VCBC decision", "error", err)
