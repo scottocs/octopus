@@ -10,7 +10,7 @@ class BenchError(Exception):
 
 
 class PathMaker:
-    SUPPORTED_PROTOCOLS = {'octopus', 'sdumbo', 'dumbong'}
+    SUPPORTED_PROTOCOLS = {'octopus', 'sdumbo', 'dumbong', 'aleabft'}
 
     @staticmethod
     def download_path():

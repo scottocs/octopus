@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plot throughput vs batch size for dumbong, octopus, and sdumbo."""
+"""Plot throughput vs batch size for dumbong, octopus, sdumbo, and aleabft."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ PROTOCOLS = {
     "dumbong": "Dumbo-NG",
     "octopus": "Octopus",
     "sdumbo": "sDumbo",
+    "aleabft": "Alea-BFT",
 }
 
 BATCH_PATTERN = re.compile(r"bt(\d+)")

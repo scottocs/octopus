@@ -219,6 +219,24 @@ func (m *QueueManager) IsDelivered(value []byte) bool {
 	return ok
 }
 
+// GetTotalPendingSize returns the total number of pending items across all queues.
+func (m *QueueManager) GetTotalPendingSize() uint64 {
+	m.lock.RLock()
+	defer m.lock.RUnlock()
+	var total uint64
+	for _, size := range m.pendingSize {
+		total += size
+	}
+	return total
+}
+
+// GetPendingSize returns the number of pending items for a specific proposer.
+func (m *QueueManager) GetPendingSize(proposerID uint64) uint64 {
+	m.lock.RLock()
+	defer m.lock.RUnlock()
+	return m.pendingSize[proposerID]
+}
+
 func hashValue(value []byte) string {
 	h := sha256.Sum256(value)
 	return hex.EncodeToString(h[:])

@@ -1,6 +1,6 @@
 # Octopus AWS 部署完整流程
 
-本文档给出将 `octopus` / `sdumbo` / `dumbong` 三个协议部署到 AWS 并运行 benchmark 的完整步骤。
+本文档给出将 `octopus` / `sdumbo` / `dumbong` / `aleabft` 四个协议部署到 AWS 并运行 benchmark 的完整步骤。
 
 ## 1. 目标与整体流程
 
@@ -154,7 +154,7 @@ aws configure
 - `faults`: 故障节点数
 - `duration`: 单次运行等待时长（秒）
 - `runs`: 重复次数
-- `protocol`: `octopus` / `sdumbo` / `dumbong`
+- `protocol`: `octopus` / `sdumbo` / `dumbong` / `aleabft`
 - `batch_size`: 批量大小
 - `round`: 轮数
 - `log_level`: 日志级别
@@ -279,6 +279,7 @@ fab destroy
 - `octopus`
 - `sdumbo`
 - `dumbong`
+- `aleabft`
 
 然后重新执行：
 

@@ -12,6 +12,8 @@ import (
 	"github.com/scottocs/octopus/config"
 )
 
+var queueSize = 1
+
 // Node is an incremental Alea-BFT implementation skeleton.
 // It already contains queue semantics and round scheduler hooks.
 type Node struct {
@@ -41,6 +43,9 @@ type Node struct {
 	roundDecisions map[uint64]chan bool
 
 	stopCh chan struct{}
+
+	// broadcastWait notifies BroadcastLoop when there's space in queues
+	broadcastWait chan struct{}
 }
 
 type RoundContext struct {
@@ -74,9 +79,9 @@ func NewNode(conf *config.Config) *Node {
 	)
 	baseNode.ReflectedTypesMap = reflectedTypesMap
 
-	queueWindow := uint64(conf.Round + 64)
+	queueWindow := uint64(conf.Round + queueSize)
 	if queueWindow == 0 {
-		queueWindow = 64
+		queueWindow = uint64(queueSize)
 	}
 
 	return &Node{
@@ -94,6 +99,7 @@ func NewNode(conf *config.Config) *Node {
 		roundCtx:           make(map[uint64]RoundContext),
 		roundDecisions:     make(map[uint64]chan bool),
 		stopCh:             make(chan struct{}),
+		broadcastWait:      make(chan struct{}),
 	}
 }
 
@@ -111,7 +117,10 @@ func (n *Node) Start() {
 
 // RunLoop drives Alea agreement rounds over queue heads.
 func (n *Node) RunLoop() {
-	for round := uint64(0); round <= n.roundNumber; round++ {
+	totalSlotsPerProposer := n.roundNumber + 1
+	agreementRounds := totalSlotsPerProposer * uint64(n.NodeNum)
+
+	for round := uint64(0); round < agreementRounds; round++ {
 		proposerID := n.selectProposer(round)
 		present := n.waitHeadPresence(proposerID, 2*time.Second)
 		_, slot, _ := n.queues.PeekHead(proposerID)
@@ -147,12 +156,21 @@ func (n *Node) RunLoop() {
 		}
 
 		n.Logger.Info("AC-DELIVER", "round", round, "proposer", proposerID, "slot", slot, "dataSN", dataSN)
+
+		// Dequeue this proposer's head block in order, then globally deduplicate
+		n.queues.MarkHeadRemoved(proposerID)
 		n.queues.DequeueEverywhere(value)
 		n.stats.SetFinalCommitTime(dataSN, time.Now().UnixNano())
+
+		// Notify BroadcastLoop that space is available on this proposer's queue
+		select {
+		case n.broadcastWait <- struct{}{}:
+		default:
+		}
 	}
 
-	n.Logger.Info("RunLoop finished all rounds", "rounds", n.roundNumber)
-	n.BaseNode.CalculateAndLogStatistics(n.stats, n.BatchSize, n.roundNumber, nil)
+	n.Logger.Info("RunLoop finished all rounds", "agreementRounds", agreementRounds, "slotsPerProposer", totalSlotsPerProposer)
+	n.BaseNode.CalculateAndLogStatistics(n.stats, n.BatchSize, agreementRounds, nil)
 	select {
 	case n.statisticsFinish <- true:
 	default:
@@ -160,9 +178,21 @@ func (n *Node) RunLoop() {
 }
 
 // BroadcastLoop continuously proposes this node's values through CBC (VCBC core).
+// It blocks when this node's queue depth reaches queueSize.
 func (n *Node) BroadcastLoop() {
 	n.Logger.Info("BroadcastLoop started", "node", n.Name, "rounds", n.roundNumber)
 	for slot := uint64(0); slot <= n.roundNumber; slot++ {
+		// Check if this node's queue is full - block only this proposer
+		for n.queues.GetPendingSize(n.Index) >= uint64(queueSize) {
+			n.Logger.Debug("BroadcastLoop waiting for queue space", "proposerID", n.Index, "pending", n.queues.GetPendingSize(n.Index), "max", queueSize)
+			select {
+			case <-n.broadcastWait:
+				// Notified that space is available
+			case <-time.After(100 * time.Millisecond):
+				// Periodic check in case notification is missed
+			}
+		}
+
 		dataSN := slot*uint64(n.NodeNum) + n.Index
 		block := n.newBlock(slot)
 		payload, err := utils.Encode(block)

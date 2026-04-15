@@ -19,7 +19,7 @@ def local(ctx):
         'faults': 0,
         'duration': 60,
         'runs': 1,
-        'protocol': 'octopus',   # octopus / sdumbo / dumbong
+        'protocol': 'octopus',   # octopus / sdumbo / dumbong / aleabft
         'batch_size': 500,
         'round': 50,
         'log_level': 1,
@@ -94,7 +94,7 @@ def install(ctx):
 def remote(
     ctx,
     nodes='4',
-    protocols='octopus,sdumbo,dumbong',
+    protocols='octopus,sdumbo,dumbong,aleabft',
     batch_sizes='1000',
     aba_row_thresholds='10',
     producer_spaces='30',
@@ -119,11 +119,11 @@ def remote(
                 'nodes': [int(nodes)],
                 'tx_size': 250,
                 'faults': 0,
-                'duration': 200+batch_size/20000*100,
+                'duration': 150+batch_size/10000*100,
                 'runs': 1,
                 'protocol': protocol,
                 'batch_size': batch_size,
-                'round': 60,
+                'round': 100,
                 'log_level': 3,
             }
 
