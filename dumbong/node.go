@@ -180,6 +180,10 @@ func NewNode(conf *config.Config) *Node {
 func (n *Node) Start() {
 	n.stats.StartTime = time.Now()
 
+	if n.IsFaultyNode() {
+		select {}
+	}
+
 	// Start message handling loop
 	go n.HandleMsgLoop()
 

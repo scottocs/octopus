@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/scottocs/octopus/common/testutil"
 	"github.com/scottocs/octopus/config"
 	"github.com/scottocs/octopus/sign"
 )
@@ -100,7 +101,14 @@ func TestAleaBFT4NodesBasic(t *testing.T) {
 	nodes := setupAleaNodes(logLevel, n, f, batchSize, rounds, useThresholdCrypto, txSize)
 	defer cleanupAleaNodes(nodes)
 
+	faulty := testutil.RandomFaultySet(n, f)
+	t.Logf("aleabft faulty node indices: %v", testutil.FaultyIndices(faulty))
 	for i := 0; i < n; i++ {
+		if faulty[i] {
+			nodes[i].IsFaulty = true
+			_ = nodes[i].Trans.Close()
+			continue
+		}
 		go nodes[i].Start()
 	}
 
@@ -109,6 +117,9 @@ func TestAleaBFT4NodesBasic(t *testing.T) {
 	lastUpdate := time.Now()
 	for len(finished) < n-f && time.Now().Before(deadline) {
 		for i := 0; i < n; i++ {
+			if faulty[i] {
+				continue
+			}
 			if finished[i] {
 				continue
 			}
@@ -129,6 +140,9 @@ func TestAleaBFT4NodesBasic(t *testing.T) {
 	if len(finished) < n-f {
 		var unfinished []int
 		for i := 0; i < n; i++ {
+			if faulty[i] {
+				continue
+			}
 			if !finished[i] {
 				unfinished = append(unfinished, i)
 			}

@@ -460,9 +460,8 @@ class Bench:
                 Print.error(BenchError('Failed to configure nodes', e))
                 continue
 
-            # Do not boot faulty nodes.
+            # Boot all nodes; generated configs mark random faulty nodes.
             faults = bench_parameters.faults
-            hosts = hosts[:n-faults]
 
             protocol = bench_parameters.protocol
 

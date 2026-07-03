@@ -188,11 +188,13 @@ func (n *BaseNode) EstablishP2PConns() error {
 	for addrWithPort := range n.ClusterAddrWithPorts {
 		connect, err := n.Trans.GetConn(addrWithPort)
 		if err != nil {
-			return err
+			n.Logger.Debug("connection could not be established", "sender", n.Name, "receiver", addrWithPort, "error", err)
+			continue
 		}
 		err = n.Trans.ReturnConn(connect)
 		if err != nil {
-			return err
+			n.Logger.Debug("connection could not be returned to pool", "sender", n.Name, "receiver", addrWithPort, "error", err)
+			continue
 		}
 		n.Logger.Debug("connection has been established", "sender", n.Name, "receiver", addrWithPort)
 	}

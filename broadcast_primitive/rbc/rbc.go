@@ -124,7 +124,7 @@ func (rbcer *ReliableBroadcaster) BroadcastVALMsg(priKey ed25519.PrivateKey, dat
 	for addrWithPort, i := range rbcer.clusterAddrWithPorts {
 		netConn, err := connPool.GetConn(addrWithPort)
 		if err != nil {
-			return err
+			continue
 		}
 		valMsg := VALMsg{
 			Rbcname:      rbcer.rbcName,
@@ -143,11 +143,12 @@ func (rbcer *ReliableBroadcaster) BroadcastVALMsg(priKey ed25519.PrivateKey, dat
 		sig := sign.SignEd25519(priKey, msgAsBytes)
 
 		if err = conn.SendMsg(netConn, msgType, valMsg, sig); err != nil {
-			return err
+			_ = connPool.ReturnConn(netConn)
+			continue
 		}
 
 		if err = connPool.ReturnConn(netConn); err != nil {
-			return err
+			continue
 		}
 
 	}
@@ -189,14 +190,15 @@ func (rbcer *ReliableBroadcaster) HandleRBCValMsg(priKey ed25519.PrivateKey, msg
 	for addrWithPort, _ := range rbcer.clusterAddrWithPorts {
 		netConn, err := connPool.GetConn(addrWithPort)
 		if err != nil {
-			return err
+			continue
 		}
 		if err = conn.SendMsg(netConn, msgType, echoMsg, sig); err != nil {
-			return err
+			_ = connPool.ReturnConn(netConn)
+			continue
 		}
 
 		if err = connPool.ReturnConn(netConn); err != nil {
-			return err
+			continue
 		}
 	}
 	return nil
@@ -384,14 +386,15 @@ func (rbcer *ReliableBroadcaster) BroadcastReadyMsg(priKey ed25519.PrivateKey, d
 	for addrWithPort, _ := range rbcer.clusterAddrWithPorts {
 		netConn, err := connPool.GetConn(addrWithPort)
 		if err != nil {
-			return err
+			continue
 		}
 		if err = conn.SendMsg(netConn, msgType, readyMsg, sig); err != nil {
-			return err
+			_ = connPool.ReturnConn(netConn)
+			continue
 		}
 
 		if err = connPool.ReturnConn(netConn); err != nil {
-			return err
+			continue
 		}
 	}
 

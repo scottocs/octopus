@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/scottocs/octopus/common/testutil"
 	"github.com/scottocs/octopus/config"
 	"github.com/scottocs/octopus/sign"
 )
@@ -113,21 +114,29 @@ func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 
 	logLevel := 3 // Log level for nodes: see https://pkg.go.dev/github.com/hashicorp/go-hclog@v1.6.3#Level
 	nodes := setupOctopusNodes(logLevel, n, f, batchSize, rounds, useThresholdCrypto, txSize, abaRowThreshold, uint64(producerSpace))
+	faulty := testutil.RandomFaultySet(n, f)
+	t.Logf("octopus faulty node indices: %v", testutil.FaultyIndices(faulty))
+	statsNode := -1
 	// Start core loops
 	for i := 0; i < n; i++ {
-		if i >= n {
+		if faulty[i] {
 			fmt.Printf("octopus node%d is faulty\n", i)
 			nodes[i].IsFaulty = true
-			go nodes[i].HandleMsgLoop()
+			_ = nodes[i].Trans.Close()
 		} else {
+			if statsNode == -1 {
+				statsNode = i
+			}
 			fmt.Printf("octopus node%d starting loops\n", i)
 			go nodes[i].RunLoop()
 			go nodes[i].HandleMsgLoop()
 		}
 	}
 
-	for i := 0; i < n-f; i++ {
-		<-nodes[i].statisticsFinish
+	for i := 0; i < n; i++ {
+		if !faulty[i] {
+			<-nodes[i].statisticsFinish
+		}
 	}
 
 	// Create stats directory if it doesn't exist
@@ -136,10 +145,10 @@ func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 		t.Logf("Warning: Failed to create stats directory: %v", errDir)
 	}
 	// Export timing data to CSV and generate plots
-	csvFile := "./stats/octopus_data_node0.csv"
-	err := nodes[0].stats.ExportTimingDataToCSV(csvFile)
-	logFile := "./stats/octopus_data_node0.log"
-	errLog := nodes[0].stats.ExportMetricsToLog(logFile, batchSize)
+	csvFile := fmt.Sprintf("./stats/octopus_data_node%d.csv", statsNode)
+	err := nodes[statsNode].stats.ExportTimingDataToCSV(csvFile)
+	logFile := fmt.Sprintf("./stats/octopus_data_node%d.log", statsNode)
+	errLog := nodes[statsNode].stats.ExportMetricsToLog(logFile, batchSize)
 	if err != nil || errLog != nil {
 		t.Logf("Warning: Failed to export to %s or %s: %v, %v", csvFile, logFile, err, errLog)
 	} else {

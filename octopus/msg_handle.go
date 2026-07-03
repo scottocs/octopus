@@ -9,6 +9,13 @@ import (
 	"github.com/scottocs/octopus/common/utils"
 )
 
+type abaStartRequest struct {
+	instanceHeight uint64
+	start          uint64
+	end            uint64
+	value          bool
+}
+
 func (n *Node) HandleMsgLoop() {
 	msgCh := n.Trans.MsgChan()
 
@@ -220,97 +227,107 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 	// Store block in pending blocks
 	n.receiveBlock(block.Epoch, block)
 
-	// Check if we should trigger ABA for multiple rows
+	// Check if this CBC delivery enables an ABA batch trigger.
 	n.Lock.Lock()
-	defer n.Lock.Unlock()
+	requests := n.collectABATriggerRequestsLocked(block.Epoch)
+	n.Lock.Unlock()
 
-	if n.abaStarted[dataSN] {
-		return
+	for _, req := range requests {
+		abaInst := n.getOrCreateABAInstance(req.instanceHeight)
+		abaInst.Propose(req.start, req.end, req.value)
+	}
+}
+
+func (n *Node) collectABATriggerRequestsLocked(blockEpoch uint64) []abaStartRequest {
+	if n.abaRowThreshold <= 0 {
+		return nil
 	}
 
-	// Find the starting epoch for ABA (align to abaRowThreshold boundary)
-	startEpoch := (block.Epoch / uint64(n.abaRowThreshold)) * uint64(n.abaRowThreshold)
-	endEpoch := startEpoch + uint64(n.abaRowThreshold) - 1
+	rowThreshold := uint64(n.abaRowThreshold)
+	currentStart := (blockEpoch / rowThreshold) * rowThreshold
+	currentEnd := currentStart + rowThreshold - 1
+	requests := make([]abaStartRequest, 0, 2)
 
-	// Check if all rows in the range are complete
-	allRowsComplete := true
+	if currentStart >= rowThreshold && n.isRQCQuorumReceivedForEveryHeightLocked(currentStart, currentEnd) {
+		prevStart := currentStart - rowThreshold
+		prevEnd := currentStart - 1
+		requests = append(requests, n.scheduleABAForEpochRangeLocked(prevStart, prevEnd, n.isAllRQCReceivedInEpochRangeLocked(prevStart, prevEnd))...)
+	}
+
+	if n.isAllRQCReceivedInEpochRangeLocked(currentStart, currentEnd) {
+		requests = append(requests, n.scheduleABAForEpochRangeLocked(currentStart, currentEnd, true)...)
+	}
+
+	return requests
+}
+
+func (n *Node) scheduleABAForEpochRangeLocked(startEpoch, endEpoch uint64, value bool) []abaStartRequest {
+	firstDataSN := uint64(n.NodeNum) * startEpoch
+	if n.abaStarted[firstDataSN] {
+		return nil
+	}
+
+	agreementStartTime := time.Now().UnixNano()
 	for epoch := startEpoch; epoch <= endEpoch; epoch++ {
-		if !n.isAllRQCReceivedLocked(epoch) {
-			allRowsComplete = false
-			break
+		for i := 0; i < n.NodeNum; i++ {
+			dataSN := uint64(n.NodeNum)*epoch + uint64(i)
+			n.stats.SetAgreementStartTime(dataSN, agreementStartTime)
+			n.abaStarted[dataSN] = true
 		}
 	}
 
-	if allRowsComplete {
-		agreementStartTime := time.Now().UnixNano()
-		for epoch := startEpoch; epoch <= endEpoch; epoch++ {
-			for i := 0; i < n.NodeNum; i++ {
-				dataSN := uint64(n.NodeNum)*epoch + uint64(i)
-				n.stats.SetAgreementStartTime(dataSN, agreementStartTime)
-				n.abaStarted[dataSN] = true
-			}
-		}
-
-		start := uint64(n.NodeNum) * startEpoch
-		end := uint64(n.NodeNum)*endEpoch + uint64(n.NodeNum) - 1
-
-		// Get or create ABA instance (use startEpoch as the ABA identifier)
-		abaInst := n.getOrCreateABAInstance(startEpoch)
-
-		abaInst.Propose(start, end, true)
-	} else {
-
-		// // Scan previous un-triggered batche: receiving a new RQC for the current
-		// quorum := n.NodeNum - n.GetFaultyNum()
-		// if startEpoch < uint64(n.abaRowThreshold) {
-		// 	return
-		// }
-		// prevStart := startEpoch - uint64(n.abaRowThreshold)
-		// prevEnd := prevStart + uint64(n.abaRowThreshold) - 1
-		// // Skip if ABA already started for the previous batch
-		// firstDataSN := uint64(n.NodeNum) * prevStart
-		// if n.abaStarted[firstDataSN] {
-		// 	return
-		// }
-		// // Count RQC blocks in the current batch; if it reaches quorum, trigger ABA for the previous batch
-		// rqcCount := n.CountReceivedRQC(startEpoch, endEpoch)
-		// if rqcCount >= quorum*n.abaRowThreshold {
-		// 	prevAllRQC := n.CountReceivedRQC(prevStart, prevEnd) >= n.NodeNum*n.abaRowThreshold
-		// 	agreementStartTime := time.Now().UnixNano()
-		// 	for e := prevStart; e <= prevEnd; e++ {
-		// 		for i := 0; i < n.NodeNum; i++ {
-		// 			dsn := uint64(n.NodeNum)*e + uint64(i)
-		// 			n.stats.SetAgreementStartTime(dsn, agreementStartTime)
-		// 			n.abaStarted[dsn] = true
-		// 		}
-		// 	}
-		// 	pStart := uint64(n.NodeNum) * prevStart
-		// 	pEnd := uint64(n.NodeNum)*prevEnd + uint64(n.NodeNum) - 1
-		// 	abaInst := n.getOrCreateABAInstance(prevStart)
-		// 	go abaInst.Propose(pStart, pEnd, prevAllRQC)
-		// }
-	}
+	return []abaStartRequest{{
+		instanceHeight: startEpoch,
+		start:          uint64(n.NodeNum) * startEpoch,
+		end:            uint64(n.NodeNum)*endEpoch + uint64(n.NodeNum) - 1,
+		value:          value,
+	}}
 }
 
 func (n *Node) isAllRQCReceivedLocked(blockHeight uint64) bool {
-	// Count how many valid RQCs we have received for this height
+	return n.countReceivedRQCLocked(blockHeight) >= n.NodeNum
+}
+
+func (n *Node) isAllRQCReceivedInEpochRangeLocked(startEpoch, endEpoch uint64) bool {
+	for epoch := startEpoch; epoch <= endEpoch; epoch++ {
+		if !n.isAllRQCReceivedLocked(epoch) {
+			return false
+		}
+	}
+	return true
+}
+
+func (n *Node) isRQCQuorumReceivedForEveryHeightLocked(startEpoch, endEpoch uint64) bool {
+	quorum := n.GetQuorumSize()
+	for epoch := startEpoch; epoch <= endEpoch; epoch++ {
+		if n.countReceivedRQCLocked(epoch) < quorum {
+			return false
+		}
+	}
+	return true
+}
+
+func (n *Node) countReceivedRQCLocked(blockHeight uint64) int {
 	receivedCount := 0
+	blocks := n.pendingBlocks[blockHeight]
+	if blocks == nil {
+		return receivedCount
+	}
 	for i := 0; i < n.NodeNum; i++ {
-		if block, ok := n.pendingBlocks[blockHeight][uint64(i)]; ok && (block.BlockStatus == ResolvedRQC || block.BlockStatus == UnresolvedRQC) {
+		if block, ok := blocks[uint64(i)]; ok && (block.BlockStatus == ResolvedRQC || block.BlockStatus == UnresolvedRQC) {
 			receivedCount++
 		}
 	}
-	return receivedCount >= n.NodeNum
+	return receivedCount
 }
 
 func (n *Node) CountReceivedRQC(startBlockHeight uint64, endBlockHeight uint64) int {
+	n.Lock.RLock()
+	defer n.Lock.RUnlock()
+
 	count := 0
 	for epoch := startBlockHeight; epoch <= endBlockHeight; epoch++ {
-		for i := 0; i < n.NodeNum; i++ {
-			if block, ok := n.pendingBlocks[epoch][uint64(i)]; ok && (block.BlockStatus == ResolvedRQC || block.BlockStatus == UnresolvedRQC) {
-				count++
-			}
-		}
+		count += n.countReceivedRQCLocked(epoch)
 	}
 	return count
 }

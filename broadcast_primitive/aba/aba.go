@@ -299,13 +299,14 @@ func (a *AsynchronousBinaryAgreement) broadcast(tagName string, msg interface{})
 		target := addr + ":" + strconv.Itoa(port)
 		netConn, err := a.connPool.GetConn(target)
 		if err != nil {
-			return err
+			continue
 		}
 		if err := conn.SendMsg(netConn, msgType, msg, sig); err != nil {
-			return err
+			_ = a.connPool.ReturnConn(netConn)
+			continue
 		}
 		if err := a.connPool.ReturnConn(netConn); err != nil {
-			return err
+			continue
 		}
 	}
 	return nil

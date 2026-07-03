@@ -185,14 +185,14 @@ func (p *ProvableBroadcaster) BroadcastVALMsg(priKey ed25519.PrivateKey, dataSN 
 		target := addr + ":" + strconv.Itoa(port)
 		netConn, err := p.connPool.GetConn(target)
 		if err != nil {
-			return err
+			continue
 		}
 		if err := conn.SendMsg(netConn, msgType, val, sig); err != nil {
 			_ = p.connPool.ReturnConn(netConn)
-			return err
+			continue
 		}
 		if err := p.connPool.ReturnConn(netConn); err != nil {
-			return err
+			continue
 		}
 	}
 

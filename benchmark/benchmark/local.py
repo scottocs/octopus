@@ -75,11 +75,11 @@ class LocalBench:
                 PathMaker.config_path(self.protocol, config_name),
             )
 
-            # Do not boot faulty nodes.
-            active_nodes = nodes - self.faults
+            # Boot all nodes; generated configs mark random faulty nodes.
+            active_nodes = nodes
 
             Print.info(f'Running protocol: {self.protocol}')
-            Print.info(f'{self.faults} faults, {active_nodes} active nodes')
+            Print.info(f'{self.faults} faults, {nodes - self.faults} correct nodes, {active_nodes} total processes')
 
             # Run the nodes.
             node_logs = [

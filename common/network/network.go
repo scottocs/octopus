@@ -54,11 +54,13 @@ func (nm *NetworkManager) EstablishP2PConns() error {
 	for addrWithPort := range nm.clusterAddrWithPorts {
 		connect, err := nm.trans.GetConn(addrWithPort)
 		if err != nil {
-			return err
+			nm.logger.Debug("connection could not be established", "sender", nm.nodeName, "receiver", addrWithPort, "error", err)
+			continue
 		}
 		err = nm.trans.ReturnConn(connect)
 		if err != nil {
-			return err
+			nm.logger.Debug("connection could not be returned to pool", "sender", nm.nodeName, "receiver", addrWithPort, "error", err)
+			continue
 		}
 		nm.logger.Debug("connection has been established", "sender", nm.nodeName, "receiver", addrWithPort)
 	}
@@ -95,11 +97,11 @@ func BroadcastMessage(
 		target := addr + ":" + strconv.Itoa(port)
 		netConn, err := trans.GetConn(target)
 		if err != nil {
-			return err
+			continue
 		}
 		if err := conn.SendMsg(netConn, msgTag, msg, sig); err != nil {
 			_ = trans.ReturnConn(netConn)
-			return err
+			continue
 		}
 		_ = trans.ReturnConn(netConn)
 	}

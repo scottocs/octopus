@@ -63,6 +63,11 @@ func runOctopus(conf *config.Config, statsDir string) {
 	node := octopus.NewNode(conf, uint64(conf.ProducerSpace))
 	node.SetAbaRowThreshold(conf.AbaRowThreshold)
 
+	if conf.IsFaulty {
+		fmt.Printf("%s is configured as faulty, doing nothing\n", conf.Name)
+		select {} // block forever
+	}
+
 	if err := node.StartP2PListen(); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to start P2P listener: %v\n", err)
 		os.Exit(1)
@@ -80,12 +85,6 @@ func runOctopus(conf *config.Config, statsDir string) {
 
 	fmt.Println("Starting octopus protocol...")
 	go node.HandleMsgLoop()
-
-	if conf.IsFaulty {
-		fmt.Printf("%s is configured as faulty, only handling messages\n", conf.Name)
-		select {} // block forever
-	}
-
 	go node.RunLoop()
 	<-node.StatisticsFinish()
 
@@ -96,6 +95,11 @@ func runOctopus(conf *config.Config, statsDir string) {
 
 func runSDumbo(conf *config.Config, statsDir string) {
 	node := sdumbo.NewNode(conf)
+
+	if conf.IsFaulty {
+		fmt.Printf("%s is configured as faulty, doing nothing\n", conf.Name)
+		select {}
+	}
 
 	if err := node.StartP2PListen(); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to start P2P listener: %v\n", err)
@@ -109,12 +113,6 @@ func runSDumbo(conf *config.Config, statsDir string) {
 
 	fmt.Println("Starting sDumbo protocol...")
 	go node.HandleMsgLoop()
-
-	if conf.IsFaulty {
-		fmt.Printf("%s is configured as faulty, only handling messages\n", conf.Name)
-		select {}
-	}
-
 	go node.RunLoop()
 	<-node.StatisticsFinish()
 
@@ -125,6 +123,11 @@ func runSDumbo(conf *config.Config, statsDir string) {
 
 func runDumboNG(conf *config.Config, statsDir string) {
 	node := dumbong.NewNode(conf)
+
+	if conf.IsFaulty {
+		fmt.Printf("%s is configured as faulty, doing nothing\n", conf.Name)
+		select {}
+	}
 
 	if err := node.StartP2PListen(); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to start P2P listener: %v\n", err)
@@ -147,6 +150,11 @@ func runDumboNG(conf *config.Config, statsDir string) {
 
 func runAleaBFT(conf *config.Config, statsDir string) {
 	node := aleabft.NewNode(conf)
+
+	if conf.IsFaulty {
+		fmt.Printf("%s is configured as faulty, doing nothing\n", conf.Name)
+		select {}
+	}
 
 	if err := node.StartP2PListen(); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to start P2P listener: %v\n", err)

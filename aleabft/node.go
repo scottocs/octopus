@@ -106,12 +106,12 @@ func NewNode(conf *config.Config) *Node {
 func (n *Node) Start() {
 	n.stats.StartTime = time.Now()
 
-	go n.HandleMsgLoop()
-	go n.BroadcastLoop()
 	if n.IsFaultyNode() {
 		select {}
 	}
 
+	go n.HandleMsgLoop()
+	go n.BroadcastLoop()
 	n.RunLoop()
 }
 

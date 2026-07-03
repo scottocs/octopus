@@ -155,14 +155,14 @@ func (l *LeaderElection) StartElection(priKey ed25519.PrivateKey, instanceID uin
 		target := addr + ":" + strconv.Itoa(port)
 		netConn, err := l.connPool.GetConn(target)
 		if err != nil {
-			return err
+			continue
 		}
 		if err := conn.SendMsg(netConn, msgType, share, sig); err != nil {
 			_ = l.connPool.ReturnConn(netConn)
-			return err
+			continue
 		}
 		if err := l.connPool.ReturnConn(netConn); err != nil {
-			return err
+			continue
 		}
 	}
 

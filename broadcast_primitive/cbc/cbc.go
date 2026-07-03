@@ -179,13 +179,14 @@ func (c *ConsistentBroadcaster) BroadcastVALMsg(priKey ed25519.PrivateKey, dataS
 		target := addr + ":" + strconv.Itoa(port)
 		netConn, err := c.connPool.GetConn(target)
 		if err != nil {
-			return err
+			continue
 		}
 		if err := conn.SendMsg(netConn, msgType, val, sig); err != nil {
-			return err
+			_ = c.connPool.ReturnConn(netConn)
+			continue
 		}
 		if err := c.connPool.ReturnConn(netConn); err != nil {
-			return err
+			continue
 		}
 	}
 	// cache own VAL in case FINAL assembly needs it
@@ -373,14 +374,15 @@ func (c *ConsistentBroadcaster) broadcastFINAL(priKey ed25519.PrivateKey, dataSN
 		target := addr + ":" + strconv.Itoa(port)
 		netConn, err := c.connPool.GetConn(target)
 		if err != nil {
-			return err
+			continue
 		}
 		//c.logger.Debug(c.name, "sent FINAL to", name, "DataSN", dataSN)
 		if err := conn.SendMsg(netConn, msgType, fin, sig); err != nil {
-			return err
+			_ = c.connPool.ReturnConn(netConn)
+			continue
 		}
 		if err := c.connPool.ReturnConn(netConn); err != nil {
-			return err
+			continue
 		}
 	}
 	c.lock.Lock()
