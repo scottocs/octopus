@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/scottocs/octopus/aleabft"
@@ -17,16 +18,21 @@ import (
 )
 
 var waitTime = 10 * time.Second
+var maxRunTime time.Duration
 
 func main() {
 	configFile := flag.String("config", "config.yaml", "path to the node configuration file")
 	statsDir := flag.String("stats-dir", "./stats", "directory for statistics output files")
+	waitSeconds := flag.Int("wait-seconds", 10, "seconds to wait before and after establishing peer connections")
+	maxRunSeconds := flag.Int("max-run-seconds", 0, "export current statistics and exit after this many seconds; 0 disables the timer")
 	flag.Parse()
+	waitTime = time.Duration(*waitSeconds) * time.Second
+	maxRunTime = time.Duration(*maxRunSeconds) * time.Second
 
 	// Derive config name and path from the config file path
 	dir := filepath.Dir(*configFile)
-	base := filepath.Base(*configFile)
-	name := strings.TrimSuffix(base, filepath.Ext(base))
+	fileBase := filepath.Base(*configFile)
+	name := strings.TrimSuffix(fileBase, filepath.Ext(fileBase))
 
 	conf, err := config.LoadConfig("", name, dir)
 	if err != nil {
@@ -62,11 +68,13 @@ func main() {
 func runOctopus(conf *config.Config, statsDir string) {
 	node := octopus.NewNode(conf, uint64(conf.ProducerSpace))
 	node.SetAbaRowThreshold(conf.AbaRowThreshold)
+	exporter := newStatsExporter(func() *base.Statistics { return node.Stats() }, conf.BatchSize, conf.Name, statsDir)
 
 	if conf.IsFaulty {
 		fmt.Printf("%s is configured as faulty, doing nothing\n", conf.Name)
-		select {} // block forever
+		sleepForever()
 	}
+	exporter.schedule(maxRunTime)
 
 	if err := node.StartP2PListen(); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to start P2P listener: %v\n", err)
@@ -88,18 +96,20 @@ func runOctopus(conf *config.Config, statsDir string) {
 	go node.RunLoop()
 	<-node.StatisticsFinish()
 
-	exportStats(node.Stats(), conf.BatchSize, conf.Name, statsDir)
+	exporter.export("protocol completed")
 	fmt.Println("Octopus protocol completed.")
 	time.Sleep(waitTime) // wait for other nodes to finish before exiting
 }
 
 func runSDumbo(conf *config.Config, statsDir string) {
 	node := sdumbo.NewNode(conf)
+	exporter := newStatsExporter(func() *base.Statistics { return node.Stats() }, conf.BatchSize, conf.Name, statsDir)
 
 	if conf.IsFaulty {
 		fmt.Printf("%s is configured as faulty, doing nothing\n", conf.Name)
-		select {}
+		sleepForever()
 	}
+	exporter.schedule(maxRunTime)
 
 	if err := node.StartP2PListen(); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to start P2P listener: %v\n", err)
@@ -116,18 +126,20 @@ func runSDumbo(conf *config.Config, statsDir string) {
 	go node.RunLoop()
 	<-node.StatisticsFinish()
 
-	exportStats(node.Stats(), conf.BatchSize, conf.Name, statsDir)
+	exporter.export("protocol completed")
 	fmt.Println("sDumbo protocol completed.")
 	time.Sleep(waitTime) // wait for other nodes to finish before exiting
 }
 
 func runDumboNG(conf *config.Config, statsDir string) {
 	node := dumbong.NewNode(conf)
+	exporter := newStatsExporter(func() *base.Statistics { return node.Stats() }, conf.BatchSize, conf.Name, statsDir)
 
 	if conf.IsFaulty {
 		fmt.Printf("%s is configured as faulty, doing nothing\n", conf.Name)
-		select {}
+		sleepForever()
 	}
+	exporter.schedule(maxRunTime)
 
 	if err := node.StartP2PListen(); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to start P2P listener: %v\n", err)
@@ -143,18 +155,20 @@ func runDumboNG(conf *config.Config, statsDir string) {
 	node.Start() // Start() blocks until completion
 	<-node.StatisticsFinish()
 
-	exportStats(node.Stats(), conf.BatchSize, conf.Name, statsDir)
+	exporter.export("protocol completed")
 	fmt.Println("Dumbo-NG protocol completed.")
 	time.Sleep(waitTime) // wait for other nodes to finish before exiting
 }
 
 func runAleaBFT(conf *config.Config, statsDir string) {
 	node := aleabft.NewNode(conf)
+	exporter := newStatsExporter(func() *base.Statistics { return node.Stats() }, conf.BatchSize, conf.Name, statsDir)
 
 	if conf.IsFaulty {
 		fmt.Printf("%s is configured as faulty, doing nothing\n", conf.Name)
-		select {}
+		sleepForever()
 	}
+	exporter.schedule(maxRunTime)
 
 	if err := node.StartP2PListen(); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to start P2P listener: %v\n", err)
@@ -170,9 +184,52 @@ func runAleaBFT(conf *config.Config, statsDir string) {
 	node.Start() // blocks until initial run loop completes
 	<-node.StatisticsFinish()
 
-	exportStats(node.Stats(), conf.BatchSize, conf.Name, statsDir)
+	exporter.export("protocol completed")
 	fmt.Println("Alea-BFT protocol completed.")
 	time.Sleep(waitTime)
+}
+
+func sleepForever() {
+	for {
+		time.Sleep(time.Hour)
+	}
+}
+
+type statsExporter struct {
+	once     sync.Once
+	stats    func() *base.Statistics
+	batch    int
+	nodeName string
+	statsDir string
+}
+
+func newStatsExporter(stats func() *base.Statistics, batchSize int, nodeName string, statsDir string) *statsExporter {
+	return &statsExporter{
+		stats:    stats,
+		batch:    batchSize,
+		nodeName: nodeName,
+		statsDir: statsDir,
+	}
+}
+
+func (e *statsExporter) schedule(timeout time.Duration) {
+	if timeout <= 0 {
+		return
+	}
+	go func() {
+		time.Sleep(timeout)
+		e.export(fmt.Sprintf("max run time reached after %s", timeout))
+		os.Exit(0)
+	}()
+}
+
+func (e *statsExporter) export(reason string) {
+	e.once.Do(func() {
+		if reason != "" {
+			fmt.Printf("Exporting statistics: %s\n", reason)
+		}
+		exportStats(e.stats(), e.batch, e.nodeName, e.statsDir)
+	})
 }
 
 func exportStats(stats *base.Statistics, batchSize int, nodeName string, statsDir string) {

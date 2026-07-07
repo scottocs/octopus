@@ -20,6 +20,7 @@ PROTOCOLS = {
 BATCH_PATTERN = re.compile(r"bt(\d+)")
 OCTOPUS_VARIANT_PATTERN = re.compile(r"aba(\d+)-ps(\d+)")
 NODE_COUNT_PATTERN = re.compile(r"(?:^|-)n(\d+)(?:-|$)")
+FAULT_COUNT_PATTERN = re.compile(r"(?:^|-)f(\d+)(?:-|$)")
 THROUGHPUT_PATTERN = re.compile(r"Throughput:\s*([\d,]+)\s*tx/s")
 LATENCY_PATTERN = re.compile(r"Latency:\s*([\d,]+(?:\.\d+)?)\s*ms")
 
@@ -30,17 +31,17 @@ def extract_batch_size(config_dir_name: str) -> int | None:
 
 
 def extract_throughput(result_text: str) -> int | None:
-    match = THROUGHPUT_PATTERN.search(result_text)
-    if not match:
+    matches = THROUGHPUT_PATTERN.findall(result_text)
+    if not matches:
         return None
-    return int(match.group(1).replace(",", ""))
+    return int(matches[-1].replace(",", ""))
 
 
 def extract_latency(result_text: str) -> float | None:
-    match = LATENCY_PATTERN.search(result_text)
-    if not match:
+    matches = LATENCY_PATTERN.findall(result_text)
+    if not matches:
         return None
-    return float(match.group(1).replace(",", ""))
+    return float(matches[-1].replace(",", ""))
 
 
 def extract_octopus_variant(config_dir_name: str) -> tuple[int, int] | None:
@@ -57,7 +58,20 @@ def extract_node_count(config_dir_name: str) -> int | None:
     return int(match.group(1))
 
 
-def load_protocol_points(download_dir: Path, protocol: str) -> dict[str, list[tuple[int, int, float]]]:
+def extract_fault_count(config_dir_name: str) -> int | None:
+    match = FAULT_COUNT_PATTERN.search(config_dir_name)
+    if not match:
+        return None
+    return int(match.group(1))
+
+
+def load_protocol_points(
+    download_dir: Path,
+    protocol: str,
+    include_substring: str = "",
+    batch_size_filter: set[int] | None = None,
+    fault_filter: set[int] | None = None,
+) -> dict[str, list[tuple[int, int, float]]]:
     protocol_dir = download_dir / protocol
     if not protocol_dir.exists():
         return {}
@@ -66,9 +80,13 @@ def load_protocol_points(download_dir: Path, protocol: str) -> dict[str, list[tu
     for config_dir in protocol_dir.iterdir():
         if not config_dir.is_dir():
             continue
+        if include_substring and include_substring not in config_dir.name:
+            continue
 
         batch_size = extract_batch_size(config_dir.name)
         if batch_size is None:
+            continue
+        if batch_size_filter is not None and batch_size not in batch_size_filter:
             continue
 
         results_dir = config_dir / "results"
@@ -92,15 +110,23 @@ def load_protocol_points(download_dir: Path, protocol: str) -> dict[str, list[tu
         if latency <= 0:
             continue
 
+        node_count = extract_node_count(config_dir.name)
+        if node_count is None:
+            continue
+        fault_count = extract_fault_count(config_dir.name)
+        if fault_count is None:
+            continue
+        if fault_filter is not None and fault_count not in fault_filter:
+            continue
+
         if protocol == "octopus":
             variant = extract_octopus_variant(config_dir.name)
-            node_count = extract_node_count(config_dir.name)
-            if variant is None or node_count is None:
+            if variant is None:
                 continue
             aba, ps = variant
-            series_label = f"{PROTOCOLS[protocol]} (n={node_count}, aba={aba}, ps={ps})"
+            series_label = f"{PROTOCOLS[protocol]} (n={node_count}, f={fault_count}, aba={aba}, ps={ps})"
         else:
-            series_label = PROTOCOLS[protocol]
+            series_label = f"{PROTOCOLS[protocol]} (n={node_count}, f={fault_count})"
 
         if series_label not in grouped_points:
             grouped_points[series_label] = {}
@@ -183,15 +209,50 @@ def parse_args() -> argparse.Namespace:
         default=benchmark_root / "plots" / "throughput_by_batch.png",
         help="Output image path.",
     )
+    parser.add_argument(
+        "--include-substring",
+        default="",
+        help="Only include config directories whose names contain this substring.",
+    )
+    parser.add_argument(
+        "--batch-sizes",
+        default="",
+        help="Comma-separated batch sizes to include.",
+    )
+    parser.add_argument(
+        "--faults",
+        default="",
+        help="Comma-separated fault counts to include.",
+    )
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
+    batch_size_filter = None
+    if args.batch_sizes:
+        batch_size_filter = {
+            int(x.strip())
+            for x in args.batch_sizes.split(",")
+            if x.strip()
+        }
+    fault_filter = None
+    if args.faults:
+        fault_filter = {
+            int(x.strip())
+            for x in args.faults.split(",")
+            if x.strip()
+        }
 
     data: dict[str, list[tuple[int, int, float]]] = {}
     for protocol in PROTOCOLS:
-        series = load_protocol_points(args.download_dir, protocol)
+        series = load_protocol_points(
+            args.download_dir,
+            protocol,
+            args.include_substring,
+            batch_size_filter,
+            fault_filter,
+        )
         data.update(series)
 
     for label, points in sorted(data.items()):

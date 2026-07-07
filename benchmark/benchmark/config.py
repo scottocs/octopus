@@ -41,6 +41,8 @@ class GoConfigGenerator:
             'aba_row_threshold': bp.aba_row_threshold,
             'producer_space': bp.producer_space,
         }
+        if bp.mvba_decision_timeout_seconds > 0:
+            template['mvba_decision_timeout_seconds'] = bp.mvba_decision_timeout_seconds
 
         with open(filename, 'w') as f:
             yaml.dump(template, f, default_flow_style=False)
@@ -97,6 +99,7 @@ class BenchParameters:
             self.aba_row_threshold = int(json.get('aba_row_threshold', 1))
             self.producer_space = int(json.get('producer_space', self.aba_row_threshold + 50))
             self.use_threshold_crypto = _to_bool(json.get('use_threshold_crypto', True), default=True)
+            self.mvba_decision_timeout_seconds = int(json.get('mvba_decision_timeout_seconds', 0))
         except KeyError as e:
             raise ConfigError(f'Malformed bench parameters: missing key {e}')
         except ValueError:

@@ -39,6 +39,7 @@ type Config struct {
 	TxSize               int  // transaction size in bytes (default: 200)
 	AbaRowThreshold      int  // octopus: number of consecutive rows before triggering ABA (default: 1)
 	ProducerSpace        int  // octopus: producer broadcast space window (default: abaRowThreshold + 50)
+	MVBATimeoutSeconds   int  // optional protocol fail-safe timeout in seconds (default: protocol-specific)
 }
 
 // NewConfig creates a new variable of type Config for test
@@ -125,6 +126,7 @@ func LoadConfig(configPrefix, configName string, configPath ...string) (*Config,
 		Protocol:           viperConfig.GetString("protocol"),
 		UseThresholdCrypto: viperConfig.GetBool("use_threshold_crypto"),
 		TxSize:             viperConfig.GetInt("tx_size"),
+		MVBATimeoutSeconds: viperConfig.GetInt("mvba_decision_timeout_seconds"),
 	}
 
 	// Default to true if not specified

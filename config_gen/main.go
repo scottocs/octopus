@@ -211,6 +211,7 @@ func main() {
 	if producerSpace <= 0 {
 		producerSpace = abaRowThreshold + 50
 	}
+	mvbaDecisionTimeoutSeconds := viperRead.GetInt("mvba_decision_timeout_seconds")
 	faultyNode := generateRandomNumber(TotalNodeNum, faultyNum)
 	fmt.Println("FaultyNodes:", faultyNode)
 
@@ -266,6 +267,9 @@ func main() {
 			viperWrite.Set("tx_size", txSize)
 			viperWrite.Set("aba_row_threshold", abaRowThreshold)
 			viperWrite.Set("producer_space", producerSpace)
+			if mvbaDecisionTimeoutSeconds > 0 {
+				viperWrite.Set("mvba_decision_timeout_seconds", mvbaDecisionTimeoutSeconds)
+			}
 
 			if judgeWhetherInSlice(replicaId, faultyNode) {
 				viperWrite.Set("is_faulty", 1)

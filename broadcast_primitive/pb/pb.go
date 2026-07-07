@@ -111,7 +111,7 @@ func NewPBer(
 	tsPriv *share.PriShare,
 	useThresholdCrypto bool,
 ) *ProvableBroadcaster {
-	threshold := 2*f + 1
+	threshold := n - f
 	if threshold > n {
 		threshold = n
 	}

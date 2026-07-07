@@ -273,6 +273,9 @@ func (s *Statistics) ExportTimingDataToCSV(filename string) error {
 		return fmt.Errorf("failed to write CSV header: %w", err)
 	}
 
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	// Collect all dataSNs and sort them
 	dataSNs := make([]uint64, 0, len(s.FinalCommitTimes))
 	for dataSN := range s.FinalCommitTimes {

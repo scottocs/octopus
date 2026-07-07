@@ -116,6 +116,9 @@ func NewNode(conf *config.Config) *Node {
 	n.statisticsFinish = make(chan bool, 1)
 	n.nextEpoch = make(chan uint64, 10)
 	n.mvbaDecisionTimeout = defaultMVBADecisionTimeout
+	if conf.MVBATimeoutSeconds > 0 {
+		n.mvbaDecisionTimeout = time.Duration(conf.MVBATimeoutSeconds) * time.Second
+	}
 
 	return &n
 }
