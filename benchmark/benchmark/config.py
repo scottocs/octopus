@@ -114,7 +114,7 @@ class BenchParameters:
         name = (
             f'n{nodes}-f{self.faults}-tx{self.tx_size}-ts{ts}-bt{self.batch_size}'
         )
-        if self.protocol == 'octopus':
+        if self.protocol in ('octopus', 'octopus-2'):
             name += f'-aba{self.aba_row_threshold}-ps{self.producer_space}'
         return name
 

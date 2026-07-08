@@ -13,6 +13,7 @@ import matplotlib.pyplot as plt
 PROTOCOLS = {
     "dumbong": "Dumbo-NG",
     "octopus": "Octopus",
+    "octopus-2": "Octopus-2",
     "sdumbo": "sDumbo",
     "aleabft": "Alea-BFT",
 }
@@ -119,7 +120,7 @@ def load_protocol_points(
         if fault_filter is not None and fault_count not in fault_filter:
             continue
 
-        if protocol == "octopus":
+        if protocol in ("octopus", "octopus-2"):
             variant = extract_octopus_variant(config_dir.name)
             if variant is None:
                 continue

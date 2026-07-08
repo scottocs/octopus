@@ -156,7 +156,7 @@ def local_sim(
                 }
 
                 variants = [{}]
-                if protocol == 'octopus':
+                if protocol in ('octopus', 'octopus-2'):
                     variants = [
                         {
                             'aba_row_threshold': aba_row_threshold,
@@ -168,7 +168,7 @@ def local_sim(
                 for variant in variants:
                     bench_params = dict(base_params)
                     bench_params.update(variant)
-                    if protocol != 'octopus':
+                    if protocol not in ('octopus', 'octopus-2'):
                         bench_params['aba_row_threshold'] = 1
                         bench_params['producer_space'] = 51
                     if protocol == 'sdumbo':

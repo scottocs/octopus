@@ -349,12 +349,12 @@ func (n *Node) getOrCreateCBCInstance(height uint64) *cbc.ConsistentBroadcaster 
 	return inst
 }
 
-// getOrCreateABAInstance returns or creates an ABA instance for the given block height
-func (n *Node) getOrCreateABAInstance(height uint64) *aba.AsynchronousBinaryAgreement {
+// getOrCreateABAInstance returns or creates an ABA instance for the given row (keyed by first dataSN in the row)
+func (n *Node) getOrCreateABAInstance(abaKey uint64) *aba.AsynchronousBinaryAgreement {
 	n.abaLock.Lock()
 	defer n.abaLock.Unlock()
 
-	if inst, exists := n.abaInstances[height]; exists {
+	if inst, exists := n.abaInstances[abaKey]; exists {
 		return inst
 	}
 
@@ -369,7 +369,7 @@ func (n *Node) getOrCreateABAInstance(height uint64) *aba.AsynchronousBinaryAgre
 	// Create ABA instance
 	inst := aba.NewABA(
 		n.Name,
-		"Octopus-r"+strconv.FormatUint(height, 10)+"-aba-"+n.Name,
+		"Octopus-r"+strconv.FormatUint(abaKey, 10)+"-aba-"+n.Name,
 		local,
 		n.ClusterAddr,
 		n.ClusterPort,
@@ -382,12 +382,12 @@ func (n *Node) getOrCreateABAInstance(height uint64) *aba.AsynchronousBinaryAgre
 		n.useThresholdCrypto,
 	)
 
-	n.abaInstances[height] = inst
+	n.abaInstances[abaKey] = inst
 
 	// Start listener for this instance
-	if !n.abaListeners[height] {
-		n.abaListeners[height] = true
-		go n.startABAListener(height, inst)
+	if !n.abaListeners[abaKey] {
+		n.abaListeners[abaKey] = true
+		go n.startABAListener(abaKey, inst)
 	}
 
 	return inst

@@ -17,7 +17,7 @@ class DockerLocalBench:
     BASE_PORT = 9000
     IMAGE_NAME = 'octopus-local-bench:latest'
     NETWORK_NAME = 'octopus-local-bench'
-    IMAGE_READY = False
+    IMAGE_READY = True
 
     def __init__(self, bench_parameters_dict, simulation_parameters=None):
         try:
