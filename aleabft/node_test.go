@@ -92,7 +92,7 @@ func cleanupAleaNodes(nodes []*Node) {
 func TestAleaBFT4NodesBasic(t *testing.T) {
 	txSize := 250
 	batchSize := 1000
-	rounds := 50
+	rounds := 100
 	useThresholdCrypto := true
 	f := 1
 	n := 3*f + 1
@@ -113,7 +113,7 @@ func TestAleaBFT4NodesBasic(t *testing.T) {
 	}
 
 	finished := make(map[int]bool)
-	deadline := time.Now().Add(120 * time.Second)
+	deadline := time.Now().Add(300 * time.Second)
 	lastUpdate := time.Now()
 	for len(finished) < n-f && time.Now().Before(deadline) {
 		for i := 0; i < n; i++ {

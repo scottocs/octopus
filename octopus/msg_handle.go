@@ -88,9 +88,8 @@ func (n *Node) HandleMsgLoop() {
 					n.Logger.Error("fail to verify the BVALMsg's signature", "instanceID", m.Abaname,
 						"sender", m.Sender)
 				}
-				// Calculate block height from Start
-				height := m.Start / uint64(n.NodeNum)
-				abaInst := n.getOrCreateABAInstance(height)
+				// Use Start as the ABA instance key (row-oriented: Start = row's first dataSN)
+				abaInst := n.getOrCreateABAInstance(m.Start)
 				handle = func() { go abaInst.HandleBVALMsg(&m) }
 			}
 		case ABA_AUXTag:
@@ -100,9 +99,7 @@ func (n *Node) HandleMsgLoop() {
 					n.Logger.Error("fail to verify the AUXMsg's signature", "instanceID", m.Abaname,
 						"sender", m.Sender)
 				}
-				// Calculate block height from Start
-				height := m.Start / uint64(n.NodeNum)
-				abaInst := n.getOrCreateABAInstance(height)
+				abaInst := n.getOrCreateABAInstance(m.Start)
 				handle = func() { go abaInst.HandleAUXMsg(&m) }
 			}
 		case ABA_CONFTag:
@@ -112,9 +109,7 @@ func (n *Node) HandleMsgLoop() {
 					n.Logger.Error("fail to verify the CONFMsg's signature", "instanceID", m.Abaname,
 						"sender", m.Sender)
 				}
-				// Calculate block height from Start
-				height := m.Start / uint64(n.NodeNum)
-				abaInst := n.getOrCreateABAInstance(height)
+				abaInst := n.getOrCreateABAInstance(m.Start)
 				handle = func() { go abaInst.HandleCONFMsg(&m) }
 			}
 		case ABA_COINSHARETag:
@@ -124,9 +119,7 @@ func (n *Node) HandleMsgLoop() {
 					n.Logger.Error("fail to verify the COINSHAREMsg's signature", "instanceID", m.Abaname,
 						"sender", m.Sender)
 				}
-				// Calculate block height from Start
-				height := m.Start / uint64(n.NodeNum)
-				abaInst := n.getOrCreateABAInstance(height)
+				abaInst := n.getOrCreateABAInstance(m.Start)
 				handle = func() { go abaInst.HandleCOINShare(&m) }
 			}
 		case ABA_DECIDETag:
@@ -136,9 +129,7 @@ func (n *Node) HandleMsgLoop() {
 					n.Logger.Error("fail to verify the DECIDEMsg's signature", "instanceID", m.Abaname,
 						"sender", m.Sender)
 				}
-				// Calculate block height from Start
-				height := m.Start / uint64(n.NodeNum)
-				abaInst := n.getOrCreateABAInstance(height)
+				abaInst := n.getOrCreateABAInstance(m.Start)
 				handle = func() { go abaInst.HandleDECIDE(&m) }
 			}
 		case ABA_INITTag:
@@ -148,9 +139,7 @@ func (n *Node) HandleMsgLoop() {
 					n.Logger.Error("fail to verify the INITMsg's signature", "instanceID", m.Abaname,
 						"sender", m.Sender)
 				}
-				// Calculate block height from Start
-				height := m.Start / uint64(n.NodeNum)
-				abaInst := n.getOrCreateABAInstance(height)
+				abaInst := n.getOrCreateABAInstance(m.Start)
 				handle = func() { go abaInst.HandleINITMsg(&m) }
 			}
 		case ABA_FINISHTag:
@@ -160,9 +149,7 @@ func (n *Node) HandleMsgLoop() {
 					n.Logger.Error("fail to verify the FINISHMsg's signature", "instanceID", m.Abaname,
 						"sender", m.Sender)
 				}
-				// Calculate block height from Start
-				height := m.Start / uint64(n.NodeNum)
-				abaInst := n.getOrCreateABAInstance(height)
+				abaInst := n.getOrCreateABAInstance(m.Start)
 				handle = func() { go abaInst.HandleFINISHMsg(&m) }
 			}
 		case PullRequestTag:
@@ -238,30 +225,40 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 	}
 }
 
+// collectABATriggerRequestsLocked raises BatchReady for a root batch. A batch spans
+// abaRowThreshold consecutive columns (epochs), with NodeNum blocks in each column.
+// It is ready either when the whole batch has RQCs or when every column in the next
+// batch has an RQC quorum, matching the optimistic path in the paper.
 func (n *Node) collectABATriggerRequestsLocked(blockEpoch uint64) []abaStartRequest {
 	if n.abaRowThreshold <= 0 {
 		return nil
 	}
 
-	rowThreshold := uint64(n.abaRowThreshold)
-	currentStart := (blockEpoch / rowThreshold) * rowThreshold
-	currentEnd := currentStart + rowThreshold - 1
+	batchColumns := uint64(n.abaRowThreshold)
+	currentStart := (blockEpoch / batchColumns) * batchColumns
+	currentEnd := currentStart + batchColumns - 1
 	requests := make([]abaStartRequest, 0, 2)
 
-	if currentStart >= rowThreshold && n.isRQCQuorumReceivedForEveryHeightLocked(currentStart, currentEnd) {
-		prevStart := currentStart - rowThreshold
-		prevEnd := currentStart - 1
-		requests = append(requests, n.scheduleABAForEpochRangeLocked(prevStart, prevEnd, n.isAllRQCReceivedInEpochRangeLocked(prevStart, prevEnd))...)
+	// The current batch is the look-ahead window for the preceding batch.
+	if currentStart >= batchColumns && n.isRQCQuorumReceivedForEveryEpochLocked(currentStart, currentEnd) {
+		previousStart := currentStart - batchColumns
+		previousEnd := currentStart - 1
+		requests = append(requests, n.scheduleRootABAForEpochRangeLocked(
+			previousStart,
+			previousEnd,
+			n.isAllRQCReceivedInEpochRangeLocked(previousStart, previousEnd),
+		)...)
 	}
 
+	// A fully certified batch can take the optimistic path immediately.
 	if n.isAllRQCReceivedInEpochRangeLocked(currentStart, currentEnd) {
-		requests = append(requests, n.scheduleABAForEpochRangeLocked(currentStart, currentEnd, true)...)
+		requests = append(requests, n.scheduleRootABAForEpochRangeLocked(currentStart, currentEnd, true)...)
 	}
 
 	return requests
 }
 
-func (n *Node) scheduleABAForEpochRangeLocked(startEpoch, endEpoch uint64, value bool) []abaStartRequest {
+func (n *Node) scheduleRootABAForEpochRangeLocked(startEpoch, endEpoch uint64, value bool) []abaStartRequest {
 	firstDataSN := uint64(n.NodeNum) * startEpoch
 	if n.abaStarted[firstDataSN] {
 		return nil
@@ -277,15 +274,15 @@ func (n *Node) scheduleABAForEpochRangeLocked(startEpoch, endEpoch uint64, value
 	}
 
 	return []abaStartRequest{{
-		instanceHeight: startEpoch,
-		start:          uint64(n.NodeNum) * startEpoch,
+		instanceHeight: firstDataSN,
+		start:          firstDataSN,
 		end:            uint64(n.NodeNum)*endEpoch + uint64(n.NodeNum) - 1,
 		value:          value,
 	}}
 }
 
-func (n *Node) isAllRQCReceivedLocked(blockHeight uint64) bool {
-	return n.countReceivedRQCLocked(blockHeight) >= n.NodeNum
+func (n *Node) isAllRQCReceivedLocked(blockEpoch uint64) bool {
+	return n.countReceivedRQCLocked(blockEpoch) >= n.NodeNum
 }
 
 func (n *Node) isAllRQCReceivedInEpochRangeLocked(startEpoch, endEpoch uint64) bool {
@@ -297,7 +294,7 @@ func (n *Node) isAllRQCReceivedInEpochRangeLocked(startEpoch, endEpoch uint64) b
 	return true
 }
 
-func (n *Node) isRQCQuorumReceivedForEveryHeightLocked(startEpoch, endEpoch uint64) bool {
+func (n *Node) isRQCQuorumReceivedForEveryEpochLocked(startEpoch, endEpoch uint64) bool {
 	quorum := n.GetQuorumSize()
 	for epoch := startEpoch; epoch <= endEpoch; epoch++ {
 		if n.countReceivedRQCLocked(epoch) < quorum {
@@ -332,25 +329,45 @@ func (n *Node) CountReceivedRQC(startBlockHeight uint64, endBlockHeight uint64) 
 	return count
 }
 
+// onABADecided handles all three levels of the row-oriented consumer:
+// one root batch, one segment per proposer row, and recursive row refinement.
 func (n *Node) onABADecided(decision aba.Decision) {
+	n.abaLock.Lock()
 	n.abaInstanceNum++
+	n.abaLock.Unlock()
 
 	if !decision.Value {
-		if decision.Start == decision.End {
-			// Single block case: mark as DQC (line 11-14 in Algorithm 5)
+		switch {
+		case decision.Start == decision.End:
+			// Only a singleton decision 0 produces a dummy block.
 			n.markBlockAsDQC(decision.Start)
-			n.Logger.Info("ABA decided false for blocks", "index", decision.Start)
-		} else {
-			// Multiple blocks: initiate binary search (line 16 in Algorithm 5)
-			n.binarySearchABA(decision.Start, decision.End)
+			n.Logger.Info("ABA decided false for block", "dataSN", decision.Start)
+		case n.isRootBatchRange(decision.Start, decision.End):
+			// A non-singleton root decision 0 starts all proposer rows in parallel.
+			n.startABARequests(n.rowRequestsForRootBatch(decision.Start, decision.End))
+			n.Logger.Info("root ABA decided false; started row ABAs",
+				"start", decision.Start, "end", decision.End)
+		case n.isRowSegmentRange(decision.Start, decision.End):
+			// A non-singleton row decision 0 refines that row into two child segments.
+			n.startABARequests(n.refineRowSegmentRequests(decision.Start, decision.End))
+			n.Logger.Info("row ABA decided false; refined row segment",
+				"start", decision.Start, "end", decision.End)
+		default:
+			n.Logger.Error("ABA decided an invalid octopus range",
+				"start", decision.Start, "end", decision.End)
 		}
 		return
 	}
 
-	// ABA output 1: Mark all decided blocks as already fetched
-	// (simulating immediate pull - skip actual pull request)
+	step := n.decisionRangeStep(decision.Start, decision.End)
+
+	// ABA output true: record every covered block as normal, then expose only the
+	// consecutively resolved prefix through AdvanceView.
 	n.Lock.Lock()
-	for dataSN := decision.Start; dataSN <= decision.End; dataSN++ {
+	if n.resolvedBlocks == nil {
+		n.resolvedBlocks = make(map[uint64]uint8)
+	}
+	for dataSN := decision.Start; dataSN <= decision.End; dataSN += step {
 		epoch := dataSN / uint64(n.NodeNum)
 		proposerID := dataSN % uint64(n.NodeNum)
 
@@ -361,84 +378,127 @@ func (n *Node) onABADecided(decision aba.Decision) {
 
 		// Mark existing Unknown blocks as UnresolvedRQC (simulating pull)
 		if _, ok := n.pendingBlocks[epoch][proposerID]; !ok {
-			// Create a placeholder block with status UnresolvedRQC for the decided block
 			n.pendingBlocks[epoch][proposerID] = &Block{
 				Proposer:    "node-" + fmt.Sprint(proposerID),
 				ProposerID:  proposerID,
 				Epoch:       epoch,
-				BlockStatus: UnresolvedRQC,
+				BlockStatus: ResolvedRQC,
 				Timestamp:   time.Now().UnixNano(),
 			}
 		}
 
-		if block, ok := n.pendingBlocks[epoch][proposerID]; ok && block.BlockStatus == Unknown {
-			block.BlockStatus = UnresolvedRQC
-		}
+		n.pendingBlocks[epoch][proposerID].BlockStatus = ResolvedRQC
+		n.resolvedBlocks[dataSN] = ResolvedRQC
 	}
+	n.advanceViewLocked()
 	n.Lock.Unlock()
 
-	// Process decided blocks immediately
-	// Unknown blocks will be auto-created as DQC in processDecidedBlocks
-	for dataSN := decision.Start; dataSN <= decision.End; dataSN++ {
-		epoch := dataSN / uint64(n.NodeNum)
-		proposerID := dataSN % uint64(n.NodeNum)
-		n.processDecidedBlocks(epoch, proposerID, proposerID)
+	n.Logger.Info("ABA decided true for range",
+		"start", decision.Start, "end", decision.End, "step", step)
+}
+
+func (n *Node) startABARequests(requests []abaStartRequest) {
+	for _, req := range requests {
+		abaInst := n.getOrCreateABAInstance(req.instanceHeight)
+		abaInst.Propose(req.start, req.end, req.value)
+	}
+}
+
+// isRootBatchRange recognizes a complete set of consecutive columns. Root batch
+// dataSNs are contiguous, start at proposer 0, and end at proposer NodeNum-1.
+func (n *Node) isRootBatchRange(start, end uint64) bool {
+	if n.NodeNum <= 0 || end <= start {
+		return false
+	}
+	nodeNum := uint64(n.NodeNum)
+	return start%nodeNum == 0 && end%nodeNum == nodeNum-1
+}
+
+// isRowSegmentRange recognizes one proposer's blocks across consecutive columns.
+func (n *Node) isRowSegmentRange(start, end uint64) bool {
+	if n.NodeNum <= 0 || end < start {
+		return false
+	}
+	nodeNum := uint64(n.NodeNum)
+	return start%nodeNum == end%nodeNum && (end-start)%nodeNum == 0
+}
+
+func (n *Node) decisionRangeStep(start, end uint64) uint64 {
+	if end > start && n.isRowSegmentRange(start, end) {
+		return uint64(n.NodeNum)
+	}
+	return 1
+}
+
+// rowRequestsForRootBatch creates one ABA request for every proposer row in a
+// root batch that decided 0.
+func (n *Node) rowRequestsForRootBatch(start, end uint64) []abaStartRequest {
+	if !n.isRootBatchRange(start, end) {
+		return nil
 	}
 
-	blockInterval := fmt.Sprintf("[%d,%d]", decision.Start, decision.End)
-	n.Logger.Info("ABA decided true for blocks", "range", blockInterval)
-
+	nodeNum := uint64(n.NodeNum)
+	lastEpochStart := end - (nodeNum - 1)
+	requests := make([]abaStartRequest, 0, n.NodeNum)
+	for proposerID := uint64(0); proposerID < nodeNum; proposerID++ {
+		rowStart := start + proposerID
+		rowEnd := lastEpochStart + proposerID
+		requests = append(requests, abaStartRequest{
+			instanceHeight: rowStart,
+			start:          rowStart,
+			end:            rowEnd,
+			value:          n.isAllRQCInRowRange(rowStart, rowEnd),
+		})
+	}
+	return requests
 }
 
-// It splits the range [h0, h1] into two halves and initiates ABA' for each half
-func (n *Node) binarySearchABA(h0, h1 uint64) {
-	// Left half: [h0, mid]
-	mid := (h0 + h1) / 2
-	leftStart := h0
-	leftEnd := mid
+// refineRowSegmentRequests bisects a failed row segment by column index and
+// starts both deterministic children. Children remain strided by NodeNum.
+func (n *Node) refineRowSegmentRequests(start, end uint64) []abaStartRequest {
+	if start == end || !n.isRowSegmentRange(start, end) {
+		return nil
+	}
 
-	// Right half: [mid+1, h1]
-	rightStart := mid + 1
-	rightEnd := h1
+	nodeNum := uint64(n.NodeNum)
+	blockCount := (end-start)/nodeNum + 1
+	leftCount := (blockCount + 1) / 2
+	leftEnd := start + (leftCount-1)*nodeNum
+	rightStart := leftEnd + nodeNum
 
-	// Check if all RQC received for left half and initiate ABA'
-	leftAllRQC := n.isAllRQCInRange(leftStart, leftEnd)
-	leftStartEpoch := leftStart / uint64(n.NodeNum)
-	leftAbaInst := n.getOrCreateABAInstance(leftStartEpoch)
-	leftAbaInst.Propose(leftStart, leftEnd, leftAllRQC)
-
-	n.Logger.Debug("binary search ABA initiated",
-		"left_range", fmt.Sprintf("[%d,%d]", leftStart, leftEnd),
-		"left_allRQC", leftAllRQC)
-
-	// Check if all RQC received for right half and initiate ABA'
-	rightAllRQC := n.isAllRQCInRange(rightStart, rightEnd)
-	rightStartEpoch := rightStart / uint64(n.NodeNum)
-	rightAbaInst := n.getOrCreateABAInstance(rightStartEpoch)
-	rightAbaInst.Propose(rightStart, rightEnd, rightAllRQC)
-
-	n.Logger.Debug("binary search ABA initiated",
-		"right_range", fmt.Sprintf("[%d,%d]", rightStart, rightEnd),
-		"right_allRQC", rightAllRQC)
+	return []abaStartRequest{
+		{
+			instanceHeight: start,
+			start:          start,
+			end:            leftEnd,
+			value:          n.isAllRQCInRowRange(start, leftEnd),
+		},
+		{
+			instanceHeight: rightStart,
+			start:          rightStart,
+			end:            end,
+			value:          n.isAllRQCInRowRange(rightStart, end),
+		},
+	}
 }
 
-// isAllRQCInRange checks if all blocks in the dataSN range [start, end] have RQC
-// This implements the IsAllRQC function in Algorithm 5 (line 25, 28)
-func (n *Node) isAllRQCInRange(start, end uint64) bool {
+func (n *Node) isAllRQCInRowRange(start, end uint64) bool {
+	if !n.isRowSegmentRange(start, end) {
+		return false
+	}
+
 	n.Lock.RLock()
 	defer n.Lock.RUnlock()
 
-	for dataSN := start; dataSN <= end; dataSN++ {
-		epoch := dataSN / uint64(n.NodeNum)
-		proposerID := dataSN % uint64(n.NodeNum)
-
-		if blocks, ok := n.pendingBlocks[epoch]; ok {
-			if block, ok := blocks[proposerID]; ok && (block.BlockStatus == ResolvedRQC || block.BlockStatus == UnresolvedRQC) {
-				continue
-			}
+	nodeNum := uint64(n.NodeNum)
+	for dataSN := start; dataSN <= end; dataSN += nodeNum {
+		epoch := dataSN / nodeNum
+		proposerID := dataSN % nodeNum
+		blocks := n.pendingBlocks[epoch]
+		block := blocks[proposerID]
+		if block == nil || (block.BlockStatus != ResolvedRQC && block.BlockStatus != UnresolvedRQC) {
+			return false
 		}
-		// Block not found or status is Unknown
-		return false
 	}
 	return true
 }
@@ -465,56 +525,100 @@ func (n *Node) markBlockAsDQC(dataSN uint64) {
 		Timestamp:   time.Now().UnixNano(),
 	}
 	n.pendingBlocks[epoch][proposerID] = block
+	if n.resolvedBlocks == nil {
+		n.resolvedBlocks = make(map[uint64]uint8)
+	}
+	n.resolvedBlocks[dataSN] = ResolvedDQC
 
-	// Process the decided block
-	n.processDecidedBlockLocked(epoch, proposerID)
+	// A dummy is delivered only when every preceding dataSN has also resolved.
+	n.advanceViewLocked()
 
 	n.Logger.Debug("marked block as DQC", "dataSN", dataSN, "epoch", epoch, "proposerID", proposerID)
 }
 
-// processDecidedBlockLocked processes a single decided block (caller must hold lock)
-func (n *Node) processDecidedBlockLocked(epoch, proposerID uint64) {
-	blockMap := n.pendingBlocks[epoch]
-	if blockMap == nil {
+// advanceViewLocked delivers the longest consecutive prefix of resolved dataSNs.
+// ABA instances may finish out of order; their results remain in resolvedBlocks
+// until all preceding positions have been delivered. The caller must hold n.Lock.
+func (n *Node) advanceViewLocked() {
+	if n.NodeNum <= 0 {
 		return
 	}
 
-	block := blockMap[proposerID]
-	if block == nil {
-		return
-	}
-
-	// Initialize ledger bucket lazily
-	if n.ledger.Blocks[epoch] == nil {
-		n.ledger.Blocks[epoch] = make(map[uint64]*Block)
-		n.ledger.BlockStatus[epoch] = make(map[uint64]uint8)
-	}
-
-	// Commit block to ledger
-	n.commitBlockLocked(epoch, block)
-
-	// Cleanup from pending blocks
-	delete(blockMap, proposerID)
-
-	// Update ledger height and sliding window
-	if n.ledger.H < epoch+1 {
-		n.ledger.H = epoch + 1
-		windowLimit := min(n.ledger.H+n.producerSpace-1, n.roundNumber+uint64(n.abaRowThreshold))
-		if windowLimit > n.producerBroadcastMaxHeight {
-			n.producerBroadcastMaxHeight = windowLimit
+	oldView := n.consumerView
+	nodeNum := uint64(n.NodeNum)
+	for {
+		dataSN := n.consumerView
+		status, resolved := n.resolvedBlocks[dataSN]
+		if !resolved {
+			break
 		}
 
-		// Notify listeners (non-blocking)
+		epoch := dataSN / nodeNum
+		proposerID := dataSN % nodeNum
+		blockMap := n.pendingBlocks[epoch]
+		if blockMap == nil {
+			blockMap = make(map[uint64]*Block)
+			n.pendingBlocks[epoch] = blockMap
+		}
+
+		block := blockMap[proposerID]
+		switch status {
+		case ResolvedRQC:
+			if block == nil {
+				block = &Block{
+					Proposer:   "node-" + fmt.Sprint(proposerID),
+					ProposerID: proposerID,
+					Epoch:      epoch,
+					Timestamp:  time.Now().UnixNano(),
+				}
+			}
+			block.BlockStatus = ResolvedRQC
+		case ResolvedDQC:
+			if block == nil || block.BlockStatus != ResolvedDQC {
+				block = &Block{
+					ProposerID: proposerID,
+					Epoch:      epoch,
+					Timestamp:  time.Now().UnixNano(),
+				}
+			}
+			block.BlockStatus = ResolvedDQC
+		default:
+			n.Logger.Error("invalid resolved block status", "dataSN", dataSN, "status", status)
+			return
+		}
+
+		n.commitBlockLocked(epoch, block)
+		delete(blockMap, proposerID)
+		if len(blockMap) == 0 {
+			delete(n.pendingBlocks, epoch)
+		}
+		delete(n.resolvedBlocks, dataSN)
+		n.consumerView++
+	}
+
+	if n.consumerView == oldView {
+		return
+	}
+
+	// ledger.H remains an epoch/column height for the producer window. It moves
+	// only after AdvanceView has delivered every proposer position in a column.
+	deliveredColumns := n.consumerView / nodeNum
+	if deliveredColumns > n.ledger.H {
+		n.ledger.H = deliveredColumns
+		if n.producerSpace > 0 {
+			windowLimit := min(n.ledger.H+n.producerSpace-1, n.roundNumber+uint64(n.abaRowThreshold))
+			if windowLimit > n.producerBroadcastMaxHeight {
+				n.producerBroadcastMaxHeight = windowLimit
+			}
+		}
+
 		select {
 		case n.nextHeight <- n.ledger.H:
 		default:
 		}
 	}
 
-	// Cleanup empty map
-	if len(blockMap) == 0 {
-		delete(n.pendingBlocks, epoch)
-	}
+	n.Logger.Debug("advanced consumer view", "from", oldView, "to", n.consumerView)
 }
 
 // pullMissingBlocks broadcasts pull requests for any missing blocks and updates statistics
@@ -542,64 +646,6 @@ func (n *Node) pullMissingBlocks(Epoch, ProposerID_start, ProposerID_end uint64)
 		if err := n.broadcastPullRequest(Epoch, idx); err != nil {
 			n.Logger.Error("failed to broadcast pull request", "error", err)
 		}
-	}
-}
-
-// processDecidedBlocks processes all blocks after ABA decision (including pulled blocks)
-func (n *Node) processDecidedBlocks(Epoch, ProposerID_start, ProposerID_end uint64) {
-	n.Lock.Lock()
-	defer n.Lock.Unlock()
-
-	blockMap := n.pendingBlocks[Epoch]
-	if blockMap == nil {
-		n.Logger.Debug("ABA decided with no pending blocks after pull", "height", Epoch)
-		return
-	}
-
-	// Initialize ledger bucket lazily
-	if n.ledger.Blocks[Epoch] == nil {
-		n.ledger.Blocks[Epoch] = make(map[uint64]*Block)
-		n.ledger.BlockStatus[Epoch] = make(map[uint64]uint8)
-	}
-
-	// Process each block in range
-	for idx := ProposerID_start; idx <= ProposerID_end; idx++ {
-		block := blockMap[idx]
-		if block == nil {
-			n.Logger.Warn("ABA decided missing block after pull attempt", "height", Epoch, "index", idx)
-			block = &Block{
-				ProposerID:  idx,
-				Epoch:       Epoch,
-				BlockStatus: ResolvedDQC,
-				Timestamp:   time.Now().UnixNano(),
-			}
-		} else if block.BlockStatus == UnresolvedRQC {
-			block.BlockStatus = ResolvedRQC
-		}
-
-		// Commit block to ledger using helper function (caller already holds lock)
-		n.commitBlockLocked(Epoch, block)
-
-		// Cleanup from pending blocks
-		delete(blockMap, idx)
-	}
-
-	// Update ledger height and sliding window
-	n.ledger.H = Epoch + 1
-	windowLimit := min(n.ledger.H+n.producerSpace-1, n.roundNumber+uint64(n.abaRowThreshold))
-	if windowLimit > n.producerBroadcastMaxHeight {
-		n.producerBroadcastMaxHeight = windowLimit
-	}
-
-	// Notify listeners (non-blocking)
-	select {
-	case n.nextHeight <- n.ledger.H:
-	default:
-	}
-
-	// Cleanup empty map
-	if len(blockMap) == 0 {
-		delete(n.pendingBlocks, Epoch)
 	}
 }
 

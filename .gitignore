@@ -36,6 +36,7 @@ go.work.sum
 /*.csv
 /*.png
 benchmark/*.yaml
+/benchmark/settings.aliyun.json
 /benchmark/stats
 octopus-node
 /benchmark/results
@@ -46,3 +47,7 @@ octopus-node
 /octopus/stats
 /benchmark/archive
 /paper
+
+# Frozen benchmark artifacts are kept locally; source and manifests remain tracked.
+/archive/aws-benchmark/results/
+/benchmark/.cache/

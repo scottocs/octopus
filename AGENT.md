@@ -1,4 +1,16 @@
+er
+
 # AGENT.md
+
+## Active cloud benchmark override
+
+- The active cloud runner is Alibaba Cloud WAN8 under `benchmark/aliyun/` and
+  the `fab aliyun-*` tasks in `benchmark/fabfile.py`.
+- The legacy AWS runner, deployment guide, and historical remote results are
+  frozen under `archive/aws-benchmark/`; active code must not import them.
+- Do not run any task that creates, starts, stops, or releases cloud resources
+  unless the user explicitly authorizes that exact billable operation.
+- Keep the WAN8 node order and the existing protocol metrics/log formats stable.
 
 本项目是 Octopus 论文实验代码库，用一个 Go 二进制在配置文件中切换 `octopus`、`sdumbo`、`dumbong`、`aleabft` 四个协议，并用 `benchmark/` 自动化本地或 AWS 实验。
 

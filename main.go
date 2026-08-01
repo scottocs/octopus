@@ -14,7 +14,6 @@ import (
 	"github.com/scottocs/octopus/config"
 	"github.com/scottocs/octopus/dumbong"
 	"github.com/scottocs/octopus/octopus"
-	octopus2 "github.com/scottocs/octopus/octopus-2"
 	"github.com/scottocs/octopus/sdumbo"
 )
 
@@ -54,8 +53,6 @@ func main() {
 	switch protocol {
 	case "octopus":
 		runOctopus(conf, *statsDir)
-	case "octopus-2":
-		runOctopus2(conf, *statsDir)
 	case "sdumbo":
 		runSDumbo(conf, *statsDir)
 	case "dumbong":
@@ -101,42 +98,6 @@ func runOctopus(conf *config.Config, statsDir string) {
 
 	exporter.export("protocol completed")
 	fmt.Println("Octopus protocol completed.")
-	time.Sleep(waitTime) // wait for other nodes to finish before exiting
-}
-
-func runOctopus2(conf *config.Config, statsDir string) {
-	node := octopus2.NewNode(conf, uint64(conf.ProducerSpace))
-	node.SetAbaRowThreshold(conf.AbaRowThreshold)
-	exporter := newStatsExporter(func() *base.Statistics { return node.Stats() }, conf.BatchSize, conf.Name, statsDir)
-
-	if conf.IsFaulty {
-		fmt.Printf("%s is configured as faulty, doing nothing\n", conf.Name)
-		sleepForever()
-	}
-	exporter.schedule(maxRunTime)
-
-	if err := node.StartP2PListen(); err != nil {
-		fmt.Fprintf(os.Stderr, "failed to start P2P listener: %v\n", err)
-		os.Exit(1)
-	}
-
-	// Pre-create pendingBlocks sub-maps
-	for k := uint64(1); k <= uint64(conf.Round); k++ {
-		node.EnsurePendingBlocksMap(k)
-	}
-
-	fmt.Println("Waiting for peer connections...")
-	time.Sleep(waitTime)
-	go node.EstablishP2PConns()
-	time.Sleep(waitTime)
-
-	fmt.Println("Starting octopus-2 protocol...")
-	go node.HandleMsgLoop()
-	go node.RunLoop()
-	<-node.StatisticsFinish()
-
-	exporter.export("protocol completed")
-	fmt.Println("Octopus-2 protocol completed.")
 	time.Sleep(waitTime) // wait for other nodes to finish before exiting
 }
 

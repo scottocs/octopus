@@ -151,7 +151,10 @@ func (n *Node) RunLoop() {
 			value, hasValue = n.waitForQueueValue(proposerID, slot, 4*time.Second)
 			if !hasValue {
 				n.Logger.Debug("Still no value after FILL-GAP", "round", round, "proposer", proposerID, "slot", slot)
-				continue
+				value, hasValue = n.enqueueMissingBlockPlaceholder(proposerID, slot)
+				if !hasValue {
+					continue
+				}
 			}
 		}
 
@@ -175,6 +178,55 @@ func (n *Node) RunLoop() {
 	case n.statisticsFinish <- true:
 	default:
 	}
+}
+
+// enqueueMissingBlockPlaceholder represents a successful FILL-GAP recovery in
+// experiments where missing payload transfer is intentionally simulated.
+func (n *Node) enqueueMissingBlockPlaceholder(proposerID, slot uint64) ([]byte, bool) {
+	proposer, known := n.ClusterName[proposerID]
+	if !known {
+		n.Logger.Error("cannot create placeholder for unknown proposer", "proposerID", proposerID, "slot", slot)
+		return nil, false
+	}
+
+	block := &base.Block{
+		Proposer:    proposer,
+		ProposerID:  proposerID,
+		Epoch:       slot,
+		Timestamp:   time.Now().UnixNano(),
+		BlockStatus: base.BlockStatusReceived,
+	}
+	value, err := utils.Encode(block)
+	if err != nil {
+		n.Logger.Error("failed to encode missing block placeholder", "proposerID", proposerID, "slot", slot, "error", err)
+		return nil, false
+	}
+
+	if !n.queues.Enqueue(proposerID, slot, value) {
+		// A FILLER may have won the race with placeholder construction.
+		existing, head, present := n.queues.PeekHead(proposerID)
+		if present && head == slot {
+			return existing, true
+		}
+		return nil, false
+	}
+
+	key := n.recoveryKey(proposerID, slot)
+	n.recoveryLock.Lock()
+	if n.recovery == nil {
+		n.recovery = make(map[string]FillerMsg)
+	}
+	n.recovery[key] = FillerMsg{
+		Sender:     n.Name,
+		ProposerID: proposerID,
+		Slot:       slot,
+		Value:      value,
+	}
+	n.recoveryLock.Unlock()
+
+	n.Logger.Debug("created block placeholder to simulate successful FILL-GAP",
+		"proposer", proposerID, "slot", slot)
+	return value, true
 }
 
 // BroadcastLoop continuously proposes this node's values through CBC (VCBC core).

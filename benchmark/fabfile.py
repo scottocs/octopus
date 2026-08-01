@@ -7,10 +7,12 @@ from fabric import task
 from benchmark.docker_local import DockerLocalBench
 from benchmark.local import LocalBench
 from benchmark.logs import ParseError, LogParser
-from benchmark.utils import Print, PathMaker
+from benchmark.utils import Print, PathMaker, BenchError
 from benchmark.plot import Ploter, PlotError
-from aws.instance import InstanceManager
-from aws.remote import Bench, BenchError
+from aliyun.instance import AliyunInstanceManager
+from aliyun.foundation import AliyunFoundationManager
+from aliyun.runner import WanRunner
+from aliyun.settings import AliyunSettings
 
 
 @task
@@ -156,7 +158,7 @@ def local_sim(
                 }
 
                 variants = [{}]
-                if protocol in ('octopus', 'octopus-2'):
+                if protocol == 'octopus':
                     variants = [
                         {
                             'aba_row_threshold': aba_row_threshold,
@@ -168,7 +170,7 @@ def local_sim(
                 for variant in variants:
                     bench_params = dict(base_params)
                     bench_params.update(variant)
-                    if protocol not in ('octopus', 'octopus-2'):
+                    if protocol != 'octopus':
                         bench_params['aba_row_threshold'] = 1
                         bench_params['producer_space'] = 51
                     if protocol == 'sdumbo':
@@ -225,124 +227,336 @@ def local_sim(
             )
 
 
-@task
-def create(ctx, nodes=4):
-    ''' Create a testbed. nodes = instances per region '''
-    try:
-        mgr = InstanceManager.make()
-        regions = len(mgr.settings.aws_regions)
-        instance_list = [int(nodes)] * regions
-        mgr.create_instances(instance_list)
-    except BenchError as e:
-        Print.error(e)
+def _confirm(value, action):
+    if not _to_bool(value):
+        raise RuntimeError(
+            f'{action} changes billable Alibaba Cloud resources; rerun with --confirm=true'
+        )
 
 
-@task
-def destroy(ctx):
-    ''' Destroy the testbed '''
-    try:
-        InstanceManager.make().terminate_instances()
-    except BenchError as e:
-        Print.error(e)
+def _confirm_foundation(value):
+    if not _to_bool(value):
+        raise RuntimeError(
+            'aliyun-bootstrap creates persistent Alibaba Cloud network, security-group, '
+            'and key-pair resources; rerun with --confirm=true'
+        )
 
 
-@task
-def start(ctx, max=10):
-    ''' Start at most `max` machines per data center '''
-    try:
-        InstanceManager.make().start_instances(max)
-    except BenchError as e:
-        Print.error(e)
-
-
-@task
-def stop(ctx):
-    ''' Stop all machines '''
-    try:
-        InstanceManager.make().stop_instances()
-    except BenchError as e:
-        Print.error(e)
-
-
-@task
-def info(ctx):
-    ''' Display connect information about all the available machines '''
-    try:
-        InstanceManager.make().print_info()
-    except BenchError as e:
-        Print.error(e)
-
-
-@task
-def install(ctx):
-    ''' Install Go and the octopus repo on all machines '''
-    try:
-        Bench(ctx).install()
-    except BenchError as e:
-        Print.error(e)
-
-
-@task
-def remote(
-    ctx,
-    nodes='4',
+def _aliyun_cases(
+    nodes='8',
     protocols='octopus,sdumbo,dumbong,aleabft',
     batch_sizes='1000',
     aba_row_thresholds='10',
     producer_spaces='30',
+    tx_size='250',
+    faults='0',
+    duration='auto',
+    runs='1',
+    round='100',
+    log_level='3',
 ):
-    ''' Run benchmarks on AWS for multiple protocols and batch sizes '''
-    protocol_list = [p.strip() for p in protocols.split(',')]
-    batch_size_list = [int(b) for b in batch_sizes.split(',')]
-    aba_row_threshold_list = [int(a) for a in aba_row_thresholds.split(',')]
-    producer_space_list = [int(p) for p in producer_spaces.split(',')]
-    octopus_param_pairs = list(zip(aba_row_threshold_list, producer_space_list))
-
-    if len(aba_row_threshold_list) != len(producer_space_list):
-        Print.error(BenchError(
-            'Invalid octopus params',
-            ValueError('aba_row_thresholds and producer_spaces must have the same number of items'),
-        ))
-        return
-
+    node_count = int(nodes)
+    if node_count != 8:
+        raise ValueError('Alibaba Cloud WAN8 experiments require exactly 8 nodes')
+    protocol_list = _split_csv(protocols)
+    batch_size_list = _split_csv(batch_sizes, int)
+    aba_values = _split_csv(aba_row_thresholds, int)
+    producer_values = _split_csv(producer_spaces, int)
+    if len(aba_values) != len(producer_values):
+        raise ValueError(
+            'aba_row_thresholds and producer_spaces must have the same number of items'
+        )
+    raw_faults = str(faults).strip().lower()
+    fault_count = (
+        (node_count - 1) // 3
+        if raw_faults in {'auto', 'max', 'third', '1/3'}
+        else int(faults)
+    )
+    if fault_count < 0 or fault_count >= node_count:
+        raise ValueError('faults must be between 0 and 7 for WAN8')
+    cases = []
     for protocol in protocol_list:
         for batch_size in batch_size_list:
-            base_params = {
-                'nodes': [int(nodes)],
-                'tx_size': 250,
-                'faults': 0,
-                'duration': 150+batch_size/10000*100,
-                'runs': 1,
+            case_duration = (
+                int(150 + batch_size / 10000 * 100)
+                if str(duration).strip().lower() == 'auto'
+                else int(float(duration))
+            )
+            base = {
+                'nodes': [node_count],
+                'tx_size': int(tx_size),
+                'faults': fault_count,
+                'duration': case_duration,
+                'runs': int(runs),
                 'protocol': protocol,
                 'batch_size': batch_size,
-                'round': 100,
-                'log_level': 3,
+                'round': int(round),
+                'log_level': int(log_level),
             }
+            variants = list(zip(aba_values, producer_values)) if protocol == 'octopus' else [(1, 51)]
+            for aba_value, producer_value in variants:
+                case = dict(base)
+                case['aba_row_threshold'] = aba_value
+                case['producer_space'] = producer_value
+                cases.append(case)
+    return cases
 
-            if protocol == 'octopus':
-                for aba_row_threshold, producer_space in octopus_param_pairs:
-                    bench_params = dict(base_params)
-                    bench_params['aba_row_threshold'] = aba_row_threshold
-                    bench_params['producer_space'] = producer_space
-                    try:
-                        print(
-                            f'Running protocol={protocol}, batch_size={batch_size}, '
-                            f'aba_row_threshold={aba_row_threshold}, producer_space={producer_space}'
-                        )
-                        Bench(ctx).run(bench_params, debug=False)
-                    except BenchError as e:
-                        Print.error(e)
-            else:
-                try:
-                    print(f'Running protocol={protocol}, batch_size={batch_size}')
-                    Bench(ctx).run(base_params, debug=False)
-                except BenchError as e:
-                    Print.error(e)
+
+def _validate_auto_release_window(loaded, cases):
+    active_seconds = sum(case['duration'] * case['runs'] for case in cases)
+    reserve_seconds = 30 * 60
+    watchdog_seconds = loaded.instance.auto_release_minutes * 60
+    if active_seconds + reserve_seconds > watchdog_seconds:
+        required_minutes = (active_seconds + reserve_seconds + 59) // 60
+        raise ValueError(
+            'auto_release_minutes is too short for this campaign; '
+            f'use at least {required_minutes} minutes '
+            '(active runs plus a 30-minute provisioning/download reserve)'
+        )
+    return active_seconds
+
+
+def _print_hosts(hosts):
+    Print.heading(f'Campaign has {len(hosts)} Alibaba Cloud instance(s)')
+    for host in hosts:
+        print(
+            f'node{host.node_id}: {host.region_id}/{host.zone_id} '
+            f'{host.instance_id} ssh={host.ssh_ip}'
+        )
+
+
+@task(name='aliyun-doctor')
+def aliyun_doctor(ctx, settings='settings.aliyun.json'):
+    '''Validate the WAN8 settings without creating resources.'''
+    loaded = AliyunSettings.load(settings, require_complete=True)
+    Print.heading(
+        f'Valid Alibaba Cloud configuration: {len(loaded.regions)} region(s), '
+        f'{loaded.instance.type}, 100 Mbps'
+    )
+
+
+@task(name='aliyun-bootstrap')
+def aliyun_bootstrap(
+    ctx,
+    settings='settings.aliyun.json',
+    public_key='',
+    confirm='false',
+):
+    '''Idempotently prepare the free persistent foundation in all WAN8 regions.'''
+    _confirm_foundation(confirm)
+    loaded = AliyunSettings.load(settings, require_complete=False)
+    results = AliyunFoundationManager(loaded).bootstrap(settings, public_key)
+    for result in results:
+        print(
+            f'{result.region_id:<18} {result.zone_id:<18} '
+            f'vpc={result.vpc_id} vsw={result.v_switch_id} '
+            f'sg={result.security_group_id} key={result.key_pair_name}'
+        )
+
+
+@task(name='aliyun-plan')
+def aliyun_plan(
+    ctx,
+    settings='settings.aliyun.json',
+    nodes='8',
+    protocols='octopus,sdumbo,dumbong,aleabft',
+    batch_sizes='1000',
+    aba_row_thresholds='10',
+    producer_spaces='30',
+    faults='0',
+    duration='auto',
+    runs='1',
+):
+    '''Read-only stock check and campaign size estimate.'''
+    loaded = AliyunSettings.load(settings, require_complete=True)
+    cases = _aliyun_cases(
+        nodes=nodes,
+        protocols=protocols,
+        batch_sizes=batch_sizes,
+        aba_row_thresholds=aba_row_thresholds,
+        producer_spaces=producer_spaces,
+        faults=faults,
+        duration=duration,
+        runs=runs,
+    )
+    plans = AliyunInstanceManager(loaded).plan()
+    for plan in plans:
+        state = 'available' if plan.available else 'UNAVAILABLE'
+        print(
+            f'{plan.region_id:<18} {plan.zone_id:<18} {state:<12} '
+            f'{plan.instance_type} image={plan.image_id}'
+        )
+    unavailable = [plan.region_id for plan in plans if not plan.available]
+    if unavailable:
+        raise RuntimeError('instance type unavailable in: ' + ', '.join(unavailable))
+    active_seconds = sum(case['duration'] * case['runs'] for case in cases)
+    node_count = int(nodes)
+    max_egress_gb = node_count * active_seconds * 100_000_000 / 8 / 1_000_000_000
+    Print.heading(
+        f'{len(cases)} case(s), {active_seconds}s active time, '
+        f'{node_count * active_seconds / 3600:.2f} instance-hours active, '
+        f'{max_egress_gb:.2f} GB maximum egress at sustained 100 Mbps'
+    )
+
+
+@task(name='aliyun-create')
+def aliyun_create(
+    ctx,
+    campaign,
+    settings='settings.aliyun.json',
+    instances_per_region='1',
+    confirm='false',
+):
+    '''Create one tagged pay-as-you-go testbed in parallel across all regions.'''
+    _confirm(confirm, 'aliyun-create')
+    loaded = AliyunSettings.load(settings, require_complete=True)
+    hosts, _ = AliyunInstanceManager(loaded).create_campaign(
+        campaign, instances_per_region=int(instances_per_region)
+    )
+    _print_hosts(hosts)
+
+
+@task(name='aliyun-info')
+def aliyun_info(ctx, campaign, settings='settings.aliyun.json'):
+    '''Show all instances belonging to one exact campaign tag.'''
+    loaded = AliyunSettings.load(settings, require_complete=True)
+    _print_hosts(AliyunInstanceManager(loaded).hosts(campaign))
+
+
+@task(name='aliyun-destroy')
+def aliyun_destroy(ctx, campaign, settings='settings.aliyun.json', confirm='false'):
+    '''Release only instances matching the exact project and campaign tags.'''
+    _confirm(confirm, 'aliyun-destroy')
+    loaded = AliyunSettings.load(settings, require_complete=True)
+    released = AliyunInstanceManager(loaded).terminate_campaign(campaign)
+    Print.heading(f'Released Alibaba Cloud campaign {campaign}: {released}')
+
+
+@task(name='aliyun-stop')
+def aliyun_stop(ctx, campaign, settings='settings.aliyun.json', confirm='false'):
+    '''Stop a campaign in economical mode; disks continue to incur charges.'''
+    _confirm(confirm, 'aliyun-stop')
+    loaded = AliyunSettings.load(settings, require_complete=True)
+    print(AliyunInstanceManager(loaded).stop_campaign(campaign))
+
+
+@task(name='aliyun-start')
+def aliyun_start(ctx, campaign, settings='settings.aliyun.json', confirm='false'):
+    '''Start an economically stopped campaign.'''
+    _confirm(confirm, 'aliyun-start')
+    loaded = AliyunSettings.load(settings, require_complete=True)
+    print(AliyunInstanceManager(loaded).start_campaign(campaign))
+
+
+def _run_aliyun_existing(loaded, campaign, cases, creation_info=None, prebuilt=None):
+    manager = AliyunInstanceManager(loaded)
+    hosts = manager.hosts(campaign)
+    if not hosts:
+        raise RuntimeError(f'no running instances found for campaign {campaign}')
+    runner = WanRunner(loaded, campaign, hosts)
+    build_info = prebuilt or runner.build_before_instances()
+    completed = []
+    try:
+        runner.connect_all()
+        runner.upload_bundle()
+        prepared = runner.prepare_cases(cases)
+        clocks = runner.verify_clock_sync()
+        runner.write_campaign_manifest(cases, clocks, build_info, creation_info)
+        runner.probe_topology('pre')
+        completed = runner.run_cases(prepared)
+        runner.probe_topology('post')
+    finally:
+        runner.close()
+    return runner, completed
+
+
+@task(name='aliyun-remote')
+def aliyun_remote(
+    ctx,
+    campaign,
+    settings='settings.aliyun.json',
+    nodes='8',
+    protocols='octopus,sdumbo,dumbong,aleabft',
+    batch_sizes='1000',
+    aba_row_thresholds='10',
+    producer_spaces='30',
+    faults='0',
+    duration='auto',
+    runs='1',
+):
+    '''Run on an existing campaign without changing instance lifecycle.'''
+    loaded = AliyunSettings.load(settings, require_complete=True)
+    cases = _aliyun_cases(
+        nodes=nodes,
+        protocols=protocols,
+        batch_sizes=batch_sizes,
+        aba_row_thresholds=aba_row_thresholds,
+        producer_spaces=producer_spaces,
+        faults=faults,
+        duration=duration,
+        runs=runs,
+    )
+    runner, completed = _run_aliyun_existing(loaded, campaign, cases)
+    for result in runner.parse_downloaded(completed):
+        print(result)
+
+
+@task(name='aliyun-campaign')
+def aliyun_campaign(
+    ctx,
+    campaign,
+    settings='settings.aliyun.json',
+    nodes='8',
+    protocols='octopus,sdumbo,dumbong,aleabft',
+    batch_sizes='1000',
+    aba_row_thresholds='10',
+    producer_spaces='30',
+    faults='0',
+    duration='auto',
+    runs='1',
+    confirm='false',
+):
+    '''Build locally, create WAN8, run, download, release, and only then parse.'''
+    _confirm(confirm, 'aliyun-campaign')
+    loaded = AliyunSettings.load(settings, require_complete=True)
+    cases = _aliyun_cases(
+        nodes=nodes,
+        protocols=protocols,
+        batch_sizes=batch_sizes,
+        aba_row_thresholds=aba_row_thresholds,
+        producer_spaces=producer_spaces,
+        faults=faults,
+        duration=duration,
+        runs=runs,
+    )
+    _validate_auto_release_window(loaded, cases)
+    manager = AliyunInstanceManager(loaded)
+    runner = WanRunner(loaded, campaign, [])
+    build_info = runner.build_before_instances()
+    hosts = []
+    completed = []
+    try:
+        hosts, creation = manager.create_campaign(campaign, instances_per_region=1)
+        runner.set_hosts(hosts)
+        runner.connect_all()
+        runner.upload_bundle()
+        prepared = runner.prepare_cases(cases)
+        clocks = runner.verify_clock_sync()
+        runner.write_campaign_manifest(cases, clocks, build_info, creation)
+        runner.probe_topology('pre')
+        completed = runner.run_cases(prepared)
+        runner.probe_topology('post')
+    finally:
+        runner.close()
+        if hosts:
+            manager.terminate_campaign(campaign)
+    for result in runner.parse_downloaded(completed):
+        print(result)
 
 
 @task
 def plot(ctx):
-    ''' Plot performance using the logs generated by "fab remote" '''
+    ''' Plot performance using the legacy local result layout. '''
     plot_params = {
         'nodes': [10, 20, 50],
         'tx_size': 250,
@@ -353,15 +567,6 @@ def plot(ctx):
         Ploter.plot(plot_params)
     except PlotError as e:
         Print.error(BenchError('Failed to plot performance', e))
-
-
-@task
-def kill(ctx):
-    ''' Stop execution on all machines '''
-    try:
-        Bench(ctx).kill()
-    except BenchError as e:
-        Print.error(e)
 
 
 @task

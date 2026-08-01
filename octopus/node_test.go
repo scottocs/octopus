@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/go-hclog"
+	"github.com/scottocs/octopus/broadcast_primitive/aba"
+	"github.com/scottocs/octopus/common/base"
 	"github.com/scottocs/octopus/common/testutil"
 	"github.com/scottocs/octopus/config"
 	"github.com/scottocs/octopus/sign"
@@ -102,6 +105,206 @@ func cleanupOctopus(nodes []*Node) {
 	}
 }
 
+func newRowConsensusTestNode(nodeNum, rowThreshold int) *Node {
+	return &Node{
+		BaseNode: &base.BaseNode{
+			NodeNum:   nodeNum,
+			QuorumNum: nodeNum - (nodeNum-1)/3,
+			Logger:    hclog.NewNullLogger(),
+		},
+		abaRowThreshold: rowThreshold,
+		ledger:          base.NewCommonLedger(),
+		pendingBlocks:   make(map[uint64]map[uint64]*Block),
+		resolvedBlocks:  make(map[uint64]uint8),
+		producerSpace:   uint64(rowThreshold + 1),
+		roundNumber:     100,
+		nextHeight:      make(chan uint64, 1),
+		stats:           base.NewStatistics(),
+		abaStarted:      make(map[uint64]bool),
+	}
+}
+
+func addTestRQC(node *Node, epoch, proposerID uint64) {
+	if node.pendingBlocks[epoch] == nil {
+		node.pendingBlocks[epoch] = make(map[uint64]*Block)
+	}
+	node.pendingBlocks[epoch][proposerID] = &Block{
+		ProposerID:  proposerID,
+		Epoch:       epoch,
+		BlockStatus: UnresolvedRQC,
+		Timestamp:   1,
+	}
+}
+
+func TestCollectABATriggerRequestsLockedStartsOptimisticRoot(t *testing.T) {
+	node := newRowConsensusTestNode(4, 3)
+	for epoch := uint64(0); epoch < 3; epoch++ {
+		for proposerID := uint64(0); proposerID < 4; proposerID++ {
+			addTestRQC(node, epoch, proposerID)
+		}
+	}
+
+	requests := node.collectABATriggerRequestsLocked(2)
+	if len(requests) != 1 {
+		t.Fatalf("expected one root ABA request, got %d", len(requests))
+	}
+	request := requests[0]
+	if request.instanceHeight != 0 || request.start != 0 || request.end != 11 || !request.value {
+		t.Fatalf("unexpected optimistic root request: %+v", request)
+	}
+	for dataSN := uint64(0); dataSN <= 11; dataSN++ {
+		if !node.abaStarted[dataSN] {
+			t.Fatalf("root request did not mark dataSN %d as started", dataSN)
+		}
+	}
+	if duplicate := node.collectABATriggerRequestsLocked(2); len(duplicate) != 0 {
+		t.Fatalf("expected duplicate root trigger to be suppressed, got %+v", duplicate)
+	}
+}
+
+func TestCollectABATriggerRequestsLockedUsesLookAheadQuorum(t *testing.T) {
+	node := newRowConsensusTestNode(4, 3)
+	for epoch := uint64(3); epoch < 6; epoch++ {
+		for proposerID := uint64(0); proposerID < 3; proposerID++ {
+			addTestRQC(node, epoch, proposerID)
+		}
+	}
+
+	requests := node.collectABATriggerRequestsLocked(5)
+	if len(requests) != 1 {
+		t.Fatalf("expected one previous-batch root request, got %d", len(requests))
+	}
+	request := requests[0]
+	if request.instanceHeight != 0 || request.start != 0 || request.end != 11 || request.value {
+		t.Fatalf("unexpected look-ahead root request: %+v", request)
+	}
+}
+
+func TestRowRequestsForFailedRootBatch(t *testing.T) {
+	node := newRowConsensusTestNode(4, 3)
+	for epoch := uint64(0); epoch < 3; epoch++ {
+		addTestRQC(node, epoch, 0)
+	}
+	addTestRQC(node, 0, 2)
+
+	requests := node.rowRequestsForRootBatch(0, 11)
+	if len(requests) != 4 {
+		t.Fatalf("expected four row requests, got %d", len(requests))
+	}
+	wantStarts := []uint64{0, 1, 2, 3}
+	wantEnds := []uint64{8, 9, 10, 11}
+	for i, request := range requests {
+		if request.instanceHeight != wantStarts[i] || request.start != wantStarts[i] || request.end != wantEnds[i] {
+			t.Errorf("row %d has unexpected range: %+v", i, request)
+		}
+		wantValue := i == 0
+		if request.value != wantValue {
+			t.Errorf("row %d value = %t, want %t", i, request.value, wantValue)
+		}
+	}
+}
+
+func TestRefineFailedRowSegmentByColumn(t *testing.T) {
+	node := newRowConsensusTestNode(4, 4)
+	addTestRQC(node, 0, 1)
+	addTestRQC(node, 1, 1)
+
+	requests := node.refineRowSegmentRequests(1, 13)
+	if len(requests) != 2 {
+		t.Fatalf("expected two child row requests, got %d", len(requests))
+	}
+	if requests[0].start != 1 || requests[0].end != 5 || !requests[0].value {
+		t.Fatalf("unexpected left child: %+v", requests[0])
+	}
+	if requests[1].start != 9 || requests[1].end != 13 || requests[1].value {
+		t.Fatalf("unexpected right child: %+v", requests[1])
+	}
+	if requests := node.refineRowSegmentRequests(1, 1); len(requests) != 0 {
+		t.Fatalf("singleton must not be refined, got %+v", requests)
+	}
+}
+
+func TestABATrueDecisionUsesRootAndRowLayouts(t *testing.T) {
+	t.Run("root batch", func(t *testing.T) {
+		node := newRowConsensusTestNode(4, 2)
+		for epoch := uint64(0); epoch < 2; epoch++ {
+			for proposerID := uint64(0); proposerID < 4; proposerID++ {
+				addTestRQC(node, epoch, proposerID)
+			}
+		}
+
+		node.onABADecided(aba.Decision{Start: 0, End: 7, Value: true})
+		for epoch := uint64(0); epoch < 2; epoch++ {
+			for proposerID := uint64(0); proposerID < 4; proposerID++ {
+				if got := node.ledger.BlockStatus[epoch][proposerID]; got != ResolvedRQC {
+					t.Errorf("block (%d,%d) status = %d, want RQC", epoch, proposerID, got)
+				}
+			}
+		}
+	})
+
+	t.Run("row segment", func(t *testing.T) {
+		node := newRowConsensusTestNode(4, 3)
+		for epoch := uint64(0); epoch < 3; epoch++ {
+			addTestRQC(node, epoch, 2)
+			addTestRQC(node, epoch, 3)
+		}
+
+		node.onABADecided(aba.Decision{Start: 2, End: 10, Value: true})
+		if node.consumerView != 0 {
+			t.Fatalf("out-of-order row advanced view to %d, want 0", node.consumerView)
+		}
+		for epoch := uint64(0); epoch < 3; epoch++ {
+			if _, committed := node.ledger.BlockStatus[epoch][2]; committed {
+				t.Errorf("row decision committed (%d,2) before preceding dataSNs", epoch)
+			}
+		}
+
+		node.markBlockAsDQC(0)
+		node.markBlockAsDQC(1)
+		if node.consumerView != 3 {
+			t.Fatalf("view = %d after resolving dataSNs 0 and 1, want 3", node.consumerView)
+		}
+		if got := node.ledger.BlockStatus[0][2]; got != ResolvedRQC {
+			t.Errorf("row block (0,2) status = %d, want RQC", got)
+		}
+		if _, committed := node.ledger.BlockStatus[1][2]; committed {
+			t.Error("future row block (1,2) committed across unresolved dataSN 3")
+		}
+	})
+}
+
+func TestAdvanceViewCommitsOutOfOrderBatchesAsOnePrefix(t *testing.T) {
+	node := newRowConsensusTestNode(4, 1)
+	for epoch := uint64(0); epoch < 2; epoch++ {
+		for proposerID := uint64(0); proposerID < 4; proposerID++ {
+			addTestRQC(node, epoch, proposerID)
+		}
+	}
+
+	// Resolve the second column first. It must remain internal to the consumer.
+	node.onABADecided(aba.Decision{Start: 4, End: 7, Value: true})
+	if node.consumerView != 0 || len(node.ledger.Blocks) != 0 {
+		t.Fatalf("future batch became visible: view=%d ledger=%v", node.consumerView, node.ledger.Blocks)
+	}
+
+	// Resolving the missing prefix releases both columns in strict dataSN order.
+	node.onABADecided(aba.Decision{Start: 0, End: 3, Value: true})
+	if node.consumerView != 8 {
+		t.Fatalf("view = %d, want 8", node.consumerView)
+	}
+	if node.ledger.H != 2 {
+		t.Fatalf("ledger column height = %d, want 2", node.ledger.H)
+	}
+	for epoch := uint64(0); epoch < 2; epoch++ {
+		for proposerID := uint64(0); proposerID < 4; proposerID++ {
+			if got := node.ledger.BlockStatus[epoch][proposerID]; got != ResolvedRQC {
+				t.Errorf("block (%d,%d) status = %d, want RQC", epoch, proposerID, got)
+			}
+		}
+	}
+}
+
 func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 	txSize := 200                         // Size of each transaction in bytes
 	batchSize := 1000                     // Number of transactions per block
@@ -137,6 +340,32 @@ func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 		if !faulty[i] {
 			<-nodes[i].statisticsFinish
 		}
+	}
+
+	// Statistics may be calculated before every out-of-order ABA result has become
+	// deliverable. Wait explicitly for the complete consecutive consumer prefix so
+	// this test verifies AdvanceView rather than only an intermediate commit count.
+	expectedConsumerView := uint64(rounds * n)
+	viewDeadline := time.Now().Add(30 * time.Second)
+	for {
+		allAdvanced := true
+		views := make(map[int]uint64)
+		for i := 0; i < n; i++ {
+			if faulty[i] {
+				continue
+			}
+			nodes[i].Lock.RLock()
+			views[i] = nodes[i].consumerView
+			allAdvanced = allAdvanced && nodes[i].consumerView >= expectedConsumerView
+			nodes[i].Lock.RUnlock()
+		}
+		if allAdvanced {
+			break
+		}
+		if time.Now().After(viewDeadline) {
+			t.Fatalf("consumer views did not reach %d: %v", expectedConsumerView, views)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 
 	// Create stats directory if it doesn't exist

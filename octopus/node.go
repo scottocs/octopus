@@ -17,10 +17,12 @@ type Node struct {
 	*base.BaseNode // Embedded base node with common fields
 
 	useThresholdCrypto bool // whether to use threshold crypto
-	abaRowThreshold    int  // number of consecutive rows that must be full before triggering ABA
+	abaRowThreshold    int  // number of consecutive columns covered by one root ABA batch
 
 	ledger                     *Ledger
 	pendingBlocks              map[uint64]map[uint64]*Block // map from block height k to proposer i to block
+	resolvedBlocks             map[uint64]uint8             // decided status by dataSN, pending ordered delivery
+	consumerView               uint64                       // length of the consecutively delivered dataSN prefix
 	blockSend                  map[uint64]map[uint64]bool   // mark whether have sent pending block at height k from proposer i
 	producerSpace              uint64                       // the maximum space that producer can use to generate new blocks
 	producerBroadcastCurHeight uint64                       // the current height up to which producer will broadcast blocks
@@ -40,11 +42,12 @@ type Node struct {
 	cbcLock      sync.RWMutex
 	cbcListeners map[uint64]bool // track if listener is started
 
-	// ABA instances (one per block height)
+	// ABA containers keyed by the first dataSN of a root batch or row segment.
+	// Each container may host multiple [start,end] refinement instances.
 	abaInstances map[uint64]*aba.AsynchronousBinaryAgreement
 	abaLock      sync.RWMutex
 	abaListeners map[uint64]bool // track if listener is started
-	abaStarted   map[uint64]bool // track if ABA has been started for this dataSN
+	abaStarted   map[uint64]bool // track blocks whose root batch ABA has been started
 }
 
 func NewNode(conf *config.Config, producerSpace uint64) *Node {
@@ -78,12 +81,14 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 	n := Node{
 		BaseNode:           baseNode,
 		useThresholdCrypto: conf.UseThresholdCrypto,
-		abaRowThreshold:    1, // default to 1 (single row)
+		abaRowThreshold:    1, // default to one column per root batch
 	}
 
 	// Initialize protocol-specific fields
 	n.ledger = base.NewCommonLedger()
 	n.pendingBlocks = make(map[uint64]map[uint64]*Block)
+	n.resolvedBlocks = make(map[uint64]uint8)
+	n.consumerView = 0
 	n.blockSend = make(map[uint64]map[uint64]bool)
 	n.producerSpace = producerSpace
 	n.producerBroadcastCurHeight = 0
@@ -289,11 +294,6 @@ func (n *Node) commitBlockLocked(height uint64, block *Block) {
 		n.ledger.HList[proposerID] = height + 1
 	}
 
-	// Update global height
-	if n.ledger.H < height+1 {
-		n.ledger.H = height + 1
-	}
-
 	// Record commit metrics if block has valid timestamp
 	if block.Timestamp > 0 {
 		commitAt := time.Now().UnixNano()
@@ -349,12 +349,12 @@ func (n *Node) getOrCreateCBCInstance(height uint64) *cbc.ConsistentBroadcaster 
 	return inst
 }
 
-// getOrCreateABAInstance returns or creates an ABA instance for the given block height
-func (n *Node) getOrCreateABAInstance(height uint64) *aba.AsynchronousBinaryAgreement {
+// getOrCreateABAInstance returns or creates an ABA container keyed by the range's first dataSN.
+func (n *Node) getOrCreateABAInstance(abaKey uint64) *aba.AsynchronousBinaryAgreement {
 	n.abaLock.Lock()
 	defer n.abaLock.Unlock()
 
-	if inst, exists := n.abaInstances[height]; exists {
+	if inst, exists := n.abaInstances[abaKey]; exists {
 		return inst
 	}
 
@@ -369,7 +369,7 @@ func (n *Node) getOrCreateABAInstance(height uint64) *aba.AsynchronousBinaryAgre
 	// Create ABA instance
 	inst := aba.NewABA(
 		n.Name,
-		"Octopus-r"+strconv.FormatUint(height, 10)+"-aba-"+n.Name,
+		"Octopus-r"+strconv.FormatUint(abaKey, 10)+"-aba-"+n.Name,
 		local,
 		n.ClusterAddr,
 		n.ClusterPort,
@@ -382,12 +382,12 @@ func (n *Node) getOrCreateABAInstance(height uint64) *aba.AsynchronousBinaryAgre
 		n.useThresholdCrypto,
 	)
 
-	n.abaInstances[height] = inst
+	n.abaInstances[abaKey] = inst
 
 	// Start listener for this instance
-	if !n.abaListeners[height] {
-		n.abaListeners[height] = true
-		go n.startABAListener(height, inst)
+	if !n.abaListeners[abaKey] {
+		n.abaListeners[abaKey] = true
+		go n.startABAListener(abaKey, inst)
 	}
 
 	return inst
@@ -419,7 +419,8 @@ func (n *Node) StatisticsFinish() chan bool {
 	return n.statisticsFinish
 }
 
-// SetAbaRowThreshold sets the ABA row threshold
+// SetAbaRowThreshold sets the number of columns covered by one root ABA batch.
+// The method keeps the historical configuration name for compatibility.
 func (n *Node) SetAbaRowThreshold(threshold int) {
 	n.abaRowThreshold = threshold
 }

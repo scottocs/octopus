@@ -1,0 +1,96 @@
+{
+  "project_tag": "octopus",
+  "credentials_file": "C:/Users/yourname/.ssh/aliyun-application-user.txt",
+  "p2p_port": 9000,
+  "ssh": {
+    "user": "root",
+    "key_name": "octopus-bench",
+    "key_path": "C:/Users/yourname/.ssh/aliyun-octopus",
+    "controller_cidr": "203.0.113.10/32",
+    "connect_timeout_seconds": 30
+  },
+  "instance": {
+    "type": "ecs.c9i.large",
+    "charge_type": "PostPaid",
+    "internet_charge_type": "PayByTraffic",
+    "internet_max_bandwidth_out_mbps": 100,
+    "system_disk_category": "cloud_essd_entry",
+    "system_disk_gib": 20,
+    "image_name_pattern": "ubuntu_22_04_x64*",
+    "auto_release_minutes": 120,
+    "spot_strategy": "NoSpot",
+    "spot_duration": 0
+  },
+  "runtime": {
+    "resource_sample_interval_seconds": 1.0,
+    "synchronized_start_delay_seconds": 12,
+    "max_parallelism": 16,
+    "output_root": "download/aliyun"
+  },
+  "regions": [
+    {
+      "id": "us-east-1",
+      "name": "US (Virginia)",
+      "zone_id": "",
+      "vpc_id": "",
+      "v_switch_id": "",
+      "security_group_id": ""
+    },
+    {
+      "id": "us-west-1",
+      "name": "US (Silicon Valley)",
+      "zone_id": "",
+      "vpc_id": "",
+      "v_switch_id": "",
+      "security_group_id": ""
+    },
+    {
+      "id": "eu-central-1",
+      "name": "Germany (Frankfurt)",
+      "zone_id": "",
+      "vpc_id": "",
+      "v_switch_id": "",
+      "security_group_id": ""
+    },
+    {
+      "id": "me-east-1",
+      "name": "UAE (Dubai)",
+      "zone_id": "",
+      "vpc_id": "",
+      "v_switch_id": "",
+      "security_group_id": ""
+    },
+    {
+      "id": "ap-northeast-1",
+      "name": "Japan (Tokyo)",
+      "zone_id": "",
+      "vpc_id": "",
+      "v_switch_id": "",
+      "security_group_id": ""
+    },
+    {
+      "id": "cn-hongkong",
+      "name": "China (Hong Kong)",
+      "zone_id": "",
+      "vpc_id": "",
+      "v_switch_id": "",
+      "security_group_id": ""
+    },
+    {
+      "id": "ap-southeast-1",
+      "name": "Singapore",
+      "zone_id": "",
+      "vpc_id": "",
+      "v_switch_id": "",
+      "security_group_id": ""
+    },
+    {
+      "id": "ap-southeast-5",
+      "name": "Indonesia (Jakarta)",
+      "zone_id": "",
+      "vpc_id": "",
+      "v_switch_id": "",
+      "security_group_id": ""
+    }
+  ]
+}

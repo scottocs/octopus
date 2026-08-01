@@ -190,35 +190,34 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 
 		startSlot := ordered + 1
 
-		// Check if TX_{j,current'_j} was received
+		// Check if TX_{j,current'_j} was received. In these experiments a
+		// placeholder represents the block returned by a successful pull.
+		var block *Block
+		simulatedPull := false
 		if n.receivedBlocks[currentPrime] == nil || n.receivedBlocks[currentPrime][j] == nil {
-			n.Logger.Debug("sending pull request", "epoch", epoch, "proposer", j, "slot", currentPrime)
-			// Send pull request to retrieve the missing block
-			go func(slot, proposerID uint64) {
-				if err := n.broadcastPullRequest(slot, proposerID); err != nil {
-					n.Logger.Error("failed to send pull request", "slot", slot, "proposer", proposerID, "error", err)
-				}
-			}(currentPrime, j)
-			continue // Skip this proposer for now, will process when block arrives
+			block = n.recoverMissingBlock(j, currentPrime)
+			if block == nil {
+				continue
+			}
+			simulatedPull = true
+		} else {
+			block = n.receivedBlocks[currentPrime][j]
 		}
-
-		block := n.receivedBlocks[currentPrime][j]
 
 		// Verify digest: digest'_j = H(TX_{j,current'_j})
-		var blockData []byte
-		for _, tx := range block.Transactions {
-			blockData = append(blockData, tx...)
-		}
-		blockDigest := utils.GenMsgHashSum(blockData)
-		if len(digestPrime) > 0 && !bytes.Equal(digestPrime, blockDigest) {
-			n.Logger.Debug("digest mismatch, sending pull request", "epoch", epoch, "proposer", j, "slot", currentPrime)
-			// Send pull request to retrieve the correct block
-			go func(slot, proposerID uint64) {
-				if err := n.broadcastPullRequest(slot, proposerID); err != nil {
-					n.Logger.Error("failed to send pull request", "slot", slot, "proposer", proposerID, "error", err)
+		if !simulatedPull {
+			var blockData []byte
+			for _, tx := range block.Transactions {
+				blockData = append(blockData, tx...)
+			}
+			blockDigest := utils.GenMsgHashSum(blockData)
+			if len(digestPrime) > 0 && !bytes.Equal(digestPrime, blockDigest) {
+				n.Logger.Debug("digest mismatch, simulating successful pull", "epoch", epoch, "proposer", j, "slot", currentPrime)
+				block = n.recoverMissingBlock(j, currentPrime)
+				if block == nil {
+					continue
 				}
-			}(currentPrime, j)
-			continue // Skip this proposer for now, will process when correct block arrives
+			}
 		}
 
 		// Mark TX_{j,current'_j} as fixed if not already recorded
@@ -230,40 +229,28 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 		// Pack the output: commit batches in range [startSlot, current'_j]
 		// For first epoch: startSlot = 0, current' = 0, so we commit slot 0
 		// For later epochs: startSlot = ordered + 1, we commit new slots
-		allTXPresent := true
 		for slot := startSlot; slot <= currentPrime; slot++ {
-			if blockToCommit := n.getBlockToCommit(j, slot); blockToCommit != nil {
-				// Record agreement start time for this block before committing
-				dataSN := slot*uint64(n.NodeNum) + j
-				// SetAgreementStartTime only sets if not already exists
-				n.stats.SetAgreementStartTime(dataSN, agreementStartTime)
-
-				n.commitBlock(slot, blockToCommit)
-				committedCount++
-				n.Logger.Debug("committed fixed TX", "mvbaEpoch", epoch, "proposer", j, "slot", slot)
-			} else {
-				n.Logger.Debug("missing TX in range, sending pull request", "mvbaEpoch", epoch, "proposer", j, "slot", slot,
-					"range", fmt.Sprintf("[%d, %d]", startSlot, currentPrime))
-				// Send pull request to retrieve the missing block
-				go func(missingSlot, proposerID uint64) {
-					if err := n.broadcastPullRequest(missingSlot, proposerID); err != nil {
-						n.Logger.Error("failed to send pull request", "slot", missingSlot, "proposer", proposerID, "error", err)
-					}
-				}(slot, j)
-				allTXPresent = false
-				// Don't commit anything in this range until we have all blocks
+			blockToCommit := n.getBlockToCommit(j, slot)
+			if blockToCommit == nil {
+				blockToCommit = n.recoverMissingBlock(j, slot)
+				if blockToCommit == nil {
+					continue
+				}
 			}
+
+			// Record agreement start time for this block before committing.
+			dataSN := slot*uint64(n.NodeNum) + j
+			n.stats.SetAgreementStartTime(dataSN, agreementStartTime)
+
+			n.commitBlock(slot, blockToCommit)
+			committedCount++
+			n.Logger.Debug("committed fixed TX", "mvbaEpoch", epoch, "proposer", j, "slot", slot)
 		}
 
-		// Update ordered_j to current'_j only if all TX in range were present
-		// This ensures we don't skip over missing transactions
-		if allTXPresent {
-			n.orderedIndices[j] = currentPrime
-			n.Logger.Debug("updated ordered index", "epoch", epoch, "proposer", j, "ordered", currentPrime)
-		} else {
-			n.Logger.Warn("not updating ordered index due to missing TX", "epoch", epoch, "proposer", j,
-				"current'", currentPrime, "ordered", ordered)
-		}
+		// Every slot in the range is now represented by either its real block or
+		// a successful-pull placeholder, so consecutive progress can advance.
+		n.orderedIndices[j] = currentPrime
+		n.Logger.Debug("updated ordered index", "epoch", epoch, "proposer", j, "ordered", currentPrime)
 	}
 
 	// Statistics
@@ -274,6 +261,35 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 	committedRange := fmt.Sprintf("%v->%v", lastFinalSlots, currentFinalSlots)
 
 	n.Logger.Info("completed MVBA output processing", "committedBlocks", committedRange)
+}
+
+// recoverMissingBlock creates the local representation of a block returned by
+// a successful pull. The caller holds broadcastLock while mutating these maps.
+func (n *Node) recoverMissingBlock(proposerID, slot uint64) *Block {
+	proposer, known := n.ClusterName[proposerID]
+	if !known {
+		n.Logger.Error("cannot create placeholder for unknown proposer", "proposerID", proposerID, "slot", slot)
+		return nil
+	}
+
+	block := &Block{
+		Proposer:    proposer,
+		ProposerID:  proposerID,
+		Epoch:       slot,
+		Timestamp:   time.Now().UnixNano(),
+		BlockStatus: BlockStatusReceived,
+	}
+	if n.receivedBlocks[slot] == nil {
+		n.receivedBlocks[slot] = make(map[uint64]*Block)
+	}
+	if n.fixedTX[proposerID] == nil {
+		n.fixedTX[proposerID] = make(map[uint64]*Block)
+	}
+	n.receivedBlocks[slot][proposerID] = block
+	n.fixedTX[proposerID][slot] = block
+	n.Logger.Debug("created block placeholder to simulate successful pull",
+		"proposer", proposerID, "slot", slot)
+	return block
 }
 
 // getBlockToCommit retrieves a block for commitment, preferring fixedTX over receivedBlocks

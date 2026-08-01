@@ -1,4 +1,8 @@
-boto3>=1.26.0
+alibabacloud-ecs20140526>=4.2.0
+alibabacloud-vpc20160428>=7.1.4
+alibabacloud-credentials>=1.0.0
+alibabacloud-tea-openapi>=0.3.13
 fabric==3.2.2
 matplotlib==3.9.4
 pyyaml>=6.0
+pytest>=8.0
