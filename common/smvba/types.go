@@ -1,5 +1,7 @@
 package smvba
 
+import "sync"
+
 // MVBAStatus indicates the current stage of an SMVBA instance
 type MVBAStatus int
 
@@ -156,6 +158,10 @@ type MVBAInstanceInterface interface {
 	// Original Wi data
 	GetOriginalWiData() []byte
 	SetOriginalWiData(data []byte)
+
+	// Lifetime management for per-epoch listener goroutines.
+	Done() <-chan struct{}
+	IsRetired() bool
 }
 
 // ============================================================================
@@ -241,6 +247,9 @@ type BaseMVBAInstance struct {
 
 	// PB2 started flag (independent of status to avoid race condition)
 	PB2Started bool
+
+	done     chan struct{}
+	doneOnce sync.Once
 }
 
 // NewBaseMVBAInstance creates a new BaseMVBAInstance with initialized maps
@@ -257,7 +266,44 @@ func NewBaseMVBAInstance(id uint64) *BaseMVBAInstance {
 		VoteReceived:     make(map[string]*VOTEMsg),
 		Stage2Shares:     make(map[string][]byte),
 		HaltReceived:     make(map[string]*HALTMsg),
+		done:             make(chan struct{}),
 	}
+}
+
+// Done is closed when the enclosing protocol has committed or abandoned this
+// MVBA epoch, allowing PB/LE listener goroutines to terminate.
+func (b *BaseMVBAInstance) Done() <-chan struct{} { return b.done }
+
+func (b *BaseMVBAInstance) IsRetired() bool {
+	select {
+	case <-b.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// Retire releases all message payloads while leaving fresh empty maps so an
+// already-running late handler cannot panic before it observes Done().
+func (b *BaseMVBAInstance) Retire() {
+	b.doneOnce.Do(func() {
+		close(b.done)
+		b.CurrentViewInput = nil
+		b.OriginalWiData = nil
+		b.LockedValue = nil
+		b.LockedSigma1 = nil
+		b.DecidedValue = nil
+		b.DecidedSigma2 = nil
+		b.PB1ValueReceived = make(map[string]bool)
+		b.PB1Values = make(map[string][]byte)
+		b.PB2ValueReceived = make(map[string]*FINISHMsg)
+		b.PB2LockReceived = make(map[string]bool)
+		b.DoneReceived = make(map[string]bool)
+		b.PrevoteReceived = make(map[string]*PREVOTEMsg)
+		b.VoteReceived = make(map[string]*VOTEMsg)
+		b.Stage2Shares = make(map[string][]byte)
+		b.HaltReceived = make(map[string]*HALTMsg)
+	})
 }
 
 // ============================================================================

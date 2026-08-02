@@ -42,6 +42,7 @@ by the Msg data and signature data.
 type NetworkTransport struct {
 	connPool     map[string][]*NetConn
 	connPoolLock sync.Mutex
+	dialLocks    sync.Map // target -> *sync.Mutex; dialing one peer must not block other peers
 	maxPool      int
 
 	msgCh chan MsgWithSig // msgCh is used to transfer data between NetworkTransport and outer variable (e.g., Node)
@@ -258,17 +259,37 @@ func (n *NetworkTransport) dialConn(target string) (*NetConn, error) {
 	return netC, nil
 }
 
-// GetConn returns an idle connection. If there is no one, dial a new connection.
-func (n *NetworkTransport) GetConn(target string) (*NetConn, error) {
+func (n *NetworkTransport) takeIdleConn(target string) *NetConn {
 	n.connPoolLock.Lock()
 	defer n.connPoolLock.Unlock()
-	// Check for an exiting conn
+
 	netConns, ok := n.connPool[target]
 	if ok && len(netConns) > 0 {
-		var netC *NetConn
 		num := len(netConns)
-		netC, netConns[num-1] = netConns[num-1], nil
+		netC := netConns[num-1]
+		netConns[num-1] = nil
 		n.connPool[target] = netConns[:num-1]
+		return netC
+	}
+	return nil
+}
+
+// GetConn returns an idle connection or dials a new one. Dialing is serialized
+// per target, but never while connPoolLock is held: a slow inter-region TCP
+// handshake must not block pooled traffic to every other peer.
+func (n *NetworkTransport) GetConn(target string) (*NetConn, error) {
+	if netC := n.takeIdleConn(target); netC != nil {
+		return netC, nil
+	}
+
+	lockValue, _ := n.dialLocks.LoadOrStore(target, &sync.Mutex{})
+	targetDialLock := lockValue.(*sync.Mutex)
+	targetDialLock.Lock()
+	defer targetDialLock.Unlock()
+
+	// A connection may have been returned while this caller waited for another
+	// dial to finish, so check the pool again before opening a new socket.
+	if netC := n.takeIdleConn(target); netC != nil {
 		return netC, nil
 	}
 

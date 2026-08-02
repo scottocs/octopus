@@ -3,11 +3,13 @@ package smvba
 import (
 	"crypto/ed25519"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/scottocs/octopus/broadcast_primitive/le"
 	"github.com/scottocs/octopus/broadcast_primitive/pb"
+	"github.com/scottocs/octopus/conn"
 )
 
 type testProtocol struct {
@@ -39,8 +41,8 @@ func (l *noopLogger) Error(msg string, keysAndValues ...interface{}) {}
 type testState struct {
 	lock       sync.RWMutex
 	mvba       *BaseMVBAInstance
-	haltCount  int
-	finishSent int
+	haltCount  atomic.Int32
+	finishSent atomic.Int32
 }
 
 func newTestManager(quorum, nodeNum int, view uint64, p *testProtocol, s *testState) *SMVBAManager {
@@ -73,7 +75,7 @@ func newTestManager(quorum, nodeNum int, view uint64, p *testProtocol, s *testSt
 			return nil
 		},
 		BroadcastFinishMsg: func(msg interface{}) error {
-			s.finishSent++
+			s.finishSent.Add(1)
 			return nil
 		},
 		BroadcastDoneMsg: func(msg interface{}) error { return nil },
@@ -82,7 +84,7 @@ func newTestManager(quorum, nodeNum int, view uint64, p *testProtocol, s *testSt
 		},
 		BroadcastVoteMsg: func(msg interface{}) error { return nil },
 		BroadcastHaltMsg: func(msg interface{}) error {
-			s.haltCount++
+			s.haltCount.Add(1)
 			return nil
 		},
 		CommitBlock: func(epoch uint64, block interface{}) {},
@@ -106,6 +108,75 @@ func TestResetViewStatePreservesLockedValue(t *testing.T) {
 	}
 	if string(inst.LockedSigma1) != "sigma1" {
 		t.Fatalf("locked sigma1 should be preserved across view reset")
+	}
+}
+
+func TestRetireReleasesPayloadStateAndStopsLateHandler(t *testing.T) {
+	inst := NewBaseMVBAInstance(9)
+	inst.CurrentViewInput = []byte("current")
+	inst.OriginalWiData = []byte("original")
+	inst.LockedValue = []byte("locked")
+	inst.DecidedValue = []byte("decided")
+	inst.PB1Values["n0"] = []byte("wi")
+	inst.PB2ValueReceived["n0"] = &FINISHMsg{V: []byte("value")}
+	inst.PrevoteReceived["n0"] = &PREVOTEMsg{V: []byte("prevote")}
+	inst.VoteReceived["n0"] = &VOTEMsg{V: []byte("vote")}
+	inst.HaltReceived["n0"] = &HALTMsg{V: []byte("halt")}
+
+	inst.Retire()
+	inst.Retire()
+
+	select {
+	case <-inst.Done():
+	default:
+		t.Fatal("retirement did not close Done")
+	}
+	if !inst.IsRetired() {
+		t.Fatal("instance does not report retired")
+	}
+	if inst.CurrentViewInput != nil || inst.OriginalWiData != nil || inst.LockedValue != nil || inst.DecidedValue != nil {
+		t.Fatal("large scalar payloads survived retirement")
+	}
+	if len(inst.PB1Values) != 0 || len(inst.PB2ValueReceived) != 0 ||
+		len(inst.PrevoteReceived) != 0 || len(inst.VoteReceived) != 0 || len(inst.HaltReceived) != 0 {
+		t.Fatal("message maps survived retirement")
+	}
+
+	p := &testProtocol{}
+	s := &testState{mvba: inst}
+	mgr := newTestManager(2, 4, 0, p, s)
+	mgr.HandleFinishMsg(&FINISHMsg{Proposer: "n1", ID: 9, View: 0, V: []byte("late")}, inst)
+	if len(inst.PB2ValueReceived) != 0 {
+		t.Fatal("late FINISH repopulated a retired instance")
+	}
+}
+
+func TestComponentFactoryReleaseEpochPreventsRecreation(t *testing.T) {
+	config := &ComponentConfig{
+		NodeName:             "node0",
+		ProtocolName:         "DumboNG",
+		ClusterAddr:          map[string]string{"node0": "127.0.0.1"},
+		ClusterPort:          map[string]int{"node0": 9000},
+		ClusterAddrWithPorts: map[string]uint8{"127.0.0.1:9000": 0},
+		NodeNum:              1,
+		QuorumNum:            1,
+		GetTransport:         func() *conn.NetworkTransport { return nil },
+	}
+	factory := NewSMVBAComponentFactory(config, nil, nil, nil)
+
+	if factory.GetOrCreatePB1(3, 0) == nil || factory.GetOrCreatePB2(3, 0) == nil || factory.GetOrCreateLE(3, 0) == nil {
+		t.Fatal("failed to create initial epoch components")
+	}
+	factory.ReleaseEpoch(3)
+
+	if len(factory.pb1Instances) != 0 || len(factory.pb2Instances) != 0 || len(factory.leInstances) != 0 {
+		t.Fatal("component maps survived epoch release")
+	}
+	if !factory.retiredEpochs[3] {
+		t.Fatal("factory did not retain retired epoch tombstone")
+	}
+	if factory.GetOrCreatePB1(3, 1) != nil || factory.GetOrCreatePB2(3, 1) != nil || factory.GetOrCreateLE(3, 1) != nil {
+		t.Fatal("released epoch components were recreated")
 	}
 }
 
@@ -150,32 +221,28 @@ func TestHandleVoteMsgThresholdAtOrAboveQuorumSendsHalt(t *testing.T) {
 	mgr.HandleVoteMsg(&VOTEMsg{Proposer: "n2", ID: 3, View: 1, Leader: 0, Yes: true, Stage2Share: []byte("s2")}, s.mvba)
 	mgr.HandleVoteMsg(&VOTEMsg{Proposer: "n3", ID: 3, View: 1, Leader: 0, Yes: true, Stage2Share: []byte("s3")}, s.mvba)
 
-	deadline := time.After(2 * time.Second)
-	for {
-		if s.haltCount > 0 {
-			break
-		}
-		select {
-		case <-deadline:
-			t.Fatalf("expected HALT broadcast after vote-yes quorum")
-		case <-time.After(20 * time.Millisecond):
-		}
-	}
-
-	if !s.mvba.GetHalted() {
-		t.Fatalf("expected instance halted after HALT aggregation")
-	}
-	if s.mvba.GetStatus() != MVBAStatusDecided {
-		t.Fatalf("expected status decided, got %v", s.mvba.GetStatus())
-	}
-	if string(s.mvba.GetDecidedValue()) != "lockhash" {
-		t.Fatalf("expected decided value from locked value")
-	}
-
 	select {
 	case <-commitCh:
 	case <-time.After(2 * time.Second):
 		t.Fatalf("expected CommitBlocksFromWi to be called")
+	}
+	if s.haltCount.Load() == 0 {
+		t.Fatal("expected HALT broadcast after vote-yes quorum")
+	}
+
+	s.lock.RLock()
+	halted := s.mvba.GetHalted()
+	status := s.mvba.GetStatus()
+	decidedValue := append([]byte(nil), s.mvba.GetDecidedValue()...)
+	s.lock.RUnlock()
+	if !halted {
+		t.Fatalf("expected instance halted after HALT aggregation")
+	}
+	if status != MVBAStatusDecided {
+		t.Fatalf("expected status decided, got %v", status)
+	}
+	if string(decidedValue) != "lockhash" {
+		t.Fatalf("expected decided value from locked value")
 	}
 }
 

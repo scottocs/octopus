@@ -179,6 +179,12 @@ func (n *Node) HandleMsgLoop() {
 func (n *Node) handleBroadcastProposal(m *BroadcastProposalMsg) {
 	Epoch := m.Epoch
 	proposerID := n.ClusterIndex[m.Proposer]
+	n.broadcastLock.RLock()
+	pruned := n.payloadPrunedLocked(proposerID, Epoch)
+	n.broadcastLock.RUnlock()
+	if pruned {
+		return
+	}
 
 	n.Logger.Debug("received broadcast proposal", "Epoch", Epoch, "proposer", m.Proposer,
 		"hasPrevSig", len(m.PrevThresholdSig) > 0)
@@ -213,12 +219,10 @@ func (n *Node) handleBroadcastProposal(m *BroadcastProposalMsg) {
 	// Store in ledger as received
 	n.receiveBlock(Epoch, m.Block)
 
-	// Update current-cert vector based on received proposal
-	// When we receive epoch E proposal from proposer j:
-	// - This means proposer j has TX for slot E → current_j = E
-	// - If epoch > 0 and has PrevThresholdSig: proves slot E-1 is fixed (used for verification)
-	// - Update current_j to the current epoch/slot being proposed
-	n.updateCertVectorForProposal(proposerID, Epoch, m.Block, m.PrevThresholdSig)
+	// Proposal E carries the certificate for payload E-1. Update both this
+	// relation and E+1 in case E arrived later through reordering or pull.
+	n.updateCertifiedVector(proposerID, Epoch)
+	n.updateCertifiedVector(proposerID, Epoch+1)
 
 	// Compute partial signature Σs on received proposal TX_{j,s}
 	sigShare := n.computePartialSignature(m.Block)
@@ -237,6 +241,10 @@ func (n *Node) handleBroadcastVote(m *BroadcastVoteMsg) {
 	proposerID := m.ProposerID
 
 	if proposerID != n.Index {
+		n.broadcastLock.Unlock()
+		return
+	}
+	if n.broadcastCertified[Epoch] {
 		n.broadcastLock.Unlock()
 		return
 	}
@@ -259,14 +267,20 @@ func (n *Node) handleBroadcastVote(m *BroadcastVoteMsg) {
 	n.broadcastVotes[Epoch][proposerID][m.Proposer] = true
 	n.broadcastVoteSigs[Epoch][proposerID][m.Proposer] = m.SigShare
 
-	// Check if we have 2f+1 (quorum) votes for this block
+	// Check if we have q=n-f votes for this block.
 	voteCount := len(n.broadcastVotes[Epoch][proposerID])
 
 	if voteCount >= n.QuorumNum {
-		n.Logger.Debug("received 2f+1 votes for block", "Epoch", Epoch, "proposerID", proposerID, "votes", voteCount)
+		n.Logger.Debug("received n-f votes for block", "Epoch", Epoch, "proposerID", proposerID, "votes", voteCount)
 
 		// Aggregate threshold signature shares
-		n.aggregateThresholdSigLocked(Epoch, proposerID)
+		if !n.aggregateThresholdSigLocked(Epoch, proposerID) {
+			n.broadcastLock.Unlock()
+			return
+		}
+		n.broadcastCertified[Epoch] = true
+		delete(n.broadcastVotes, Epoch)
+		delete(n.broadcastVoteSigs, Epoch)
 
 		// Signal vote ready channel if this is our own proposal
 		if proposerID == n.Index {
@@ -310,35 +324,41 @@ func (n *Node) handleHelpMsg(m *HELPMsg) {
 // Broadcast Process Helper Functions
 // ============================================================================
 
-// updateCertVectorForProposal updates the cert vector when receiving a proposal
-func (n *Node) updateCertVectorForProposal(proposerID, epoch uint64, block *Block, prevThresholdSig []byte) {
+// updateCertifiedVector records the highest payload actually certified by a
+// subsequent proposal. Proposal E carries the threshold signature for E-1.
+func (n *Node) updateCertifiedVector(proposerID, proposalEpoch uint64) {
 	n.broadcastLock.Lock()
 	defer n.broadcastLock.Unlock()
 
+	if proposalEpoch <= 1 || n.receivedBlocks[proposalEpoch] == nil {
+		return
+	}
+	proposal := n.receivedBlocks[proposalEpoch][proposerID]
+	if proposal == nil || len(proposal.PrevThresholdSig) == 0 {
+		return
+	}
+	certifiedEpoch := proposalEpoch - 1
+	if n.receivedBlocks[certifiedEpoch] == nil || n.receivedBlocks[certifiedEpoch][proposerID] == nil {
+		n.Logger.Debug("cannot update cert vector before certified payload arrives",
+			"proposer", proposerID, "proposalEpoch", proposalEpoch, "certifiedEpoch", certifiedEpoch)
+		return
+	}
+	certifiedBlock := n.receivedBlocks[certifiedEpoch][proposerID]
 	var blockData []byte
-	for _, tx := range block.Transactions {
+	for _, tx := range certifiedBlock.Transactions {
 		blockData = append(blockData, tx...)
 	}
 	blockDigest := utils.GenMsgHashSum(blockData)
 
-	if epoch > 0 && len(prevThresholdSig) > 0 {
-		// For epoch > 0 with threshold sig: update current_j = Epoch (current slot)
-		// The PrevThresholdSig proves Epoch-1 is fixed, so we can advance current_j
-		n.currentCertVector[proposerID] = &CertEntry{
-			Current:      epoch,            // current_j = current slot index
-			Digest:       blockDigest,      // digest of TX_{j,Epoch}
-			ThresholdSig: prevThresholdSig, // Σ_j from previous slot (proof of progress)
-		}
-		n.Logger.Debug("updated cert vector", "proposer", proposerID, "current", epoch)
-	} else if epoch == 0 && n.currentCertVector[proposerID] == nil {
-		// For epoch 0: initialize current_j = 0 (no previous threshold sig)
-		n.currentCertVector[proposerID] = &CertEntry{
-			Current:      0,
-			Digest:       blockDigest,
-			ThresholdSig: []byte{},
-		}
-		n.Logger.Debug("initialized cert vector for epoch 0", "proposer", proposerID)
+	if current := n.currentCertVector[proposerID]; current != nil && current.Current >= certifiedEpoch {
+		return
 	}
+	n.currentCertVector[proposerID] = &CertEntry{
+		Current:      certifiedEpoch,
+		Digest:       blockDigest,
+		ThresholdSig: proposal.PrevThresholdSig,
+	}
+	n.Logger.Debug("updated cert vector", "proposer", proposerID, "current", certifiedEpoch)
 }
 
 // markBlockAsFixed marks a block as fixed (confirmed by quorum)
@@ -389,9 +409,7 @@ func (n *Node) checkAndSignalMVBAReady() {
 		return
 	}
 
-	// Count how many proposers have new transactions (current_j > ordered_j)
-	// Special case for MVBA epoch 0: count proposers that have current_j >= 0 (have slot 0)
-	// For MVBA epoch > 0: STRICTLY require current_j > ordered_j (have NEW slots)
+	// Count proposers with newly certified payloads (current_j > ordered_j).
 	readyCount := 0
 	currentValues := make([]uint64, n.NodeNum)
 	orderedValues := make([]uint64, n.NodeNum)
@@ -401,17 +419,8 @@ func (n *Node) checkAndSignalMVBAReady() {
 		if certEntry, exists := n.currentCertVector[pid]; exists {
 			currentValues[pid] = certEntry.Current
 			ordered := n.orderedIndices[pid]
-			// For MVBA epoch 0: accept current_j == ordered == 0 (have received slot 0)
-			// For MVBA epoch > 0: STRICTLY require current_j > ordered_j (have new slots)
-			if n.currentMVBAEpoch == 0 {
-				if certEntry.Current >= ordered {
-					readyCount++
-				}
-			} else {
-				// Only count nodes with strictly new data
-				if certEntry.Current > ordered {
-					readyCount++
-				}
+			if certEntry.Current > ordered {
+				readyCount++
 			}
 			if readyCount >= n.QuorumNum {
 				break
@@ -438,7 +447,7 @@ func (n *Node) checkAndSignalMVBAReady() {
 // SMVBA Vote Handling Helper Functions
 // ============================================================================
 
-// waitForVoteShares waits for 2f+1 VOTE messages using channel notification
+// waitForVoteShares waits for q=n-f VOTE messages using channel notification.
 func (n *Node) waitForVoteShares(Epoch uint64) {
 	// Create channel for this Epoch if needed
 	n.broadcastLock.Lock()
@@ -450,12 +459,15 @@ func (n *Node) waitForVoteShares(Epoch uint64) {
 
 	// Wait for notification or timeout
 	<-voteChan
+	n.broadcastLock.Lock()
+	delete(n.voteReady, Epoch)
+	n.broadcastLock.Unlock()
 }
 
 // aggregateThresholdSigLocked aggregates threshold signature shares (caller must hold lock)
-func (n *Node) aggregateThresholdSigLocked(Epoch uint64, proposerID uint64) {
+func (n *Node) aggregateThresholdSigLocked(Epoch uint64, proposerID uint64) bool {
 	if n.broadcastVoteSigs[Epoch] == nil || n.broadcastVoteSigs[Epoch][proposerID] == nil {
-		return
+		return false
 	}
 
 	// Aggregate shares into threshold signature using proper TBLS recovery or use dummy value
@@ -485,6 +497,7 @@ func (n *Node) aggregateThresholdSigLocked(Epoch uint64, proposerID uint64) {
 
 	n.Logger.Debug("aggregated threshold signature", "Epoch", Epoch, "proposer", proposerID,
 		"sigLen", len(thresholdSig))
+	return true
 }
 
 // ============================================================================
@@ -527,12 +540,22 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 
 	Epoch := msg.Epoch
 	proposerID := msg.ProposerID
+	proposer, known := n.ClusterName[proposerID]
+	if !known || msg.Block.Epoch != Epoch || msg.Block.ProposerID != proposerID || msg.Block.Proposer != proposer || len(msg.Block.Transactions) == 0 {
+		n.Logger.Error("invalid block in pull response",
+			"Epoch", Epoch, "proposerID", proposerID, "from", msg.Sender)
+		return
+	}
 
 	n.broadcastLock.Lock()
-	defer n.broadcastLock.Unlock()
+	if n.payloadPrunedLocked(proposerID, Epoch) {
+		n.broadcastLock.Unlock()
+		return
+	}
 
 	// Check if we still need this block
 	if n.receivedBlocks[Epoch] != nil && n.receivedBlocks[Epoch][proposerID] != nil {
+		n.broadcastLock.Unlock()
 		n.Logger.Warn("received pull response but already have block", "Epoch", Epoch, "proposerID", proposerID, "from", msg.Sender)
 		return // Already have it
 	}
@@ -542,9 +565,14 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 		n.receivedBlocks[Epoch] = make(map[uint64]*Block)
 	}
 	n.receivedBlocks[Epoch][proposerID] = msg.Block
+	n.broadcastLock.Unlock()
+
+	dataSN := Epoch*uint64(n.NodeNum) + proposerID
+	n.stats.SetBroadcastStartTime(dataSN, msg.Block.Timestamp)
+	n.stats.SetBroadcastEndTime(dataSN, time.Now().UnixNano())
+	n.receiveBlock(Epoch, msg.Block)
+	n.updateCertifiedVector(proposerID, Epoch)
+	n.updateCertifiedVector(proposerID, Epoch+1)
 
 	n.Logger.Info("received block via pull", "Epoch", Epoch, "proposerID", proposerID, "from", msg.Sender)
-
-	// Try to aggregate threshold signature now that we have the block
-	n.aggregateThresholdSigLocked(Epoch, proposerID)
 }

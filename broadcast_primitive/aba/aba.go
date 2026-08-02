@@ -74,13 +74,14 @@ type AsynchronousBinaryAgreement struct {
 	round        map[ABAInstanceID]uint64
 	est          map[ABAInstanceID]bool
 	decided      map[ABAInstanceID]bool
+	released     map[ABAInstanceID]bool
 	decisionOnce map[ABAInstanceID]*sync.Once
 
 	// fast path: input unanimity
 	initFrom    map[ABAInstanceID]map[string]bool // inst -> sender -> value (input)
 	initValues  map[ABAInstanceID]map[bool]int    // inst -> value -> count
 	initSent    map[ABAInstanceID]bool            // inst -> whether we sent INIT
-	finishFrom  map[ABAInstanceID]map[string]bool // inst -> sender set (who sent FINISH)
+	finishFrom  map[ABAInstanceID]map[string]bool // inst -> sender -> FINISH value
 	finishSent  map[ABAInstanceID]bool            // inst -> whether we sent FINISH
 	finishValue map[ABAInstanceID]bool            // inst -> the value we finished with
 	fastDecided map[ABAInstanceID]bool            // inst -> whether we decided via fast path
@@ -154,6 +155,7 @@ func NewABA(
 		round:              make(map[ABAInstanceID]uint64),
 		est:                make(map[ABAInstanceID]bool),
 		decided:            make(map[ABAInstanceID]bool),
+		released:           make(map[ABAInstanceID]bool),
 		decisionOnce:       make(map[ABAInstanceID]*sync.Once),
 		initFrom:           make(map[ABAInstanceID]map[string]bool),
 		initValues:         make(map[ABAInstanceID]map[bool]int),
@@ -185,10 +187,50 @@ func NewABA(
 // ReturnDecisionChan exposes a channel that delivers the decided bit.
 func (a *AsynchronousBinaryAgreement) ReturnDecisionChan() chan Decision { return a.decideCh }
 
+// ReleaseInstance discards all round/message state for a decided range and
+// retains only a tombstone so delayed network messages cannot recreate it.
+func (a *AsynchronousBinaryAgreement) ReleaseInstance(start, end uint64) {
+	id := ABAInstanceID{Start: start, End: end}
+	a.lock.Lock()
+	defer a.lock.Unlock()
+	a.released[id] = true
+	delete(a.round, id)
+	delete(a.est, id)
+	delete(a.decided, id)
+	delete(a.decisionOnce, id)
+	delete(a.initFrom, id)
+	delete(a.initValues, id)
+	delete(a.initSent, id)
+	delete(a.finishFrom, id)
+	delete(a.finishSent, id)
+	delete(a.finishValue, id)
+	delete(a.fastDecided, id)
+	delete(a.bvalFrom, id)
+	delete(a.bvalSent, id)
+	delete(a.binValues, id)
+	delete(a.auxFromSender, id)
+	delete(a.auxValues, id)
+	delete(a.auxSent, id)
+	delete(a.confFromSender, id)
+	delete(a.confValues, id)
+	delete(a.confSent, id)
+	delete(a.coinContainer, id)
+	delete(a.coinBit, id)
+	delete(a.coinReady, id)
+}
+
+func (a *AsynchronousBinaryAgreement) terminatedLocked(id ABAInstanceID) bool {
+	return a.decided[id] || a.released[id]
+}
+
 // Propose starts ABA with an initial estimate v at round 0.
 func (a *AsynchronousBinaryAgreement) Propose(start, end uint64, v bool) {
 	id := ABAInstanceID{Start: start, End: end}
 	a.lock.Lock()
+	if a.released[id] {
+		a.lock.Unlock()
+		return
+	}
 	if _, ok := a.round[id]; !ok {
 		a.round[id] = 0
 	}
@@ -203,9 +245,14 @@ func (a *AsynchronousBinaryAgreement) Propose(start, end uint64, v bool) {
 		a.lock.Unlock()
 		a.broadcastINIT(id, v)
 		a.lock.Lock()
+		if a.terminatedLocked(id) {
+			a.lock.Unlock()
+			return
+		}
 	}
+	estimate := a.est[id]
 	a.lock.Unlock()
-	a.broadcastBVAL(id, r, a.est[id])
+	a.broadcastBVAL(id, r, estimate)
 }
 
 func (a *AsynchronousBinaryAgreement) ensureInstanceRound(id ABAInstanceID, r uint64) {
@@ -315,6 +362,10 @@ func (a *AsynchronousBinaryAgreement) broadcast(tagName string, msg interface{})
 // protocol message senders
 func (a *AsynchronousBinaryAgreement) broadcastBVAL(id ABAInstanceID, r uint64, v bool) {
 	a.lock.Lock()
+	if a.terminatedLocked(id) {
+		a.lock.Unlock()
+		return
+	}
 	a.ensureInstanceRound(id, r)
 	if a.bvalSent[id][r][v] {
 		a.lock.Unlock()
@@ -331,6 +382,10 @@ func (a *AsynchronousBinaryAgreement) broadcastBVAL(id ABAInstanceID, r uint64, 
 
 func (a *AsynchronousBinaryAgreement) broadcastAUX(id ABAInstanceID, r uint64, v bool) {
 	a.lock.Lock()
+	if a.terminatedLocked(id) {
+		a.lock.Unlock()
+		return
+	}
 	if a.auxSent[id][r] {
 		a.lock.Unlock()
 		return
@@ -345,6 +400,10 @@ func (a *AsynchronousBinaryAgreement) broadcastAUX(id ABAInstanceID, r uint64, v
 
 func (a *AsynchronousBinaryAgreement) broadcastCONF(id ABAInstanceID, r uint64, values []bool) {
 	a.lock.Lock()
+	if a.terminatedLocked(id) {
+		a.lock.Unlock()
+		return
+	}
 	if a.confSent[id][r] {
 		a.lock.Unlock()
 		return
@@ -365,6 +424,13 @@ func (a *AsynchronousBinaryAgreement) broadcastDECIDE(id ABAInstanceID, r uint64
 }
 
 func (a *AsynchronousBinaryAgreement) broadcastCOINShare(id ABAInstanceID, r uint64) {
+	a.lock.Lock()
+	if a.terminatedLocked(id) {
+		a.lock.Unlock()
+		return
+	}
+	a.lock.Unlock()
+
 	// create TS partial over common coin message
 	instanceID := fmt.Sprintf("%d|%d", id.Start, id.End)
 	coinMsg := utils.ComputeCommonCoinMessage(instanceID, r)
@@ -392,6 +458,10 @@ func (a *AsynchronousBinaryAgreement) broadcastINIT(id ABAInstanceID, v bool) {
 
 func (a *AsynchronousBinaryAgreement) broadcastFINISH(id ABAInstanceID, v bool) {
 	a.lock.Lock()
+	if a.released[id] {
+		a.lock.Unlock()
+		return
+	}
 	if a.finishSent[id] {
 		a.lock.Unlock()
 		return
@@ -415,7 +485,7 @@ func (a *AsynchronousBinaryAgreement) HandleBVALMsg(msg *BVALMsg) {
 	}
 	a.lock.Lock()
 	id := ABAInstanceID{Start: msg.Start, End: msg.End}
-	if a.decided[id] {
+	if a.terminatedLocked(id) {
 		a.lock.Unlock()
 		return
 	}
@@ -435,6 +505,10 @@ func (a *AsynchronousBinaryAgreement) HandleBVALMsg(msg *BVALMsg) {
 		a.lock.Unlock()
 		a.broadcastBVAL(id, r, msg.Value)
 		a.lock.Lock()
+		if a.terminatedLocked(id) {
+			a.lock.Unlock()
+			return
+		}
 	}
 	// bin_values update when n-f
 	if count >= a.quorum() {
@@ -469,7 +543,7 @@ func (a *AsynchronousBinaryAgreement) HandleAUXMsg(msg *AUXMsg) {
 	}
 	a.lock.Lock()
 	id := ABAInstanceID{Start: msg.Start, End: msg.End}
-	if a.decided[id] {
+	if a.terminatedLocked(id) {
 		a.lock.Unlock()
 		return
 	}
@@ -519,7 +593,7 @@ func (a *AsynchronousBinaryAgreement) HandleCONFMsg(msg *CONFMsg) {
 	}
 	a.lock.Lock()
 	id := ABAInstanceID{Start: msg.Start, End: msg.End}
-	if a.decided[id] {
+	if a.terminatedLocked(id) {
 		a.lock.Unlock()
 		return
 	}
@@ -557,7 +631,7 @@ func (a *AsynchronousBinaryAgreement) HandleCONFMsg(msg *CONFMsg) {
 // tryCompleteRound proceeds to coin and transition when both conf quorum and coin bit available.
 func (a *AsynchronousBinaryAgreement) tryCompleteRound(id ABAInstanceID, r uint64, vals map[bool]bool) {
 	a.lock.Lock()
-	if a.decided[id] {
+	if a.terminatedLocked(id) {
 		a.lock.Unlock()
 		return
 	}
@@ -584,6 +658,10 @@ func (a *AsynchronousBinaryAgreement) tryCompleteRound(id ABAInstanceID, r uint6
 	}
 
 	a.lock.Lock()
+	if a.terminatedLocked(id) {
+		a.lock.Unlock()
+		return
+	}
 	s := a.coinBit[id][r]
 	if single {
 		a.est[id] = singleVal
@@ -612,8 +690,9 @@ func (a *AsynchronousBinaryAgreement) tryCompleteRound(id ABAInstanceID, r uint6
 	a.round[id] = r + 1
 	next := a.round[id]
 	a.ensureInstanceRound(id, next)
+	nextEstimate := a.est[id]
 	a.lock.Unlock()
-	a.broadcastBVAL(id, next, a.est[id])
+	a.broadcastBVAL(id, next, nextEstimate)
 }
 
 // HandleCOINShare processes TBLS partial signatures for the common coin of round r.
@@ -626,7 +705,7 @@ func (a *AsynchronousBinaryAgreement) HandleCOINShare(msg *COINSHAREMsg) {
 	}
 	a.lock.Lock()
 	id := ABAInstanceID{Start: msg.Start, End: msg.End}
-	if a.decided[id] {
+	if a.terminatedLocked(id) {
 		a.lock.Unlock()
 		return
 	}
@@ -653,6 +732,10 @@ func (a *AsynchronousBinaryAgreement) HandleCOINShare(msg *COINSHAREMsg) {
 		seed := utils.DeriveSeedFromSignature(intact)
 		bit := byte(seed & 1)
 		a.lock.Lock()
+		if a.terminatedLocked(id) {
+			a.lock.Unlock()
+			return
+		}
 		if !a.coinReady[id][r] {
 			a.coinBit[id][r] = bit
 			a.coinReady[id][r] = true
@@ -682,7 +765,7 @@ func (a *AsynchronousBinaryAgreement) HandleDECIDE(msg *DECIDEMsg) {
 	// Finalize decision upon receiving DECIDE message
 	a.lock.Lock()
 	id := ABAInstanceID{Start: msg.Start, End: msg.End}
-	if a.decided[id] {
+	if a.terminatedLocked(id) {
 		a.lock.Unlock()
 		return
 	}
@@ -700,7 +783,7 @@ func (a *AsynchronousBinaryAgreement) HandleDECIDE(msg *DECIDEMsg) {
 }
 
 // HandleINITMsg processes INIT messages for the fast path.
-// When N replicas provide the same input value v, we can deliver v immediately.
+// When q=n-f replicas provide the same input value v, we can deliver v immediately.
 func (a *AsynchronousBinaryAgreement) HandleINITMsg(msg *INITMsg) {
 	// Extract prefix without node identifier
 	msgNodeIdx := strings.LastIndex(msg.Abaname, "-node")
@@ -710,7 +793,7 @@ func (a *AsynchronousBinaryAgreement) HandleINITMsg(msg *INITMsg) {
 	}
 	a.lock.Lock()
 	id := ABAInstanceID{Start: msg.Start, End: msg.End}
-	if a.decided[id] || a.fastDecided[id] {
+	if a.terminatedLocked(id) || a.fastDecided[id] {
 		a.lock.Unlock()
 		return
 	}
@@ -723,9 +806,9 @@ func (a *AsynchronousBinaryAgreement) HandleINITMsg(msg *INITMsg) {
 	a.initFrom[id][msg.Sender] = msg.Value
 	a.initValues[id][msg.Value]++
 
-	// Check for input unanimity: 2f+1 replicas provide the same value
-	// This guarantees that all correct replicas will eventually see this value
-	if a.initValues[id][msg.Value] >= 2*a.f+1 {
+	// Use the same q=n-f threshold as the core ABA and threshold signature.
+	// This keeps non-3f+1 experiment committees on one quorum definition.
+	if a.initValues[id][msg.Value] >= a.quorum() {
 		// Input unanimity detected! Deliver value immediately and broadcast FINISH
 		val := msg.Value
 		a.fastDecided[id] = true
@@ -733,7 +816,8 @@ func (a *AsynchronousBinaryAgreement) HandleINITMsg(msg *INITMsg) {
 		a.lock.Unlock()
 		// Broadcast FINISH to announce our early delivery
 		a.broadcastFINISH(id, val)
-		// Continue executing the ABA protocol normally until receiving 2f+1 FINISH messages
+		// Continue executing the ABA protocol normally until receiving q=n-f
+		// matching FINISH messages.
 		// (This ensures all correct replicas can eventually terminate)
 		return
 	}
@@ -741,7 +825,7 @@ func (a *AsynchronousBinaryAgreement) HandleINITMsg(msg *INITMsg) {
 }
 
 // HandleFINISHMsg processes FINISH messages.
-// Upon receiving 2f+1 FINISH messages, we can finalize the decision.
+// Upon receiving q=n-f FINISH messages, we can finalize the decision.
 func (a *AsynchronousBinaryAgreement) HandleFINISHMsg(msg *FINISHMsg) {
 	// Extract prefix without node identifier
 	msgNodeIdx := strings.LastIndex(msg.Abaname, "-node")
@@ -751,31 +835,31 @@ func (a *AsynchronousBinaryAgreement) HandleFINISHMsg(msg *FINISHMsg) {
 	}
 	a.lock.Lock()
 	id := ABAInstanceID{Start: msg.Start, End: msg.End}
-	if a.decided[id] {
+	if a.terminatedLocked(id) {
 		a.lock.Unlock()
 		return
 	}
 	a.ensureInstanceRound(id, 0)
 	// De-dup sender
-	if a.finishFrom[id][msg.Sender] {
+	if _, seen := a.finishFrom[id][msg.Sender]; seen {
 		a.lock.Unlock()
 		return
 	}
-	a.finishFrom[id][msg.Sender] = true
-	count := len(a.finishFrom[id])
+	a.finishFrom[id][msg.Sender] = msg.Value
+	count := 0
+	for _, value := range a.finishFrom[id] {
+		if value == msg.Value {
+			count++
+		}
+	}
 
-	// Upon receiving 2f+1 FINISH messages, finalize decision
-	if count >= 2*a.f+1 {
+	// A quorum must agree on the value. Counting arbitrary FINISH messages would
+	// let a Byzantine sender make the last message select the decided bit.
+	if count >= a.quorum() {
 		// All correct replicas can now terminate
 		if !a.decided[id] {
 			a.decided[id] = true
-			var val bool
-			if a.fastDecided[id] {
-				val = a.finishValue[id]
-			} else {
-				// If we haven't fast decided yet, use the value from the FINISH message
-				val = msg.Value
-			}
+			val := msg.Value
 			if _, ok := a.decisionOnce[id]; !ok {
 				a.decisionOnce[id] = &sync.Once{}
 			}

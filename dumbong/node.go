@@ -14,6 +14,28 @@ import (
 )
 
 const defaultMVBADecisionTimeout = 5 * time.Second
+const defaultPullTimeout = 10 * time.Second
+
+const (
+	payloadRecoveryTargetBytes = 256 << 20
+	minPayloadRetentionSlots   = 4
+	maxPayloadRetentionSlots   = 64
+)
+
+func calculatePayloadRetentionSlots(activeNodes, batchSize, txSize int) uint64 {
+	bytesPerSlot := int64(activeNodes) * int64(batchSize) * int64(txSize+24)
+	if bytesPerSlot <= 0 {
+		return minPayloadRetentionSlots
+	}
+	slots := int64(payloadRecoveryTargetBytes) / bytesPerSlot
+	if slots < minPayloadRetentionSlots {
+		slots = minPayloadRetentionSlots
+	}
+	if slots > maxPayloadRetentionSlots {
+		slots = maxPayloadRetentionSlots
+	}
+	return uint64(slots)
+}
 
 // Node represents a Dumbo-NG node
 // Key difference from sDumbo: broadcast and agreement are decoupled into separate processes
@@ -41,12 +63,16 @@ type Node struct {
 	readyToBroadcast     bool
 	lastBroadcastedEpoch map[uint64]uint64        // proposer -> last Epoch we saw from them
 	voteReady            map[uint64]chan struct{} // Epoch -> channel to signal votes ready
+	broadcastCertified   map[uint64]bool          // own slots whose vote state has been released
+	payloadRetention     uint64                   // committed slots retained per proposer for PULL
 
 	// Pull mechanism state
 	pendingPulls map[uint64]map[uint64]bool // Epoch -> proposer -> pull requested
+	pullTimeout  time.Duration
 
 	// Agreement Process State (SMVBA instances)
 	mvbaInstances map[uint64]*MVBAInstance
+	mvbaRetired   map[uint64]bool
 	mvbaLock      sync.RWMutex
 
 	// SMVBA components (epoch -> view -> instance)
@@ -100,6 +126,7 @@ func NewNode(conf *config.Config) *Node {
 		conf.LogLevel,
 		"DumboNG",
 	)
+	baseNode.ConfigureSilentFaults(conf.FaultyNumber, conf.FaultyNodes)
 	// Add reflectedTypesMap to BaseNode
 	baseNode.ReflectedTypesMap = reflectedTypesMap
 
@@ -130,13 +157,17 @@ func NewNode(conf *config.Config) *Node {
 	}
 	n.lastBroadcastedEpoch = make(map[uint64]uint64)
 	n.voteReady = make(map[uint64]chan struct{})
+	n.broadcastCertified = make(map[uint64]bool)
+	n.payloadRetention = calculatePayloadRetentionSlots(n.ActiveNodeCount(), n.BatchSize, n.TxSize)
 	n.readyToBroadcast = false
 
 	// Initialize pull state
 	n.pendingPulls = make(map[uint64]map[uint64]bool)
+	n.pullTimeout = defaultPullTimeout
 
 	// Initialize agreement process state
 	n.mvbaInstances = make(map[uint64]*MVBAInstance)
+	n.mvbaRetired = make(map[uint64]bool)
 	n.smvbaPB1Instances = make(map[uint64]map[uint64]*pb.ProvableBroadcaster)
 	n.smvbaPB2Instances = make(map[uint64]map[uint64]*pb.ProvableBroadcaster)
 	n.smvbaLEInstances = make(map[uint64]map[uint64]*le.LeaderElection)
@@ -145,9 +176,9 @@ func NewNode(conf *config.Config) *Node {
 	smvbaConfig := &smvba.ComponentConfig{
 		NodeName:             conf.Name,
 		ProtocolName:         "DumboNG",
-		ClusterAddr:          conf.ClusterAddr,
-		ClusterPort:          conf.ClusterPort,
-		ClusterAddrWithPorts: conf.ClusterAddrWithPorts,
+		ClusterAddr:          baseNode.ClusterAddr,
+		ClusterPort:          baseNode.ClusterPort,
+		ClusterAddrWithPorts: baseNode.ClusterAddrWithPorts,
 		GetTransport:         func() *conn.NetworkTransport { return n.Trans },
 		NodeNum:              nodeNum,
 		QuorumNum:            quorumNum,
@@ -199,7 +230,7 @@ func (n *Node) Start() {
 }
 
 // BroadcastProcess runs the continuous broadcast process
-// Sender Part - broadcasts TX_{i,s} with 鍗盻{s-1}, waits for 2f+1 VOTE shares
+// Sender Part - broadcasts TX_{i,s} with 鍗盻{s-1}, waits for q=n-f VOTE shares
 func (n *Node) BroadcastProcess() {
 	n.Logger.Info("starting broadcast process")
 
@@ -218,8 +249,15 @@ func (n *Node) BroadcastProcess() {
 		default:
 		}
 
-		// Check if we've produced enough blocks (rounds limit)
-		if n.stats.CommittedBlockCount() > int(float64(n.rounds*n.QuorumNum)) || Epoch > uint64(float64(n.rounds)*1.2) {
+		// Proposal round+1 carries the certificate for the last measured slot.
+		// A finite benchmark must then keep the continuous broadcast pipeline
+		// alive until agreement has drained every measured payload. Otherwise,
+		// proposers that reach round first stop contributing "new" certificates,
+		// the n-f MVBA readiness condition becomes false, and lagging measured
+		// payloads can never be ordered. Slots beyond round remain look-ahead only:
+		// commitBlock excludes them from all paper metrics.
+		if Epoch > uint64(n.rounds+1) &&
+			n.stats.HasReachedExpectedBlocks(n.rounds*n.ActiveNodeCount()) {
 			n.broadcastDone <- 1
 			return
 		}
@@ -227,11 +265,12 @@ func (n *Node) BroadcastProcess() {
 		// Get previous threshold signature 鍗盻{s-1} if Epoch > 1
 		var prevThresholdSig []byte
 		if Epoch > 1 {
-			n.broadcastLock.RLock()
+			n.broadcastLock.Lock()
 			if n.thresholdSigs[Epoch-1] != nil {
-				prevThresholdSig = n.thresholdSigs[Epoch-1][n.Index]
+				prevThresholdSig = append([]byte(nil), n.thresholdSigs[Epoch-1][n.Index]...)
 			}
-			n.broadcastLock.RUnlock()
+			delete(n.thresholdSigs, Epoch-1)
+			n.broadcastLock.Unlock()
 		}
 
 		// Create block for current Epoch with 鍗盻{s-1}
@@ -245,7 +284,7 @@ func (n *Node) BroadcastProcess() {
 			continue
 		}
 
-		// Wait for 2f+1 VOTE messages (threshold signature shares) - event driven
+		// Wait for q=n-f VOTE messages (threshold signature shares) - event driven
 		n.waitForVoteShares(Epoch)
 	}
 }
@@ -287,7 +326,7 @@ func (n *Node) AgreementProcess() {
 				return
 			}
 
-			if n.stats.CommittedBlockCount() > int(float64(n.rounds*n.QuorumNum)) {
+			if n.stats.HasReachedExpectedBlocks(n.rounds * n.ActiveNodeCount()) {
 				return
 			}
 
@@ -301,7 +340,10 @@ func (n *Node) AgreementProcess() {
 // waitForMVBAEpochAdvance waits until currentMVBAEpoch moves past mvbaEpoch.
 // If timeout elapses, it force-advances to keep liveness.
 func (n *Node) waitForMVBAEpochAdvance(mvbaEpoch uint64) bool {
-	deadline := time.NewTimer(n.mvbaDecisionTimeout)
+	n.Lock.RLock()
+	decisionTimeout := n.mvbaDecisionTimeout
+	n.Lock.RUnlock()
+	deadline := time.NewTimer(decisionTimeout)
 	defer deadline.Stop()
 
 	checkTicker := time.NewTicker(50 * time.Millisecond)
@@ -321,20 +363,21 @@ func (n *Node) waitForMVBAEpochAdvance(mvbaEpoch uint64) bool {
 		case <-deadline.C:
 			n.Logger.Warn("MVBA decision timeout, forcing epoch advance",
 				"mvbaEpoch", mvbaEpoch,
-				"timeout", n.mvbaDecisionTimeout)
+				"timeout", decisionTimeout)
 
 			n.broadcastLock.Lock()
 			if n.currentMVBAEpoch <= mvbaEpoch {
 				n.currentMVBAEpoch = mvbaEpoch + 1
 			}
 			n.broadcastLock.Unlock()
+			n.retireMVBAEpoch(mvbaEpoch)
 			return true
 		}
 	}
 }
 
 // waitUntilAllBlocksCommitted waits until all expected blocks are committed
-// For Dumbo-NG, we expect (rounds) * NodeNum blocks total
+// For Dumbo-NG, we expect rounds * active correct proposers real payload blocks.
 func (n *Node) waitUntilAllBlocksCommitted() {
 	// If no rounds limit, never finish automatically
 	if n.rounds < 0 {
@@ -345,25 +388,24 @@ func (n *Node) waitUntilAllBlocksCommitted() {
 		return
 	}
 
-	expectedBlocks := float64(n.rounds) * float64(n.QuorumNum) * 0.9 // 90% of total blocks
+	expectedBlocks := n.rounds * n.ActiveNodeCount()
 
 	// Condition check function
 	conditionFn := func() bool {
-		n.Lock.RLock()
-		defer n.Lock.RUnlock()
-		return n.stats.CommittedBlockCount() >= int(expectedBlocks)
+		return n.stats.CommittedBlockCount() >= expectedBlocks
 	}
 
 	// Progress logging function
 	logProgressFn := func() {
-		n.Lock.RLock()
 		committed := n.stats.CommittedBlockCount()
-		n.Lock.RUnlock()
+		n.broadcastLock.RLock()
+		nextEpoch := n.currentMVBAEpoch
+		n.broadcastLock.RUnlock()
 
 		n.Logger.Info("waiting for blocks to commit",
 			"committed", committed,
 			"expected", expectedBlocks,
-			"nextEpoch", n.currentMVBAEpoch)
+			"nextEpoch", nextEpoch)
 	}
 
 	// Use common wait logic
@@ -412,7 +454,10 @@ func (n *Node) receiveBlock(epoch uint64, block *Block) {
 	}
 
 	proposerID := n.ClusterIndex[block.Proposer]
-	n.ledger.Blocks[epoch][proposerID] = block
+	compact := *block
+	compact.Transactions = nil
+	compact.PrevThresholdSig = nil
+	n.ledger.Blocks[epoch][proposerID] = &compact
 	n.ledger.BlockStatus[epoch][proposerID] = BlockStatusReceived
 }
 
@@ -434,17 +479,36 @@ func (n *Node) commitBlock(epoch uint64, block *Block) {
 		return
 	}
 
-	n.ledger.Blocks[epoch][proposerID] = block
+	compact := *block
+	compact.Transactions = nil
+	compact.PrevThresholdSig = nil
+	n.ledger.Blocks[epoch][proposerID] = &compact
 	n.ledger.BlockStatus[epoch][proposerID] = BlockStatusCommitted
 
-	// Update statistics (only for first-time commit)
+	// Update statistics only for first-time commits of real payload blocks from
+	// provisioned correct nodes. Synthetic successful-pull placeholders have no
+	// transactions and are deliberately rejected by the exact-block parser gate.
 	commitTime := time.Now().UnixNano()
-	// Record final commit time
 	dataSN := epoch*uint64(n.NodeNum) + proposerID
-	n.stats.SetFinalCommitTime(dataSN, commitTime)
+	measuredPayload := epoch >= 1 &&
+		epoch <= uint64(n.rounds) &&
+		block.Timestamp > 0 &&
+		len(block.Transactions) > 0 &&
+		!n.FaultyNodes[proposerID]
+	if measuredPayload {
+		n.stats.SetFinalCommitTime(dataSN, commitTime)
+	}
 
 	// set MVBA decision timeout based on last agreement time (for next MVBA epoch)
-	n.mvbaDecisionTimeout = time.Duration(n.stats.FinalCommitTimes[dataSN]-n.stats.AgreementStartTimes[dataSN])*2 + 1*time.Second
+	if measuredPayload {
+		latency, ok := n.stats.BlockLatency(dataSN)
+		if !ok {
+			n.Logger.Debug("measured block is missing a positive broadcast-to-commit interval",
+				"epoch", epoch, "proposer", block.Proposer)
+		} else {
+			n.mvbaDecisionTimeout = latency*2 + time.Second
+		}
+	}
 
 	n.Logger.Debug("committed block", "epoch", epoch, "proposer", block.Proposer)
 }
@@ -453,6 +517,9 @@ func (n *Node) commitBlock(epoch uint64, block *Block) {
 func (n *Node) getOrCreateMVBAInstance(epoch uint64) *MVBAInstance {
 	n.mvbaLock.Lock()
 	defer n.mvbaLock.Unlock()
+	if n.mvbaRetired[epoch] {
+		return nil
+	}
 
 	if inst, exists := n.mvbaInstances[epoch]; exists {
 		return inst
@@ -461,6 +528,33 @@ func (n *Node) getOrCreateMVBAInstance(epoch uint64) *MVBAInstance {
 	inst := NewMVBAInstance(epoch)
 	n.mvbaInstances[epoch] = inst
 	return inst
+}
+
+func (n *Node) isMVBARetired(epoch uint64) bool {
+	n.mvbaLock.RLock()
+	defer n.mvbaLock.RUnlock()
+	return n.mvbaRetired[epoch]
+}
+
+// retireMVBAEpoch stops per-epoch listeners and drops all MVBA/PB/LE state.
+// The tombstone prevents delayed messages from recreating a completed epoch.
+func (n *Node) retireMVBAEpoch(epoch uint64) {
+	n.mvbaLock.Lock()
+	if n.mvbaRetired[epoch] {
+		n.mvbaLock.Unlock()
+		return
+	}
+	n.mvbaRetired[epoch] = true
+	if inst := n.mvbaInstances[epoch]; inst != nil {
+		inst.Retire()
+	}
+	delete(n.mvbaInstances, epoch)
+	n.mvbaLock.Unlock()
+
+	n.smvbaFactory.ReleaseEpoch(epoch)
+	n.broadcastLock.Lock()
+	delete(n.mvbaEpochStarted, epoch)
+	n.broadcastLock.Unlock()
 }
 
 // getOrCreateSMVBAPB1 returns or creates a PB1 instance for SMVBA (epoch, view)

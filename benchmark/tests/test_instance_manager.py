@@ -43,11 +43,17 @@ class FakeRegionalApi:
         self.deleted.extend(ids)
         self.instances = [item for item in self.instances if item not in ids]
 
-    def authorize_peer(self, security_group_id, source_ip, p2p_port, campaign_id):
-        self.authorized.append((security_group_id, source_ip, p2p_port, campaign_id))
+    def authorize_p2p(self, security_group_id, source_ip, p2p_port, campaign_id):
+        self.authorized.append(("p2p", security_group_id, source_ip, p2p_port, campaign_id))
 
-    def revoke_peer(self, security_group_id, source_ip, p2p_port, campaign_id):
-        self.revoked.append((security_group_id, source_ip, p2p_port, campaign_id))
+    def revoke_p2p(self, security_group_id, source_ip, p2p_port, campaign_id):
+        self.revoked.append(("p2p", security_group_id, source_ip, p2p_port, campaign_id))
+
+    def authorize_probe(self, security_group_id, source_ip, campaign_id):
+        self.authorized.append(("probe", security_group_id, source_ip, campaign_id))
+
+    def revoke_probe(self, security_group_id, source_ip, campaign_id):
+        self.revoked.append(("probe", security_group_id, source_ip, campaign_id))
 
 
 def _settings(tmp_path):
@@ -89,8 +95,22 @@ def test_parallel_creation_keeps_configured_region_order(tmp_path):
     assert [host.region_id for host in hosts] == ["region-a", "region-b"]
     assert [host.node_id for host in hosts] == [0, 1]
     assert [item["region_id"] for item in creation] == ["region-a", "region-b"]
-    assert len(apis["region-a"].authorized) == 1
-    assert len(apis["region-b"].authorized) == 1
+    assert len(apis["region-a"].authorized) == 4
+    assert len(apis["region-b"].authorized) == 4
+
+
+def test_sparse_creation_preserves_logical_node_ids(tmp_path):
+    settings = _settings(tmp_path)
+    apis = {region.id: FakeRegionalApi(region.id) for region in settings.regions}
+    manager = AliyunInstanceManager(settings, api_factory=apis.__getitem__)
+
+    hosts, creation = manager.create_campaign(
+        "campaign-sparse",
+        node_ids_by_region=((0, 8), (5,)),
+    )
+
+    assert [host.node_id for host in hosts] == [0, 5, 8]
+    assert [item["node_ids"] for item in creation] == [[0, 8], [5]]
 
 
 def test_termination_releases_tagged_instance_without_public_ip(tmp_path):

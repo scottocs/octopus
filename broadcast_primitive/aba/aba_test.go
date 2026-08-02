@@ -2,6 +2,7 @@ package aba
 
 import (
 	"context"
+	"crypto/ed25519"
 	"reflect"
 	"strconv"
 	"sync"
@@ -10,6 +11,106 @@ import (
 
 	"github.com/scottocs/octopus/broadcast_primitive/utils"
 )
+
+func TestFastPathUsesCoreQuorumForNonThreeFPlusOneCommittee(t *testing.T) {
+	_, privateKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := NewABA(
+		"node0", "threshold-test-node0", "",
+		map[string]string{}, map[string]int{}, nil, abaMsgTypes,
+		2, 8, 6, 0, privateKey, nil, nil, false,
+	)
+	id := ABAInstanceID{Start: 0, End: 7}
+	for sender := 0; sender < 5; sender++ {
+		a.HandleINITMsg(&INITMsg{
+			Abaname: "threshold-test-node" + strconv.Itoa(sender),
+			Sender:  "node" + strconv.Itoa(sender),
+			Start:   id.Start,
+			End:     id.End,
+			Value:   true,
+		})
+	}
+	if a.fastDecided[id] {
+		t.Fatal("fast path accepted 2f+1=5 inputs; want unified q=n-f=6")
+	}
+	a.HandleINITMsg(&INITMsg{
+		Abaname: "threshold-test-node5",
+		Sender:  "node5",
+		Start:   id.Start,
+		End:     id.End,
+		Value:   true,
+	})
+	if !a.fastDecided[id] {
+		t.Fatal("fast path did not accept unified q=n-f=6 inputs")
+	}
+
+	for sender := 0; sender < 5; sender++ {
+		a.HandleFINISHMsg(&FINISHMsg{
+			Abaname: "threshold-test-node" + strconv.Itoa(sender),
+			Sender:  "node" + strconv.Itoa(sender),
+			Start:   id.Start,
+			End:     id.End,
+			Value:   true,
+		})
+	}
+	if a.decided[id] {
+		t.Fatal("FINISH fast path accepted 2f+1=5 messages; want unified q=n-f=6")
+	}
+	a.HandleFINISHMsg(&FINISHMsg{
+		Abaname: "threshold-test-node5",
+		Sender:  "node5",
+		Start:   id.Start,
+		End:     id.End,
+		Value:   true,
+	})
+	if !a.decided[id] {
+		t.Fatal("FINISH fast path did not accept unified q=n-f=6 messages")
+	}
+}
+
+func TestFinishFastPathRequiresMatchingQuorum(t *testing.T) {
+	_, privateKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := NewABA(
+		"node0", "finish-value-test-node0", "",
+		map[string]string{}, map[string]int{}, nil, abaMsgTypes,
+		2, 8, 6, 0, privateKey, nil, nil, false,
+	)
+	id := ABAInstanceID{Start: 8, End: 15}
+	for sender := 0; sender < 5; sender++ {
+		a.HandleFINISHMsg(&FINISHMsg{
+			Abaname: "finish-value-test-node" + strconv.Itoa(sender),
+			Sender:  "node" + strconv.Itoa(sender),
+			Start:   id.Start,
+			End:     id.End,
+			Value:   true,
+		})
+	}
+	a.HandleFINISHMsg(&FINISHMsg{
+		Abaname: "finish-value-test-node5",
+		Sender:  "node5",
+		Start:   id.Start,
+		End:     id.End,
+		Value:   false,
+	})
+	if a.decided[id] {
+		t.Fatal("mixed FINISH values formed a quorum")
+	}
+	a.HandleFINISHMsg(&FINISHMsg{
+		Abaname: "finish-value-test-node6",
+		Sender:  "node6",
+		Start:   id.Start,
+		End:     id.End,
+		Value:   true,
+	})
+	if !a.decided[id] {
+		t.Fatal("matching q=n-f FINISH values did not form a quorum")
+	}
+}
 
 // ABA message type tags
 const (
@@ -303,5 +404,71 @@ func TestABA4NodesParallel(t *testing.T) {
 		})
 
 		t.Logf("Instance %d reached consensus", tc.instanceID)
+	}
+}
+
+func TestABAReleaseDropsStateAndRejectsLateMessages(t *testing.T) {
+	a := NewABA(
+		"node0", "Octopus-r0-aba-node0", "", nil, nil, nil, nil,
+		1, 4, 3, 3, nil, nil, nil, false,
+	)
+	id := ABAInstanceID{Start: 8, End: 15}
+
+	a.lock.Lock()
+	a.round[id] = 2
+	a.est[id] = true
+	a.decided[id] = true
+	a.ensureInstanceRound(id, 2)
+	a.initFrom[id]["node0"] = true
+	a.initValues[id][true] = 1
+	a.initSent[id] = true
+	a.finishFrom[id]["node0"] = true
+	a.finishSent[id] = true
+	a.finishValue[id] = true
+	a.fastDecided[id] = true
+	a.bvalFrom[id][2][true]["node0"] = true
+	a.bvalSent[id][2][true] = true
+	a.binValues[id][2][true] = true
+	a.auxFromSender[id][2]["node0"] = true
+	a.auxValues[id][2][true] = true
+	a.auxSent[id][2] = true
+	a.confFromSender[id][2]["node0"] = true
+	a.confValues[id][2][true] = true
+	a.confSent[id][2] = true
+	a.coinBit[id][2] = 1
+	a.coinReady[id][2] = true
+	a.lock.Unlock()
+
+	a.ReleaseInstance(id.Start, id.End)
+
+	assertReleased := func() {
+		t.Helper()
+		a.lock.Lock()
+		defer a.lock.Unlock()
+		if !a.released[id] {
+			t.Fatal("release tombstone was not retained")
+		}
+		if len(a.round) != 0 || len(a.est) != 0 || len(a.decided) != 0 || len(a.decisionOnce) != 0 ||
+			len(a.initFrom) != 0 || len(a.initValues) != 0 || len(a.initSent) != 0 ||
+			len(a.finishFrom) != 0 || len(a.finishSent) != 0 || len(a.finishValue) != 0 || len(a.fastDecided) != 0 ||
+			len(a.bvalFrom) != 0 || len(a.bvalSent) != 0 || len(a.binValues) != 0 ||
+			len(a.auxFromSender) != 0 || len(a.auxValues) != 0 || len(a.auxSent) != 0 ||
+			len(a.confFromSender) != 0 || len(a.confValues) != 0 || len(a.confSent) != 0 ||
+			len(a.coinContainer) != 0 || len(a.coinBit) != 0 || len(a.coinReady) != 0 {
+			t.Fatal("per-instance ABA state survived or was recreated after release")
+		}
+	}
+	assertReleased()
+
+	a.Propose(id.Start, id.End, true)
+	a.HandleINITMsg(&INITMsg{Abaname: a.abaName, Sender: "node1", Start: id.Start, End: id.End, Value: true})
+	a.HandleBVALMsg(&BVALMsg{Abaname: a.abaName, Sender: "node1", Start: id.Start, End: id.End, Round: 2, Value: true})
+	a.HandleFINISHMsg(&FINISHMsg{Abaname: a.abaName, Sender: "node1", Start: id.Start, End: id.End, Value: true})
+	assertReleased()
+
+	select {
+	case decision := <-a.decideCh:
+		t.Fatalf("late message emitted another decision: %+v", decision)
+	default:
 	}
 }

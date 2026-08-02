@@ -46,11 +46,8 @@ func ConfigWithThreshold(n, f int, thresholdFunc func(n, f int) int) TestConfig 
 	}
 }
 
-// ThresholdNMinusF returns n - f (used by ABA, CBC).
+// ThresholdNMinusF returns the unified q=n-f test threshold.
 func ThresholdNMinusF(n, f int) int { return n - f }
-
-// Threshold2FPlus1 returns 2f + 1 (used by PB, LE).
-func Threshold2FPlus1(n, f int) int { return 2*f + 1 }
 
 // ClusterInfo holds all cluster-related information for tests.
 type ClusterInfo struct {

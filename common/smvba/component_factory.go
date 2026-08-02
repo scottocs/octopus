@@ -30,11 +30,12 @@ type ComponentConfig struct {
 // SMVBAComponentFactory manages the creation and storage of SMVBA components (PB1, PB2, LE)
 // This eliminates the duplicated getOrCreate methods across different protocols
 type SMVBAComponentFactory struct {
-	pb1Instances map[uint64]map[uint64]*pb.ProvableBroadcaster
-	pb2Instances map[uint64]map[uint64]*pb.ProvableBroadcaster
-	leInstances  map[uint64]map[uint64]*le.LeaderElection
-	lock         sync.RWMutex
-	config       *ComponentConfig
+	pb1Instances  map[uint64]map[uint64]*pb.ProvableBroadcaster
+	pb2Instances  map[uint64]map[uint64]*pb.ProvableBroadcaster
+	leInstances   map[uint64]map[uint64]*le.LeaderElection
+	retiredEpochs map[uint64]bool
+	lock          sync.RWMutex
+	config        *ComponentConfig
 
 	// Message type tags for different components
 	pb1MsgType pb.PbMsgType
@@ -45,13 +46,14 @@ type SMVBAComponentFactory struct {
 // NewSMVBAComponentFactory creates a new component factory
 func NewSMVBAComponentFactory(config *ComponentConfig, pb1MsgType, pb2MsgType pb.PbMsgType, leMsgType le.LeMsgType) *SMVBAComponentFactory {
 	return &SMVBAComponentFactory{
-		pb1Instances: make(map[uint64]map[uint64]*pb.ProvableBroadcaster),
-		pb2Instances: make(map[uint64]map[uint64]*pb.ProvableBroadcaster),
-		leInstances:  make(map[uint64]map[uint64]*le.LeaderElection),
-		config:       config,
-		pb1MsgType:   pb1MsgType,
-		pb2MsgType:   pb2MsgType,
-		leMsgType:    leMsgType,
+		pb1Instances:  make(map[uint64]map[uint64]*pb.ProvableBroadcaster),
+		pb2Instances:  make(map[uint64]map[uint64]*pb.ProvableBroadcaster),
+		leInstances:   make(map[uint64]map[uint64]*le.LeaderElection),
+		retiredEpochs: make(map[uint64]bool),
+		config:        config,
+		pb1MsgType:    pb1MsgType,
+		pb2MsgType:    pb2MsgType,
+		leMsgType:     leMsgType,
 	}
 }
 
@@ -65,6 +67,9 @@ func (f *SMVBAComponentFactory) buildInstanceName(epoch, view uint64, component 
 func (f *SMVBAComponentFactory) GetOrCreatePB1(epoch uint64, view uint64) *pb.ProvableBroadcaster {
 	f.lock.Lock()
 	defer f.lock.Unlock()
+	if f.retiredEpochs[epoch] {
+		return nil
+	}
 
 	if _, exists := f.pb1Instances[epoch]; !exists {
 		f.pb1Instances[epoch] = make(map[uint64]*pb.ProvableBroadcaster)
@@ -100,6 +105,9 @@ func (f *SMVBAComponentFactory) GetOrCreatePB1(epoch uint64, view uint64) *pb.Pr
 func (f *SMVBAComponentFactory) GetOrCreatePB2(epoch uint64, view uint64) *pb.ProvableBroadcaster {
 	f.lock.Lock()
 	defer f.lock.Unlock()
+	if f.retiredEpochs[epoch] {
+		return nil
+	}
 
 	if _, exists := f.pb2Instances[epoch]; !exists {
 		f.pb2Instances[epoch] = make(map[uint64]*pb.ProvableBroadcaster)
@@ -135,6 +143,9 @@ func (f *SMVBAComponentFactory) GetOrCreatePB2(epoch uint64, view uint64) *pb.Pr
 func (f *SMVBAComponentFactory) GetOrCreateLE(epoch uint64, view uint64) *le.LeaderElection {
 	f.lock.Lock()
 	defer f.lock.Unlock()
+	if f.retiredEpochs[epoch] {
+		return nil
+	}
 
 	if _, exists := f.leInstances[epoch]; !exists {
 		f.leInstances[epoch] = make(map[uint64]*le.LeaderElection)
@@ -164,4 +175,15 @@ func (f *SMVBAComponentFactory) GetOrCreateLE(epoch uint64, view uint64) *le.Lea
 
 	f.leInstances[epoch][view] = inst
 	return inst
+}
+
+// ReleaseEpoch drops every PB/LE component for a completed or abandoned MVBA
+// epoch. The protocol layer must reject late messages for the retired epoch.
+func (f *SMVBAComponentFactory) ReleaseEpoch(epoch uint64) {
+	f.lock.Lock()
+	defer f.lock.Unlock()
+	f.retiredEpochs[epoch] = true
+	delete(f.pb1Instances, epoch)
+	delete(f.pb2Instances, epoch)
+	delete(f.leInstances, epoch)
 }

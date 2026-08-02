@@ -12,7 +12,6 @@ import (
 	"github.com/hashicorp/go-hclog"
 	"github.com/scottocs/octopus/broadcast_primitive/aba"
 	"github.com/scottocs/octopus/common/base"
-	"github.com/scottocs/octopus/common/testutil"
 	"github.com/scottocs/octopus/config"
 	"github.com/scottocs/octopus/sign"
 )
@@ -20,7 +19,9 @@ import (
 // setupOctopusNodes initializes nodes, networking, CBC, and ABA
 func setupOctopusNodes(logLevel int, n int, f int, batchSize int, rounds int, useThresholdCrypto bool, txSize int, abaRowThreshold int, producerSpace uint64) []*Node {
 	// Build node names and cluster maps dynamically for n nodes
-	const basePort = 8100
+	// Keep active tests disjoint from the frozen archive/octopus package,
+	// which still binds 8100-8103 when `go test ./...` runs packages in parallel.
+	const basePort = 18100
 	const portIncrement = 1
 
 	names := make([]string, n)
@@ -79,6 +80,12 @@ func setupOctopusNodes(logLevel int, n int, f int, batchSize int, rounds int, us
 			useThresholdCrypto,
 			txSize,
 		)
+		confs[i].AbaRowThreshold = abaRowThreshold
+		confs[i].ProducerSpace = int(producerSpace)
+		confs[i].FaultyNumber = f
+		for nodeID := 0; nodeID < f; nodeID++ {
+			confs[i].FaultyNodes = append(confs[i].FaultyNodes, nodeID)
+		}
 		nodes[i] = NewNode(confs[i], producerSpace)
 		nodes[i].abaRowThreshold = abaRowThreshold
 		if err := nodes[i].StartP2PListen(); err != nil {
@@ -112,15 +119,16 @@ func newRowConsensusTestNode(nodeNum, rowThreshold int) *Node {
 			QuorumNum: nodeNum - (nodeNum-1)/3,
 			Logger:    hclog.NewNullLogger(),
 		},
-		abaRowThreshold: rowThreshold,
-		ledger:          base.NewCommonLedger(),
-		pendingBlocks:   make(map[uint64]map[uint64]*Block),
-		resolvedBlocks:  make(map[uint64]uint8),
-		producerSpace:   uint64(rowThreshold + 1),
-		roundNumber:     100,
-		nextHeight:      make(chan uint64, 1),
-		stats:           base.NewStatistics(),
-		abaStarted:      make(map[uint64]bool),
+		abaRowThreshold:  rowThreshold,
+		ledger:           base.NewCommonLedger(),
+		pendingBlocks:    make(map[uint64]map[uint64]*Block),
+		resolvedBlocks:   make(map[uint64]uint8),
+		producerSpace:    uint64(rowThreshold + 1),
+		payloadRetention: uint64(rowThreshold + 1),
+		roundNumber:      100,
+		nextHeight:       make(chan uint64, 1),
+		stats:            base.NewStatistics(),
+		abaStarted:       make(map[uint64]bool),
 	}
 }
 
@@ -177,6 +185,28 @@ func TestCollectABATriggerRequestsLockedUsesLookAheadQuorum(t *testing.T) {
 	request := requests[0]
 	if request.instanceHeight != 0 || request.start != 0 || request.end != 11 || request.value {
 		t.Fatalf("unexpected look-ahead root request: %+v", request)
+	}
+}
+
+func TestCollectABATriggerRequestsLockedDoesNotWaitForEarlierEpoch(t *testing.T) {
+	node := newRowConsensusTestNode(4, 1)
+	for proposerID := uint64(0); proposerID < 3; proposerID++ {
+		addTestRQC(node, 2, proposerID)
+	}
+
+	// Epoch 0 is unresolved and consumerView is still zero, but epoch 2 is a
+	// sufficient look-ahead quorum to invoke the independent epoch-1 root.
+	requests := node.collectABATriggerRequestsLocked(2)
+	if len(requests) != 1 {
+		t.Fatalf("expected one independent future root request, got %d", len(requests))
+	}
+	request := requests[0]
+	if request.start != 4 || request.end != 7 || request.value {
+		t.Fatalf("unexpected epoch-1 root request: %+v", request)
+	}
+	if node.consumerView != 0 || node.abaStarted[0] {
+		t.Fatalf("future invocation changed or depended on prior delivery: view=%d started0=%t",
+			node.consumerView, node.abaStarted[0])
 	}
 }
 
@@ -305,6 +335,154 @@ func TestAdvanceViewCommitsOutOfOrderBatchesAsOnePrefix(t *testing.T) {
 	}
 }
 
+func TestProducerCapacityRequiresOrderedDelivery(t *testing.T) {
+	node := newRowConsensusTestNode(4, 2)
+	node.Index = 2
+	node.roundNumber = 10
+	node.producerSpace = 3
+	node.producerBroadcastLimit = 3
+
+	own := &Block{ProposerID: 2, Epoch: 0, BlockStatus: UnresolvedRQC, Timestamp: 1}
+	node.receiveBlock(0, own)
+	if node.producerBroadcastLimit != 3 {
+		t.Fatalf("producer limit = %d after own RQC, want 3", node.producerBroadcastLimit)
+	}
+
+	// An independently completed future epoch is retained out of order and must
+	// not open the producer window past an unresolved prefix.
+	node.onABADecided(aba.Decision{Start: 4, End: 7, Value: true})
+	if node.consumerView != 0 || node.producerBroadcastLimit != 3 {
+		t.Fatalf("future decision advanced producer: view=%d limit=%d",
+			node.consumerView, node.producerBroadcastLimit)
+	}
+
+	// Resolving the prefix exposes two completed columns and releases exactly two
+	// producer slots, preserving the configured three-column look-ahead window.
+	node.onABADecided(aba.Decision{Start: 0, End: 3, Value: true})
+	if node.consumerView != 8 || node.ledger.H != 2 {
+		t.Fatalf("ordered prefix = view %d, height %d; want 8, 2",
+			node.consumerView, node.ledger.H)
+	}
+	if node.producerBroadcastLimit != 5 {
+		t.Fatalf("producer limit = %d after two ordered columns, want 5", node.producerBroadcastLimit)
+	}
+}
+
+func TestCommitStatisticsCountOnlyMeasuredActivePayloadRQC(t *testing.T) {
+	node := newRowConsensusTestNode(4, 1)
+	node.roundNumber = 2
+	node.FaultyNodes = map[uint64]bool{1: true}
+
+	node.commitBlockLocked(0, &Block{
+		ProposerID:   0,
+		Epoch:        0,
+		Timestamp:    1,
+		Transactions: [][]byte{{1}},
+		BlockStatus:  ResolvedRQC,
+	})
+	node.commitBlockLocked(0, &Block{
+		ProposerID:   1,
+		Epoch:        0,
+		Timestamp:    1,
+		Transactions: [][]byte{{1}},
+		BlockStatus:  ResolvedRQC,
+	})
+	node.commitBlockLocked(0, &Block{
+		ProposerID:  2,
+		Epoch:       0,
+		Timestamp:   1,
+		BlockStatus: ResolvedRQC,
+	})
+	node.commitBlockLocked(1, &Block{
+		ProposerID:  3,
+		Epoch:       1,
+		Timestamp:   1,
+		BlockStatus: ResolvedDQC,
+	})
+	node.commitBlockLocked(2, &Block{
+		ProposerID:   0,
+		Epoch:        2,
+		Timestamp:    1,
+		Transactions: [][]byte{{1}},
+		BlockStatus:  ResolvedRQC,
+	})
+
+	if got := node.stats.CommittedBlockCount(); got != 1 {
+		t.Fatalf("measured committed blocks = %d, want 1", got)
+	}
+}
+
+func TestOctopusPrunesPayloadButRetainsResolutionStatus(t *testing.T) {
+	node := newRowConsensusTestNode(4, 1)
+	node.payloadRetention = 2
+	for height := uint64(0); height < 4; height++ {
+		node.commitBlockLocked(height, &Block{
+			Proposer:     "node0",
+			ProposerID:   0,
+			Epoch:        height,
+			Transactions: [][]byte{{byte(height)}},
+			BlockStatus:  ResolvedRQC,
+		})
+	}
+	node.ledger.H = 4
+	node.pruneLedgerPayloadsLocked()
+
+	if _, ok := node.ledger.Blocks[0]; ok {
+		t.Fatal("oldest payload column survived retention pruning")
+	}
+	if _, ok := node.ledger.Blocks[1]; ok {
+		t.Fatal("payload outside retention window survived pruning")
+	}
+	if node.ledger.Blocks[2][0] == nil || node.ledger.Blocks[3][0] == nil {
+		t.Fatal("recent recovery payload was pruned")
+	}
+	for height := uint64(0); height < 4; height++ {
+		if node.ledger.BlockStatus[height][0] != ResolvedRQC {
+			t.Fatalf("resolution status for height %d was lost", height)
+		}
+	}
+}
+
+func TestOctopusExactWindowWithSilentFault(t *testing.T) {
+	const (
+		nodes     = 4
+		faults    = 1
+		rounds    = 2
+		batchSize = 4
+	)
+	cluster := setupOctopusNodes(3, nodes, faults, batchSize, rounds, true, 32, 1, 3)
+	defer cleanupOctopus(cluster)
+	_ = cluster[0].Trans.Close()
+
+	for nodeID := faults; nodeID < nodes; nodeID++ {
+		go cluster[nodeID].HandleMsgLoop()
+		go cluster[nodeID].RunLoop()
+	}
+
+	deadline := time.After(60 * time.Second)
+	for nodeID := faults; nodeID < nodes; nodeID++ {
+		select {
+		case <-cluster[nodeID].statisticsFinish:
+		case <-deadline:
+			t.Fatalf("node%d did not finish the exact Octopus measurement window", nodeID)
+		}
+		metrics := cluster[nodeID].stats.CalculateMetrics(batchSize)
+		maxPayloads := rounds * (nodes - faults)
+		if metrics.BlockNum == 0 || metrics.BlockNum > maxPayloads || metrics.ValidBlockNum != metrics.BlockNum {
+			t.Fatalf("node%d total/valid blocks = %d/%d, want 1..%d complete payloads",
+				nodeID, metrics.BlockNum, metrics.ValidBlockNum, maxPayloads)
+		}
+		cluster[nodeID].Lock.RLock()
+		consumerView := cluster[nodeID].consumerView
+		cluster[nodeID].Lock.RUnlock()
+		expectedDecisions := uint64(rounds * nodes)
+		if consumerView != expectedDecisions {
+			t.Fatalf("node%d consumer view = %d, want exact decision window %d",
+				nodeID, consumerView, expectedDecisions)
+		}
+	}
+}
+
 func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 	txSize := 200                         // Size of each transaction in bytes
 	batchSize := 1000                     // Number of transactions per block
@@ -317,8 +495,11 @@ func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 
 	logLevel := 3 // Log level for nodes: see https://pkg.go.dev/github.com/hashicorp/go-hclog@v1.6.3#Level
 	nodes := setupOctopusNodes(logLevel, n, f, batchSize, rounds, useThresholdCrypto, txSize, abaRowThreshold, uint64(producerSpace))
-	faulty := testutil.RandomFaultySet(n, f)
-	t.Logf("octopus faulty node indices: %v", testutil.FaultyIndices(faulty))
+	faulty := make(map[int]bool, f)
+	for nodeID := 0; nodeID < f; nodeID++ {
+		faulty[nodeID] = true
+	}
+	t.Logf("octopus faulty node indices: [0,%d)", f)
 	statsNode := -1
 	// Start core loops
 	for i := 0; i < n; i++ {

@@ -45,6 +45,13 @@ func NewMVBAInstance(id uint64) *MVBAInstance {
 	}
 }
 
+// Retire drops both shared SMVBA state and Dumbo-NG-specific epoch state.
+// The node calls it while holding mvbaLock.
+func (m *MVBAInstance) Retire() {
+	m.BaseMVBAInstance.Retire()
+	m.pb1LockReceived = nil
+}
+
 // MVBAStatus is an alias for smvba.MVBAStatus
 type MVBAStatus = smvba.MVBAStatus
 

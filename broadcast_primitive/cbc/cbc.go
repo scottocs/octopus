@@ -68,6 +68,7 @@ type ConsistentBroadcaster struct {
 	finalSent      map[uint64]map[string]bool            // proposer-only: whether FINAL was sent
 	delivered      map[uint64]map[string]bool            // whether delivered already
 	pendingFinal   map[uint64]map[string]*FINALMsg       // DataSN -> Proposer -> FINAL message (arrived before VAL)
+	released       map[uint64]bool                       // delivered DataSNs whose message caches were discarded
 
 	logger hclog.Logger
 	dataCh chan Decision
@@ -109,6 +110,7 @@ func NewCBCer(name, cbcName, addrWithPort string,
 		finalSent:          make(map[uint64]map[string]bool),
 		delivered:          make(map[uint64]map[string]bool),
 		pendingFinal:       make(map[uint64]map[string]*FINALMsg),
+		released:           make(map[uint64]bool),
 		logger: hclog.New(&hclog.LoggerOptions{
 			Name:   cbcName,
 			Output: hclog.DefaultOutput,
@@ -116,6 +118,27 @@ func NewCBCer(name, cbcName, addrWithPort string,
 		}),
 		dataCh: make(chan Decision, n),
 	}
+}
+
+// Release discards all message and payload caches for a delivered DataSN while
+// retaining a small tombstone so late duplicates cannot recreate the state.
+func (c *ConsistentBroadcaster) Release(dataSN uint64) {
+	c.lock.Lock()
+	defer c.lock.Unlock()
+	c.released[dataSN] = true
+	delete(c.echoSigs, dataSN)
+	delete(c.echoFromSender, dataSN)
+	delete(c.valCache, dataSN)
+	delete(c.finalSent, dataSN)
+	delete(c.delivered, dataSN)
+	delete(c.pendingFinal, dataSN)
+}
+
+// IsReleased reports whether a DataSN has already been delivered and pruned.
+func (c *ConsistentBroadcaster) IsReleased(dataSN uint64) bool {
+	c.lock.Lock()
+	defer c.lock.Unlock()
+	return c.released[dataSN]
 }
 
 // ensure maps exist
@@ -191,6 +214,10 @@ func (c *ConsistentBroadcaster) BroadcastVALMsg(priKey ed25519.PrivateKey, dataS
 	}
 	// cache own VAL in case FINAL assembly needs it
 	c.lock.Lock()
+	if c.released[dataSN] {
+		c.lock.Unlock()
+		return nil
+	}
 	c.ensureMaps(dataSN, c.name)
 	c.valCache[dataSN][c.name] = data
 	c.lock.Unlock()
@@ -208,6 +235,10 @@ func (c *ConsistentBroadcaster) HandleCBCValMsg(priKey ed25519.PrivateKey, msg *
 
 	// Cache the data for later verification when FINAL arrives
 	c.lock.Lock()
+	if c.released[msg.DataSN] {
+		c.lock.Unlock()
+		return nil
+	}
 	c.ensureMaps(msg.DataSN, msg.Proposer)
 	c.valCache[msg.DataSN][msg.Proposer] = msg.Data
 	// Check if there's a pending FINAL message for this data
@@ -299,6 +330,10 @@ func (c *ConsistentBroadcaster) HandleCBCEchoMsg(priKey ed25519.PrivateKey, msg 
 	)
 
 	c.lock.Lock()
+	if c.released[msg.DataSN] {
+		c.lock.Unlock()
+		return nil
+	}
 	c.ensureMaps(msg.DataSN, msg.Proposer)
 	// de-dup senders
 	if c.echoFromSender[msg.DataSN][msg.Proposer][msg.Sender] {
@@ -322,7 +357,10 @@ func (c *ConsistentBroadcaster) HandleCBCEchoMsg(priKey ed25519.PrivateKey, msg 
 
 	resetFinalSent := func() {
 		c.lock.Lock()
-		c.finalSent[msg.DataSN][msg.Proposer] = false
+		if !c.released[msg.DataSN] {
+			c.ensureMaps(msg.DataSN, msg.Proposer)
+			c.finalSent[msg.DataSN][msg.Proposer] = false
+		}
 		c.lock.Unlock()
 	}
 
@@ -386,6 +424,10 @@ func (c *ConsistentBroadcaster) broadcastFINAL(priKey ed25519.PrivateKey, dataSN
 		}
 	}
 	c.lock.Lock()
+	if c.released[dataSN] {
+		c.lock.Unlock()
+		return nil
+	}
 	c.ensureMaps(dataSN, proposer)
 	c.finalSent[dataSN][proposer] = true
 	c.lock.Unlock()
@@ -403,6 +445,10 @@ func (c *ConsistentBroadcaster) HandleCBCFinalMsg(msg *FINALMsg) error {
 
 	// Check if we have the VAL data first
 	c.lock.Lock()
+	if c.released[msg.DataSN] {
+		c.lock.Unlock()
+		return nil
+	}
 	c.ensureMaps(msg.DataSN, msg.Proposer)
 	valData := c.valCache[msg.DataSN][msg.Proposer]
 	if valData == nil {
@@ -431,6 +477,10 @@ func (c *ConsistentBroadcaster) HandleCBCFinalMsg(msg *FINALMsg) error {
 	// In simulation mode, skip verification
 
 	c.lock.Lock()
+	if c.released[msg.DataSN] {
+		c.lock.Unlock()
+		return nil
+	}
 	c.ensureMaps(msg.DataSN, msg.Proposer)
 	if c.delivered[msg.DataSN][msg.Proposer] {
 		c.lock.Unlock()

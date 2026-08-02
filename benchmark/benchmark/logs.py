@@ -2,7 +2,7 @@ import csv
 import os
 from glob import glob
 from os.path import join
-from re import search
+from re import IGNORECASE, search
 from statistics import mean, median
 
 from benchmark.utils import Print
@@ -154,15 +154,22 @@ class LogParser:
         return self._robust_mean(vals)
 
     def _phase_breakdown(self):
-        """Average broadcast / wait / agreement percentages."""
-        bc = [s.broadcast_pct for s in self.node_stats if s.broadcast_pct > 0]
-        wt = [s.wait_pct for s in self.node_stats if s.wait_pct > 0]
-        ag = [s.agreement_pct for s in self.node_stats if s.agreement_pct > 0]
-        return (
-            self._robust_mean(bc),
-            self._robust_mean(wt),
-            self._robust_mean(ag),
-        )
+        """Average each node's normalized, mutually exclusive phase partition."""
+        normalized = []
+        for stats in self.node_stats:
+            total = stats.broadcast_pct + stats.wait_pct + stats.agreement_pct
+            if total <= 0:
+                continue
+            normalized.append(
+                (
+                    100 * stats.broadcast_pct / total,
+                    100 * stats.wait_pct / total,
+                    100 * stats.agreement_pct / total,
+                )
+            )
+        if not normalized:
+            return 0.0, 0.0, 0.0
+        return tuple(mean(values) for values in zip(*normalized))
 
     def result(self):
         tps = self._aggregate_throughput()
@@ -201,7 +208,17 @@ class LogParser:
             f.write(self.result())
 
     @classmethod
-    def process(cls, logs_dir, stats_dir, faults=0, protocol='octopus', nodes=0):
+    def process(
+        cls,
+        logs_dir,
+        stats_dir,
+        faults=0,
+        protocol='octopus',
+        nodes=0,
+        expected_blocks=0,
+        max_blocks=0,
+        expected_node_ids=None,
+    ):
         """Build a LogParser from downloaded stats files.
 
         logs_dir: directory containing node-*.log files (for error checking)
@@ -216,8 +233,10 @@ class LogParser:
         for filename in sorted(glob(join(logs_dir, 'node-*.log'))):
             with open(filename, 'r') as f:
                 content = f.read()
-            if search(r'panic', content):
-                Print.warn(f'Node panic detected in {filename}')
+            if search(r'\bpanic\b', content, IGNORECASE):
+                raise ParseError(f'Node panic detected in {filename}')
+            if search(r'max run time reached', content, IGNORECASE):
+                raise ParseError(f'Node watchdog expired in {filename}')
 
         # Parse stats CSV and metrics.log for each node.
         node_stats_list = []
@@ -242,7 +261,26 @@ class LogParser:
             name = base.replace('_metrics.log', '')
             log_map[name] = fpath
 
+        if set(csv_map) != set(log_map):
+            raise ParseError(
+                'Stats CSV/metrics node sets differ: '
+                f'csv={sorted(csv_map)}, metrics={sorted(log_map)}'
+            )
+
         all_names = sorted(set(csv_map.keys()) | set(log_map.keys()))
+        if expected_node_ids is not None:
+            expected_names = {f'node{int(node_id)}' for node_id in expected_node_ids}
+            if set(all_names) != expected_names:
+                raise ParseError(
+                    'Stats nodes differ from provisioned correct nodes: '
+                    f'got={all_names}, expected={sorted(expected_names)}'
+                )
+        elif nodes and len(all_names) != int(nodes) - int(faults):
+            raise ParseError(
+                f'Stats contain {len(all_names)} nodes, expected '
+                f'{int(nodes) - int(faults)} correct nodes'
+            )
+
         for name in all_names:
             ns = NodeStats()
             if name in csv_map:
@@ -252,6 +290,46 @@ class LogParser:
                 # Re-attach blocks if we parsed CSV too
                 if name in csv_map:
                     ns.blocks = _parse_stats_csv(csv_map[name])
+            if ns.valid_blocks != len(ns.blocks):
+                raise ParseError(
+                    f'{name} reports {ns.valid_blocks} complete blocks but CSV has '
+                    f'{len(ns.blocks)} rows'
+                )
+            data_sns = [block['dataSN'] for block in ns.blocks]
+            if len(data_sns) != len(set(data_sns)):
+                raise ParseError(f'{name} timing CSV contains duplicate DataSN values')
+            if ns.total_blocks == 0 or ns.total_blocks != ns.valid_blocks:
+                raise ParseError(
+                    f'{name} has invalid total/complete payload block counts '
+                    f'{ns.total_blocks}/{ns.valid_blocks}'
+                )
+            if expected_blocks and (
+                ns.total_blocks != int(expected_blocks)
+                or ns.valid_blocks != int(expected_blocks)
+            ):
+                raise ParseError(
+                    f'{name} has total/complete blocks '
+                    f'{ns.total_blocks}/{ns.valid_blocks}, expected '
+                    f'{int(expected_blocks)}/{int(expected_blocks)}'
+                )
+            if max_blocks and ns.total_blocks > int(max_blocks):
+                raise ParseError(
+                    f'{name} has {ns.total_blocks} payload blocks, maximum is '
+                    f'{int(max_blocks)} for the measurement window'
+                )
+            if ns.throughput <= 0 or ns.latency <= 0:
+                raise ParseError(f'{name} has committed blocks but invalid throughput/latency')
             node_stats_list.append(ns)
+
+        payload_counts = {ns.total_blocks for ns in node_stats_list}
+        payload_sets = {
+            frozenset(block['dataSN'] for block in ns.blocks)
+            for ns in node_stats_list
+        }
+        if len(payload_counts) != 1 or len(payload_sets) != 1:
+            raise ParseError(
+                'Correct nodes disagree on committed payload blocks: '
+                f'counts={sorted(payload_counts)}'
+            )
 
         return cls(node_stats_list, faults=faults, protocol=protocol, nodes=nodes)

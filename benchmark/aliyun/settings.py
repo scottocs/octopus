@@ -117,7 +117,7 @@ class AliyunSettings:
                     instance_raw.get("internet_max_bandwidth_out_mbps", 100)
                 ),
                 system_disk_category=str(
-                    instance_raw.get("system_disk_category", "cloud_essd_entry")
+                    instance_raw.get("system_disk_category", "cloud_essd")
                 ),
                 system_disk_gib=int(instance_raw.get("system_disk_gib", 20)),
                 image_name_pattern=str(

@@ -33,11 +33,18 @@ func (n *Node) HandleMsgLoop() {
 		case CBCValTag:
 			if m, ok := msgWithSig.Msg.(cbc.VALMsg); ok {
 				signer = m.Proposer
+				// Calculate block height from DataSN before preprocessing so a
+				// released CBC tombstone can reject late payloads without decoding.
+				height := m.DataSN / uint64(n.NodeNum)
+				cbcInst := n.getOrCreateCBCInstance(height)
 				onVerifyFail = func() {
 					n.Logger.Error("fail to verify the VALMsg's signature", "instanceID", m.Cbcname,
 						"sender", m.Proposer)
 				}
 				preprocess = func() bool {
+					if cbcInst.IsReleased(m.DataSN) {
+						return false
+					}
 					block := &Block{}
 					if err := utils.Decode(m.Data, block); err != nil {
 						n.Logger.Error("failed to decode block from VALMsg data", "error", err)
@@ -45,6 +52,10 @@ func (n *Node) HandleMsgLoop() {
 					}
 					// Must acquire lock when modifying pendingBlocks to prevent data race
 					n.Lock.Lock()
+					if statusMap := n.ledger.BlockStatus[block.Epoch]; statusMap != nil && (statusMap[block.ProposerID] == ResolvedRQC || statusMap[block.ProposerID] == ResolvedDQC) {
+						n.Lock.Unlock()
+						return false
+					}
 					if _, ok := n.pendingBlocks[block.Epoch]; !ok {
 						n.pendingBlocks[block.Epoch] = make(map[uint64]*Block)
 					}
@@ -52,9 +63,6 @@ func (n *Node) HandleMsgLoop() {
 					n.Lock.Unlock()
 					return true
 				}
-				// Calculate block height from DataSN
-				height := m.DataSN / uint64(n.NodeNum)
-				cbcInst := n.getOrCreateCBCInstance(height)
 				handle = func() { go cbcInst.HandleCBCValMsg(n.PrivateKey, &m) }
 			}
 		case CBCEchoTag:
@@ -600,17 +608,15 @@ func (n *Node) advanceViewLocked() {
 		return
 	}
 
-	// ledger.H remains an epoch/column height for the producer window. It moves
-	// only after AdvanceView has delivered every proposer position in a column.
+	// ledger.H is the externally delivered epoch/column height. Keep at most
+	// producerSpace columns ahead of this ordered prefix. ABA batches already
+	// admitted to the window still execute independently and may finish out of
+	// order; this is only backpressure against unbounded agreement concurrency.
 	deliveredColumns := n.consumerView / nodeNum
 	if deliveredColumns > n.ledger.H {
 		n.ledger.H = deliveredColumns
-		if n.producerSpace > 0 {
-			windowLimit := min(n.ledger.H+n.producerSpace-1, n.roundNumber+uint64(n.abaRowThreshold))
-			if windowLimit > n.producerBroadcastMaxHeight {
-				n.producerBroadcastMaxHeight = windowLimit
-			}
-		}
+		n.advanceProducerWindowLocked()
+		n.pruneLedgerPayloadsLocked()
 
 		select {
 		case n.nextHeight <- n.ledger.H:
@@ -619,6 +625,31 @@ func (n *Node) advanceViewLocked() {
 	}
 
 	n.Logger.Debug("advanced consumer view", "from", oldView, "to", n.consumerView)
+}
+
+// advanceProducerWindowLocked releases producer capacity only when the
+// consecutively ordered column prefix advances. The caller must hold n.Lock.
+func (n *Node) advanceProducerWindowLocked() {
+	producerEnd := n.roundNumber + uint64(n.abaRowThreshold)
+	admitted := min(n.ledger.H+n.producerSpace, producerEnd)
+	if admitted > n.producerBroadcastLimit {
+		n.producerBroadcastLimit = admitted
+	}
+}
+
+// pruneLedgerPayloadsLocked bounds recovery memory without changing ledger
+// status or statistics. Recent columns remain available to PULL; older payloads
+// are dropped only after their complete column has been ordered.
+func (n *Node) pruneLedgerPayloadsLocked() {
+	if n.ledger.H <= n.payloadRetention {
+		return
+	}
+	cutoff := n.ledger.H - n.payloadRetention
+	for height := range n.ledger.Blocks {
+		if height < cutoff {
+			delete(n.ledger.Blocks, height)
+		}
+	}
 }
 
 // pullMissingBlocks broadcasts pull requests for any missing blocks and updates statistics
@@ -735,13 +766,13 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 	n.Lock.Lock()
 	defer n.Lock.Unlock()
 
-	// Skip if already in ledger
-	if blocks, ok := n.ledger.Blocks[k]; ok {
-		if _, ok := blocks[i]; ok {
-			n.Logger.Debug("pull response received but block already in ledger",
-				"height_k", k, "height_i", i, "from", msg.Sender)
-			return
-		}
+	// BlockStatus is retained after old ledger payloads are pruned, so use it as
+	// the authoritative late-response tombstone.
+	if statuses := n.ledger.BlockStatus[k]; statuses != nil &&
+		(statuses[i] == ResolvedRQC || statuses[i] == ResolvedDQC) {
+		n.Logger.Debug("pull response received but block already resolved",
+			"height_k", k, "height_i", i, "from", msg.Sender)
+		return
 	}
 
 	// Skip if already have valid block in pending

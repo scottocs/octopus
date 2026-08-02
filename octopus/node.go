@@ -26,7 +26,8 @@ type Node struct {
 	blockSend                  map[uint64]map[uint64]bool   // mark whether have sent pending block at height k from proposer i
 	producerSpace              uint64                       // the maximum space that producer can use to generate new blocks
 	producerBroadcastCurHeight uint64                       // the current height up to which producer will broadcast blocks
-	producerBroadcastMaxHeight uint64                       // the height up to which producer can broadcast blocks
+	producerBroadcastLimit     uint64                       // exclusive height admitted by ordered delivery
+	payloadRetention           uint64                       // recent committed columns retained for PULL
 
 	roundNumber uint64 // the number of rounds the protocol will run
 
@@ -75,13 +76,17 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 		conf.LogLevel,
 		"Octopus",
 	)
+	baseNode.ConfigureSilentFaults(conf.FaultyNumber, conf.FaultyNodes)
 	// Add reflectedTypesMap to BaseNode
 	baseNode.ReflectedTypesMap = reflectedTypesMap
 
 	n := Node{
 		BaseNode:           baseNode,
 		useThresholdCrypto: conf.UseThresholdCrypto,
-		abaRowThreshold:    1, // default to one column per root batch
+		abaRowThreshold:    conf.AbaRowThreshold,
+	}
+	if n.abaRowThreshold <= 0 {
+		n.abaRowThreshold = 1
 	}
 
 	// Initialize protocol-specific fields
@@ -90,11 +95,16 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 	n.resolvedBlocks = make(map[uint64]uint8)
 	n.consumerView = 0
 	n.blockSend = make(map[uint64]map[uint64]bool)
+	n.roundNumber = uint64(conf.Round)
 	n.producerSpace = producerSpace
 	n.producerBroadcastCurHeight = 0
-	n.producerBroadcastMaxHeight = n.producerSpace - 1
+	producerEnd := n.roundNumber + uint64(n.abaRowThreshold)
+	n.producerBroadcastLimit = min(n.producerSpace, producerEnd)
+	n.payloadRetention = max(n.producerSpace, uint64(2*n.abaRowThreshold))
+	if n.payloadRetention == 0 {
+		n.payloadRetention = 1
+	}
 
-	n.roundNumber = uint64(conf.Round)
 	n.nextHeight = make(chan uint64, 1)
 
 	n.stats = base.NewStatistics()
@@ -138,7 +148,7 @@ func (n *Node) RunLoop() {
 
 			// Reserve the next height strictly under the lock to avoid duplicate broadcasts.
 			n.Lock.Lock()
-			if n.producerBroadcastCurHeight <= n.producerBroadcastMaxHeight && n.producerBroadcastCurHeight <= n.roundNumber+uint64(n.abaRowThreshold) {
+			if n.producerBroadcastCurHeight < n.producerBroadcastLimit {
 				nextHeight = n.producerBroadcastCurHeight
 				n.producerBroadcastCurHeight++
 				shouldBroadcast = true
@@ -169,30 +179,34 @@ func (n *Node) RunLoop() {
 	n.calculateAndLogStatistics()
 }
 
-// waitUntilAllBlocksCommitted waits until all expected blocks are committed
-// For Octopus, we expect (roundNumber + 1) * NodeNum blocks
+// waitUntilAllBlocksCommitted waits until every logical decision in the exact
+// measurement window is resolved. A correct proposer's late payload may still
+// resolve to DQC, so completion cannot be based on the number of RQC payloads.
+// Look-ahead columns only decide the final batch and are not measured.
 func (n *Node) waitUntilAllBlocksCommitted() {
 	if n.NodeNum == 0 {
 		return
 	}
-	expectedBlocks := float64(n.roundNumber) * float64(n.GetQuorumSize()) * 0.7 // 100% of total blocks
+	expectedDecisions := n.roundNumber * uint64(n.NodeNum)
 
 	// Condition check function
 	conditionFn := func() bool {
 		n.Lock.RLock()
 		defer n.Lock.RUnlock()
-		return n.stats.CommittedBlockCount() >= int(expectedBlocks)
+		return n.consumerView >= expectedDecisions
 	}
 
 	// Progress logging function
 	logProgressFn := func() {
 		n.Lock.RLock()
-		committed := n.stats.CommittedBlockCount()
+		consumerView := n.consumerView
 		n.Lock.RUnlock()
+		committed := n.stats.CommittedBlockCount()
 
-		n.Logger.Info("waiting for blocks to commit",
-			"committed", committed,
-			"expected", expectedBlocks)
+		n.Logger.Info("waiting for measurement decisions",
+			"consumerView", consumerView,
+			"expectedDecisions", expectedDecisions,
+			"payloadBlocks", committed)
 	}
 
 	// Use common wait logic
@@ -208,18 +222,32 @@ func (n *Node) calculateAndLogStatistics() {
 		return
 	}
 
-	// Log DQC rate
+	// Log the DQC share over the same exact measurement window. Look-ahead
+	// decisions must not affect the paper metric.
 	dqcNum := 0
-	for _, statusMap := range n.ledger.BlockStatus {
+	resolvedNum := 0
+	n.Lock.RLock()
+	for height, statusMap := range n.ledger.BlockStatus {
+		if height >= n.roundNumber {
+			continue
+		}
 		for _, status := range statusMap {
-			if status == ResolvedDQC {
+			switch status {
+			case ResolvedRQC:
+				resolvedNum++
+			case ResolvedDQC:
 				dqcNum++
+				resolvedNum++
 			}
 		}
 	}
-	dqcRate := float64(dqcNum) / float64(metrics.BlockNum) * 100
+	n.Lock.RUnlock()
+	dqcRate := 0.0
+	if resolvedNum > 0 {
+		dqcRate = float64(dqcNum) / float64(resolvedNum) * 100
+	}
 	n.Logger.Info(fmt.Sprintf("ABA Instance count: %d", n.abaInstanceNum))
-	n.Logger.Info(fmt.Sprintf("DQC rate: %.2f%% (%d/%d)", dqcRate, dqcNum, metrics.BlockNum))
+	n.Logger.Info(fmt.Sprintf("DQC rate: %.2f%% (%d/%d)", dqcRate, dqcNum, resolvedNum))
 }
 
 // NewBlock creates a new block for the given height and proposer index
@@ -294,8 +322,14 @@ func (n *Node) commitBlockLocked(height uint64, block *Block) {
 		n.ledger.HList[proposerID] = height + 1
 	}
 
-	// Record commit metrics if block has valid timestamp
-	if block.Timestamp > 0 {
+	// Paper metrics count only real payload blocks proposed by provisioned
+	// correct nodes. DQC blocks and synthetic pull placeholders contain no
+	// transactions and must not be credited with a full batch.
+	if block.Timestamp > 0 &&
+		len(block.Transactions) > 0 &&
+		block.BlockStatus == ResolvedRQC &&
+		!n.FaultyNodes[proposerID] &&
+		height < n.roundNumber {
 		commitAt := time.Now().UnixNano()
 		// Record final commit time
 		dataSN := uint64(n.NodeNum)*height + proposerID
@@ -397,6 +431,7 @@ func (n *Node) getOrCreateABAInstance(abaKey uint64) *aba.AsynchronousBinaryAgre
 func (n *Node) startCBCListener(height uint64, cbcInst *cbc.ConsistentBroadcaster) {
 	cbcDataCh := cbcInst.ReturnDataChan()
 	for data := range cbcDataCh {
+		cbcInst.Release(data.DataSN)
 		n.onCBCDelivered(data)
 	}
 }
@@ -405,6 +440,7 @@ func (n *Node) startCBCListener(height uint64, cbcInst *cbc.ConsistentBroadcaste
 func (n *Node) startABAListener(height uint64, abaInst *aba.AsynchronousBinaryAgreement) {
 	abaDecideCh := abaInst.ReturnDecisionChan()
 	for decision := range abaDecideCh {
+		abaInst.ReleaseInstance(decision.Start, decision.End)
 		n.onABADecided(decision)
 	}
 }
@@ -422,7 +458,23 @@ func (n *Node) StatisticsFinish() chan bool {
 // SetAbaRowThreshold sets the number of columns covered by one root ABA batch.
 // The method keeps the historical configuration name for compatibility.
 func (n *Node) SetAbaRowThreshold(threshold int) {
+	if threshold <= 0 {
+		threshold = 1
+	}
+	n.Lock.Lock()
+	defer n.Lock.Unlock()
 	n.abaRowThreshold = threshold
+	n.payloadRetention = max(n.producerSpace, uint64(2*threshold))
+	if n.payloadRetention == 0 {
+		n.payloadRetention = 1
+	}
+	producerEnd := n.roundNumber + uint64(threshold)
+	admitted := n.ledger.H + n.producerSpace
+	newLimit := min(admitted, producerEnd)
+	if newLimit < n.producerBroadcastCurHeight {
+		newLimit = n.producerBroadcastCurHeight
+	}
+	n.producerBroadcastLimit = newLimit
 }
 
 // EnsurePendingBlocksMap ensures the pendingBlocks sub-map for a given height exists

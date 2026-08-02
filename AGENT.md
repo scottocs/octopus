@@ -62,7 +62,7 @@ er
 ## 关键实现约定
 
 - `dataSN = epochOrHeight * NodeNum + proposerID` 是统计、广播和协议实例映射的核心编号，不要随意改。
-- `BaseNode.QuorumNum = ceil(2n/3)`，`GetFaultyNum() = (n-1)/3`。CBC/ABA/PB/LE 各自还会计算自己的阈值，改 quorum 要全链路检查。
+- `f = floor((n-1)/3)`，`BaseNode.QuorumNum = q = n-f`。CBC/ABA/PB/LE、SMVBA 与阈值密钥生成必须使用同一个 q；改 quorum 要全链路检查，不能重新混入 `2f+1` 或 `ceil(2n/3)`。
 - 所有网络消息都要：
   - 定义 transport tag。
   - 加到对应协议的 `reflectedTypesMap`。

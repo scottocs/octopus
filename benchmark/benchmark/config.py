@@ -35,6 +35,7 @@ class GoConfigGenerator:
             'batch_size': bp.batch_size,
             'round': bp.round,
             'faulty_number': bp.faults,
+            'faulty_nodes': bp.faulty_nodes,
             'protocol': bp.protocol,
             'use_threshold_crypto': bp.use_threshold_crypto,
             'tx_size': bp.tx_size,
@@ -90,6 +91,7 @@ class BenchParameters:
             self.nodes = [int(x) for x in nodes]
             self.tx_size = int(json['tx_size'])
             self.faults = int(json['faults'])
+            raw_faulty_nodes = json.get('faulty_nodes')
             self.duration = int(json['duration'])
             self.runs = int(json['runs']) if 'runs' in json else 1
             self.protocol = str(json.get('protocol', 'octopus'))
@@ -107,6 +109,23 @@ class BenchParameters:
 
         if min(self.nodes) <= self.faults:
             raise ConfigError('There should be more nodes than faults')
+        if self.duration <= 0 or self.runs <= 0 or self.round <= 0:
+            raise ConfigError('duration, runs, and round must be positive')
+        node_count = max(self.nodes)
+        if raw_faulty_nodes is None:
+            self.faulty_nodes = list(range(self.faults))
+        else:
+            try:
+                self.faulty_nodes = [int(value) for value in raw_faulty_nodes]
+            except (TypeError, ValueError):
+                raise ConfigError('faulty_nodes must be a list of node indices')
+        if len(self.faulty_nodes) != self.faults:
+            raise ConfigError('faulty_nodes length must equal faults')
+        if len(set(self.faulty_nodes)) != len(self.faulty_nodes):
+            raise ConfigError('faulty_nodes must be unique')
+        if any(index < 0 or index >= node_count for index in self.faulty_nodes):
+            raise ConfigError('faulty_nodes contains an out-of-range node index')
+        self.faulty_nodes.sort()
 
     def config_name(self, nodes):
         nodes = int(nodes)
@@ -116,6 +135,8 @@ class BenchParameters:
         )
         if self.protocol == 'octopus':
             name += f'-aba{self.aba_row_threshold}-ps{self.producer_space}'
+        if self.faulty_nodes:
+            name += '-fn' + '_'.join(str(index) for index in self.faulty_nodes)
         return name
 
 

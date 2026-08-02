@@ -14,7 +14,7 @@
     "charge_type": "PostPaid",
     "internet_charge_type": "PayByTraffic",
     "internet_max_bandwidth_out_mbps": 100,
-    "system_disk_category": "cloud_essd_entry",
+    "system_disk_category": "cloud_essd",
     "system_disk_gib": 20,
     "image_name_pattern": "ubuntu_22_04_x64*",
     "auto_release_minutes": 120,

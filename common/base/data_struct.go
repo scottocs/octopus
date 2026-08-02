@@ -143,6 +143,18 @@ func (s *Statistics) SetFinalCommitTime(dataSN uint64, timestamp int64) {
 	s.FinalCommitTimes[dataSN] = timestamp
 }
 
+// BlockLatency returns a synchronized broadcast-to-commit duration.
+func (s *Statistics) BlockLatency(dataSN uint64) (time.Duration, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	start, hasStart := s.BroadcastStartTimes[dataSN]
+	commit, hasCommit := s.FinalCommitTimes[dataSN]
+	if !hasStart || !hasCommit || commit <= start {
+		return 0, false
+	}
+	return time.Duration(commit - start), true
+}
+
 // MetricsResult holds the calculated performance metrics
 type MetricsResult struct {
 	BlockNum           int     // number of committed blocks
@@ -177,57 +189,36 @@ func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
 	var totalBroadcast, totalWait, totalAgreement, totalLatency int64
 	var lastCommitTime int64
 	var firstBroadcastTime int64 = -1
-	missingTimingCount := 0
-	totalLatencyCounted := 0
+	validBlockCount := 0
 
 	for dataSN, commitTime := range s.FinalCommitTimes {
 		broadcastStart, hasBroadcastStart := s.BroadcastStartTimes[dataSN]
 		broadcastEnd, hasBroadcastEnd := s.BroadcastEndTimes[dataSN]
 		agreementStart, hasAgreementStart := s.AgreementStartTimes[dataSN]
 
-		// Track first broadcast time for throughput calculation
-		if hasBroadcastStart {
-			// Calculate latency for each block: from broadcast start to commit
-			blockLatency := commitTime - broadcastStart
-			totalLatency += blockLatency
-			totalLatencyCounted++
-
-			if firstBroadcastTime == -1 || broadcastStart < firstBroadcastTime {
-				firstBroadcastTime = broadcastStart
-			}
-		}
-
-		// Track last commit time for throughput calculation
-		if commitTime > lastCommitTime {
-			lastCommitTime = commitTime
-		}
-
-		// Check if all timing information is available
-		if !hasBroadcastStart || !hasBroadcastEnd || !hasAgreementStart {
-			missingTimingCount++
+		// Every exported and aggregated sample must use the same complete,
+		// positive broadcast-to-commit interval. This prevents partial timing
+		// records from inflating the throughput numerator.
+		if !hasBroadcastStart || !hasBroadcastEnd || !hasAgreementStart || commitTime <= broadcastStart {
 			continue
 		}
+		validBlockCount++
+		totalLatency += commitTime - broadcastStart
 
-		totalBroadcast += IfThenElse(broadcastEnd > broadcastStart, broadcastEnd-broadcastStart, int64(0)).(int64)
-		totalWait += IfThenElse(agreementStart > broadcastEnd, agreementStart-broadcastEnd, int64(0)).(int64)
-		totalAgreement += IfThenElse(commitTime > agreementStart, commitTime-agreementStart, int64(0)).(int64)
-
-		// Track first broadcast time for throughput calculation
 		if firstBroadcastTime == -1 || broadcastStart < firstBroadcastTime {
 			firstBroadcastTime = broadcastStart
 		}
-
-		// Track last commit time for throughput calculation
 		if commitTime > lastCommitTime {
 			lastCommitTime = commitTime
 		}
-	}
 
-	validBlockCount := blockNum - missingTimingCount
-	if missingTimingCount > 0 {
-		// Log warning about missing timing data
-		// Note: Can't access logger here, but this shouldn't happen in production
-		// All committed blocks should have complete timing information
+		broadcastTime, waitTime, agreementTime := partitionTiming(
+			broadcastStart, broadcastEnd, agreementStart, commitTime,
+		)
+		totalBroadcast += broadcastTime
+		totalWait += waitTime
+		totalAgreement += agreementTime
+
 	}
 
 	// Set valid block count in result
@@ -236,7 +227,7 @@ func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
 	// Convert to seconds and store in result
 	if validBlockCount > 0 {
 		// Latency: average time from each block's broadcast start to its commit
-		result.Latency = float64(totalLatency) / 1e9 / float64(totalLatencyCounted)
+		result.Latency = float64(totalLatency) / 1e9 / float64(validBlockCount)
 
 		result.TotalBroadcastTime = float64(totalBroadcast) / 1e9
 		result.TotalWaitTime = float64(totalWait) / 1e9
@@ -248,7 +239,7 @@ func (s *Statistics) CalculateMetrics(batchSize int) *MetricsResult {
 		timeSpan := float64(lastCommitTime-firstBroadcastTime) / 1e9
 		result.TotalRunTime = timeSpan
 		if timeSpan > 0 {
-			result.Throughput = float64(blockNum*batchSize) / timeSpan
+			result.Throughput = float64(validBlockCount*batchSize) / timeSpan
 		}
 	}
 
@@ -290,15 +281,18 @@ func (s *Statistics) ExportTimingDataToCSV(filename string) error {
 		broadcastEnd, hasBroadcastEnd := s.BroadcastEndTimes[dataSN]
 		agreementStart, hasAgreementStart := s.AgreementStartTimes[dataSN]
 
-		// Skip if timing data is incomplete
-		if !hasBroadcastStart || !hasBroadcastEnd || !hasAgreementStart {
+		// Match CalculateMetrics' complete-sample gate exactly.
+		if !hasBroadcastStart || !hasBroadcastEnd || !hasAgreementStart || commitTime <= broadcastStart {
 			continue
 		}
 
-		// Calculate times in milliseconds
-		broadcastTime := float64(IfThenElse(broadcastEnd > broadcastStart, broadcastEnd-broadcastStart, int64(0)).(int64)) / 1e6
-		waitTime := float64(IfThenElse(agreementStart > broadcastEnd, agreementStart-broadcastEnd, int64(0)).(int64)) / 1e6
-		agreementTime := float64(IfThenElse(commitTime > agreementStart, commitTime-agreementStart, int64(0)).(int64)) / 1e6
+		// Calculate mutually exclusive phase times in milliseconds.
+		broadcastDuration, waitDuration, agreementDuration := partitionTiming(
+			broadcastStart, broadcastEnd, agreementStart, commitTime,
+		)
+		broadcastTime := float64(broadcastDuration) / 1e6
+		waitTime := float64(waitDuration) / 1e6
+		agreementTime := float64(agreementDuration) / 1e6
 
 		// Write row
 		row := []string{
@@ -315,11 +309,30 @@ func (s *Statistics) ExportTimingDataToCSV(filename string) error {
 	return nil
 }
 
-func IfThenElse(condition bool, a, b interface{}) interface{} {
-	if condition {
-		return a
+// partitionTiming converts possibly overlapping protocol timestamps into a
+// mutually exclusive end-to-end decomposition. Agreement cannot consume time
+// before this node has the payload, and every boundary is clamped to commit.
+func partitionTiming(broadcastStart, broadcastEnd, agreementStart, commitTime int64) (int64, int64, int64) {
+	if commitTime <= broadcastStart {
+		return 0, 0, 0
 	}
-	return b
+	broadcastBoundary := broadcastEnd
+	if broadcastBoundary < broadcastStart {
+		broadcastBoundary = broadcastStart
+	}
+	if broadcastBoundary > commitTime {
+		broadcastBoundary = commitTime
+	}
+	agreementBoundary := agreementStart
+	if agreementBoundary < broadcastBoundary {
+		agreementBoundary = broadcastBoundary
+	}
+	if agreementBoundary > commitTime {
+		agreementBoundary = commitTime
+	}
+	return broadcastBoundary - broadcastStart,
+		agreementBoundary - broadcastBoundary,
+		commitTime - agreementBoundary
 }
 
 // ExportMetricsToLog exports performance metrics to a log file

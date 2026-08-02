@@ -1,0 +1,3034 @@
+{
+  "schema_version": 2,
+  "name": "wan8-scale-v2",
+  "description": "Global WAN8 scale evaluation for Octopus and Dumbo-NG with exact 200-round measurement windows and unprovisioned silent crash nodes.",
+  "fixed": {
+    "tx_size": 250,
+    "round": 200,
+    "log_level": 3,
+    "use_threshold_crypto": true
+  },
+  "campaigns": [
+    {
+      "id": "smoke-n8-f0",
+      "stage": "smoke",
+      "replicate": 0,
+      "purpose": "Validate both selected protocols, exact 200-round statistics, WAN8 launch, telemetry, download, and release.",
+      "requires": [],
+      "order_seed": 2026080201,
+      "groups": [
+        {
+          "id": "both-protocols",
+          "nodes": [
+            8
+          ],
+          "protocols": [
+            "octopus",
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 300,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pilot-n8-fmax",
+      "stage": "pilot",
+      "replicate": 0,
+      "purpose": "Validate zero-instance silent faults for both protocols at the smallest committee.",
+      "requires": [
+        "smoke-n8-f0"
+      ],
+      "order_seed": 2026080202,
+      "groups": [
+        {
+          "id": "endpoint-batches",
+          "nodes": [
+            8
+          ],
+          "protocols": [
+            "octopus",
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            5000
+          ],
+          "faults": 2,
+          "faulty_nodes": [
+            0,
+            4
+          ],
+          "duration_seconds": 300,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pilot-n96-f0",
+      "stage": "pilot",
+      "replicate": 0,
+      "purpose": "Validate account quota, 12 instances per region, and endpoint batches at the largest committee.",
+      "requires": [
+        "smoke-n8-f0"
+      ],
+      "order_seed": 2026080203,
+      "groups": [
+        {
+          "id": "endpoint-batches",
+          "nodes": [
+            96
+          ],
+          "protocols": [
+            "octopus",
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 720,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pilot-n96-fmax",
+      "stage": "pilot",
+      "replicate": 0,
+      "purpose": "Validate largest-committee sparse provisioning and maximum silent faults.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0"
+      ],
+      "order_seed": 2026080204,
+      "groups": [
+        {
+          "id": "endpoint-batches",
+          "nodes": [
+            96
+          ],
+          "protocols": [
+            "octopus",
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            5000
+          ],
+          "faults": 31,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30
+          ],
+          "duration_seconds": 720,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n8-octopus-r1",
+      "stage": "main",
+      "replicate": 1,
+      "purpose": "Fault-free octopus scale/batch sweep at n=8, independent repetition 1 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081100,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            8
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 300,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n8-dumbong-r1",
+      "stage": "main",
+      "replicate": 1,
+      "purpose": "Fault-free dumbong scale/batch sweep at n=8, independent repetition 1 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081101,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            8
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 300,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n16-octopus-r1",
+      "stage": "main",
+      "replicate": 1,
+      "purpose": "Fault-free octopus scale/batch sweep at n=16, independent repetition 1 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081110,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            16
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 360,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n16-dumbong-r1",
+      "stage": "main",
+      "replicate": 1,
+      "purpose": "Fault-free dumbong scale/batch sweep at n=16, independent repetition 1 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081111,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            16
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 360,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n32-octopus-r1",
+      "stage": "main",
+      "replicate": 1,
+      "purpose": "Fault-free octopus scale/batch sweep at n=32, independent repetition 1 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081120,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            32
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 480,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n32-dumbong-r1",
+      "stage": "main",
+      "replicate": 1,
+      "purpose": "Fault-free dumbong scale/batch sweep at n=32, independent repetition 1 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081121,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            32
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 480,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n64-octopus-r1",
+      "stage": "main",
+      "replicate": 1,
+      "purpose": "Fault-free octopus scale/batch sweep at n=64, independent repetition 1 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081130,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            64
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 600,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n64-dumbong-r1",
+      "stage": "main",
+      "replicate": 1,
+      "purpose": "Fault-free dumbong scale/batch sweep at n=64, independent repetition 1 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081131,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            64
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 600,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n96-octopus-r1",
+      "stage": "main",
+      "replicate": 1,
+      "purpose": "Fault-free octopus scale/batch sweep at n=96, independent repetition 1 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081140,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            96
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 720,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n96-dumbong-r1",
+      "stage": "main",
+      "replicate": 1,
+      "purpose": "Fault-free dumbong scale/batch sweep at n=96, independent repetition 1 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081141,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            96
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 720,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n8-octopus-r2",
+      "stage": "main",
+      "replicate": 2,
+      "purpose": "Fault-free octopus scale/batch sweep at n=8, independent repetition 2 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081200,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            8
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 300,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n8-dumbong-r2",
+      "stage": "main",
+      "replicate": 2,
+      "purpose": "Fault-free dumbong scale/batch sweep at n=8, independent repetition 2 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081201,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            8
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 300,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n16-octopus-r2",
+      "stage": "main",
+      "replicate": 2,
+      "purpose": "Fault-free octopus scale/batch sweep at n=16, independent repetition 2 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081210,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            16
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 360,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n16-dumbong-r2",
+      "stage": "main",
+      "replicate": 2,
+      "purpose": "Fault-free dumbong scale/batch sweep at n=16, independent repetition 2 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081211,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            16
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 360,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n32-octopus-r2",
+      "stage": "main",
+      "replicate": 2,
+      "purpose": "Fault-free octopus scale/batch sweep at n=32, independent repetition 2 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081220,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            32
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 480,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n32-dumbong-r2",
+      "stage": "main",
+      "replicate": 2,
+      "purpose": "Fault-free dumbong scale/batch sweep at n=32, independent repetition 2 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081221,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            32
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 480,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n64-octopus-r2",
+      "stage": "main",
+      "replicate": 2,
+      "purpose": "Fault-free octopus scale/batch sweep at n=64, independent repetition 2 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081230,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            64
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 600,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n64-dumbong-r2",
+      "stage": "main",
+      "replicate": 2,
+      "purpose": "Fault-free dumbong scale/batch sweep at n=64, independent repetition 2 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081231,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            64
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 600,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n96-octopus-r2",
+      "stage": "main",
+      "replicate": 2,
+      "purpose": "Fault-free octopus scale/batch sweep at n=96, independent repetition 2 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081240,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            96
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 720,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n96-dumbong-r2",
+      "stage": "main",
+      "replicate": 2,
+      "purpose": "Fault-free dumbong scale/batch sweep at n=96, independent repetition 2 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081241,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            96
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 720,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n8-octopus-r3",
+      "stage": "main",
+      "replicate": 3,
+      "purpose": "Fault-free octopus scale/batch sweep at n=8, independent repetition 3 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081300,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            8
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 300,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n8-dumbong-r3",
+      "stage": "main",
+      "replicate": 3,
+      "purpose": "Fault-free dumbong scale/batch sweep at n=8, independent repetition 3 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081301,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            8
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 300,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n16-octopus-r3",
+      "stage": "main",
+      "replicate": 3,
+      "purpose": "Fault-free octopus scale/batch sweep at n=16, independent repetition 3 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081310,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            16
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 360,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n16-dumbong-r3",
+      "stage": "main",
+      "replicate": 3,
+      "purpose": "Fault-free dumbong scale/batch sweep at n=16, independent repetition 3 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081311,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            16
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 360,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n32-octopus-r3",
+      "stage": "main",
+      "replicate": 3,
+      "purpose": "Fault-free octopus scale/batch sweep at n=32, independent repetition 3 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081320,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            32
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 480,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n32-dumbong-r3",
+      "stage": "main",
+      "replicate": 3,
+      "purpose": "Fault-free dumbong scale/batch sweep at n=32, independent repetition 3 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081321,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            32
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 480,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n64-octopus-r3",
+      "stage": "main",
+      "replicate": 3,
+      "purpose": "Fault-free octopus scale/batch sweep at n=64, independent repetition 3 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081330,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            64
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 600,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n64-dumbong-r3",
+      "stage": "main",
+      "replicate": 3,
+      "purpose": "Fault-free dumbong scale/batch sweep at n=64, independent repetition 3 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081331,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            64
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 600,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n96-octopus-r3",
+      "stage": "main",
+      "replicate": 3,
+      "purpose": "Fault-free octopus scale/batch sweep at n=96, independent repetition 3 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081340,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            96
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 720,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "main-n96-dumbong-r3",
+      "stage": "main",
+      "replicate": 3,
+      "purpose": "Fault-free dumbong scale/batch sweep at n=96, independent repetition 3 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026081341,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            96
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 720,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n8-octopus-r1",
+      "stage": "fault",
+      "replicate": 1,
+      "purpose": "Maximum silent-fault octopus scale/batch sweep at n=8, independent repetition 1 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082100,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            8
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 2,
+          "faulty_nodes": [
+            0,
+            4
+          ],
+          "duration_seconds": 300,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n8-dumbong-r1",
+      "stage": "fault",
+      "replicate": 1,
+      "purpose": "Maximum silent-fault dumbong scale/batch sweep at n=8, independent repetition 1 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082101,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            8
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 2,
+          "faulty_nodes": [
+            0,
+            4
+          ],
+          "duration_seconds": 300,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n16-octopus-r1",
+      "stage": "fault",
+      "replicate": 1,
+      "purpose": "Maximum silent-fault octopus scale/batch sweep at n=16, independent repetition 1 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082110,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            16
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 5,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            4,
+            6
+          ],
+          "duration_seconds": 360,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n16-dumbong-r1",
+      "stage": "fault",
+      "replicate": 1,
+      "purpose": "Maximum silent-fault dumbong scale/batch sweep at n=16, independent repetition 1 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082111,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            16
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 5,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            4,
+            6
+          ],
+          "duration_seconds": 360,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n32-octopus-r1",
+      "stage": "fault",
+      "replicate": 1,
+      "purpose": "Maximum silent-fault octopus scale/batch sweep at n=32, independent repetition 1 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082120,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            32
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 10,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            12
+          ],
+          "duration_seconds": 480,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n32-dumbong-r1",
+      "stage": "fault",
+      "replicate": 1,
+      "purpose": "Maximum silent-fault dumbong scale/batch sweep at n=32, independent repetition 1 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082121,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            32
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 10,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            12
+          ],
+          "duration_seconds": 480,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n64-octopus-r1",
+      "stage": "fault",
+      "replicate": 1,
+      "purpose": "Maximum silent-fault octopus scale/batch sweep at n=64, independent repetition 1 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082130,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            64
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 21,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            20,
+            22
+          ],
+          "duration_seconds": 600,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n64-dumbong-r1",
+      "stage": "fault",
+      "replicate": 1,
+      "purpose": "Maximum silent-fault dumbong scale/batch sweep at n=64, independent repetition 1 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082131,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            64
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 21,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            20,
+            22
+          ],
+          "duration_seconds": 600,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n96-octopus-r1",
+      "stage": "fault",
+      "replicate": 1,
+      "purpose": "Maximum silent-fault octopus scale/batch sweep at n=96, independent repetition 1 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082140,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            96
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 31,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30
+          ],
+          "duration_seconds": 720,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n96-dumbong-r1",
+      "stage": "fault",
+      "replicate": 1,
+      "purpose": "Maximum silent-fault dumbong scale/batch sweep at n=96, independent repetition 1 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082141,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            96
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 31,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30
+          ],
+          "duration_seconds": 720,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n8-octopus-r2",
+      "stage": "fault",
+      "replicate": 2,
+      "purpose": "Maximum silent-fault octopus scale/batch sweep at n=8, independent repetition 2 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082200,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            8
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 2,
+          "faulty_nodes": [
+            0,
+            4
+          ],
+          "duration_seconds": 300,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n8-dumbong-r2",
+      "stage": "fault",
+      "replicate": 2,
+      "purpose": "Maximum silent-fault dumbong scale/batch sweep at n=8, independent repetition 2 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082201,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            8
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 2,
+          "faulty_nodes": [
+            0,
+            4
+          ],
+          "duration_seconds": 300,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n16-octopus-r2",
+      "stage": "fault",
+      "replicate": 2,
+      "purpose": "Maximum silent-fault octopus scale/batch sweep at n=16, independent repetition 2 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082210,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            16
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 5,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            4,
+            6
+          ],
+          "duration_seconds": 360,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n16-dumbong-r2",
+      "stage": "fault",
+      "replicate": 2,
+      "purpose": "Maximum silent-fault dumbong scale/batch sweep at n=16, independent repetition 2 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082211,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            16
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 5,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            4,
+            6
+          ],
+          "duration_seconds": 360,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n32-octopus-r2",
+      "stage": "fault",
+      "replicate": 2,
+      "purpose": "Maximum silent-fault octopus scale/batch sweep at n=32, independent repetition 2 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082220,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            32
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 10,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            12
+          ],
+          "duration_seconds": 480,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n32-dumbong-r2",
+      "stage": "fault",
+      "replicate": 2,
+      "purpose": "Maximum silent-fault dumbong scale/batch sweep at n=32, independent repetition 2 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082221,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            32
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 10,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            12
+          ],
+          "duration_seconds": 480,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n64-octopus-r2",
+      "stage": "fault",
+      "replicate": 2,
+      "purpose": "Maximum silent-fault octopus scale/batch sweep at n=64, independent repetition 2 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082230,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            64
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 21,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            20,
+            22
+          ],
+          "duration_seconds": 600,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n64-dumbong-r2",
+      "stage": "fault",
+      "replicate": 2,
+      "purpose": "Maximum silent-fault dumbong scale/batch sweep at n=64, independent repetition 2 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082231,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            64
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 21,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            20,
+            22
+          ],
+          "duration_seconds": 600,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n96-octopus-r2",
+      "stage": "fault",
+      "replicate": 2,
+      "purpose": "Maximum silent-fault octopus scale/batch sweep at n=96, independent repetition 2 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082240,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            96
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 31,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30
+          ],
+          "duration_seconds": 720,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n96-dumbong-r2",
+      "stage": "fault",
+      "replicate": 2,
+      "purpose": "Maximum silent-fault dumbong scale/batch sweep at n=96, independent repetition 2 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082241,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            96
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 31,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30
+          ],
+          "duration_seconds": 720,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n8-octopus-r3",
+      "stage": "fault",
+      "replicate": 3,
+      "purpose": "Maximum silent-fault octopus scale/batch sweep at n=8, independent repetition 3 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082300,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            8
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 2,
+          "faulty_nodes": [
+            0,
+            4
+          ],
+          "duration_seconds": 300,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n8-dumbong-r3",
+      "stage": "fault",
+      "replicate": 3,
+      "purpose": "Maximum silent-fault dumbong scale/batch sweep at n=8, independent repetition 3 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082301,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            8
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 2,
+          "faulty_nodes": [
+            0,
+            4
+          ],
+          "duration_seconds": 300,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n16-octopus-r3",
+      "stage": "fault",
+      "replicate": 3,
+      "purpose": "Maximum silent-fault octopus scale/batch sweep at n=16, independent repetition 3 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082310,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            16
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 5,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            4,
+            6
+          ],
+          "duration_seconds": 360,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n16-dumbong-r3",
+      "stage": "fault",
+      "replicate": 3,
+      "purpose": "Maximum silent-fault dumbong scale/batch sweep at n=16, independent repetition 3 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082311,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            16
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 5,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            4,
+            6
+          ],
+          "duration_seconds": 360,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n32-octopus-r3",
+      "stage": "fault",
+      "replicate": 3,
+      "purpose": "Maximum silent-fault octopus scale/batch sweep at n=32, independent repetition 3 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082320,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            32
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 10,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            12
+          ],
+          "duration_seconds": 480,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n32-dumbong-r3",
+      "stage": "fault",
+      "replicate": 3,
+      "purpose": "Maximum silent-fault dumbong scale/batch sweep at n=32, independent repetition 3 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082321,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            32
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 10,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            12
+          ],
+          "duration_seconds": 480,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n64-octopus-r3",
+      "stage": "fault",
+      "replicate": 3,
+      "purpose": "Maximum silent-fault octopus scale/batch sweep at n=64, independent repetition 3 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082330,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            64
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 21,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            20,
+            22
+          ],
+          "duration_seconds": 600,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n64-dumbong-r3",
+      "stage": "fault",
+      "replicate": 3,
+      "purpose": "Maximum silent-fault dumbong scale/batch sweep at n=64, independent repetition 3 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082331,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            64
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 21,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            20,
+            22
+          ],
+          "duration_seconds": 600,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n96-octopus-r3",
+      "stage": "fault",
+      "replicate": 3,
+      "purpose": "Maximum silent-fault octopus scale/batch sweep at n=96, independent repetition 3 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082340,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            96
+          ],
+          "protocols": [
+            "octopus"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 31,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30
+          ],
+          "duration_seconds": 720,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fault-n96-dumbong-r3",
+      "stage": "fault",
+      "replicate": 3,
+      "purpose": "Maximum silent-fault dumbong scale/batch sweep at n=96, independent repetition 3 of 3.",
+      "requires": [
+        "pilot-n8-fmax",
+        "pilot-n96-f0",
+        "pilot-n96-fmax"
+      ],
+      "order_seed": 2026082341,
+      "groups": [
+        {
+          "id": "batch-sweep",
+          "nodes": [
+            96
+          ],
+          "protocols": [
+            "dumbong"
+          ],
+          "batch_sizes": [
+            1000,
+            2000,
+            3000,
+            4000,
+            5000
+          ],
+          "faults": 31,
+          "faulty_nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30
+          ],
+          "duration_seconds": 720,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

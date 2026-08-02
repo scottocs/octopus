@@ -246,20 +246,32 @@ class RegionalEcsApi:
         self.client.start_instances(request)
 
     def authorize_peer(self, security_group_id, source_ip, p2p_port, campaign_id):
+        self.authorize_p2p(security_group_id, source_ip, p2p_port, campaign_id)
+        self.authorize_probe(security_group_id, source_ip, campaign_id)
+
+    def revoke_peer(self, security_group_id, source_ip, p2p_port, campaign_id):
+        self.revoke_p2p(security_group_id, source_ip, p2p_port, campaign_id)
+        self.revoke_probe(security_group_id, source_ip, campaign_id)
+
+    def authorize_p2p(self, security_group_id, source_ip, p2p_port, campaign_id):
         self._change_peer_rule(
             "authorize", security_group_id, source_ip, "tcp",
             f"{p2p_port}/{p2p_port}", campaign_id, "p2p"
         )
+
+    def revoke_p2p(self, security_group_id, source_ip, p2p_port, campaign_id):
+        self._change_peer_rule(
+            "revoke", security_group_id, source_ip, "tcp",
+            f"{p2p_port}/{p2p_port}", campaign_id, "p2p"
+        )
+
+    def authorize_probe(self, security_group_id, source_ip, campaign_id):
         self._change_peer_rule(
             "authorize", security_group_id, source_ip, "icmp",
             "-1/-1", campaign_id, "probe"
         )
 
-    def revoke_peer(self, security_group_id, source_ip, p2p_port, campaign_id):
-        self._change_peer_rule(
-            "revoke", security_group_id, source_ip, "tcp",
-            f"{p2p_port}/{p2p_port}", campaign_id, "p2p"
-        )
+    def revoke_probe(self, security_group_id, source_ip, campaign_id):
         self._change_peer_rule(
             "revoke", security_group_id, source_ip, "icmp",
             "-1/-1", campaign_id, "probe"
@@ -302,6 +314,7 @@ class RegionalEcsApi:
             if action == "revoke" and code in {
                 "InvalidPermission.NotFound",
                 "InvalidSecurityGroupRule.NotFound",
+                "InvalidSecurityGroupRule.RuleNotExist",
             }:
                 return
             raise AliyunSdkError(_error_text(error)) from error

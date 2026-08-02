@@ -32,7 +32,7 @@ type leTestHarness struct {
 func newLETestHarness(t *testing.T, n, f int) *leTestHarness {
 	t.Helper()
 
-	cfg := utils.ConfigWithThreshold(n, f, utils.Threshold2FPlus1)
+	cfg := utils.ConfigWithThreshold(n, f, utils.ThresholdNMinusF)
 	th := utils.NewTestHarness(t, cfg, leReflectTypes)
 
 	h := &leTestHarness{

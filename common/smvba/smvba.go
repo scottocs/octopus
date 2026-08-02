@@ -82,12 +82,20 @@ func NewSMVBAManager(protocol SMVBAProtocol, context *SMVBAContext) *SMVBAManage
 // This is called after the broadcast phase completes
 func (m *SMVBAManager) StartSMVBA(epoch uint64) {
 	mvbaInst := m.context.GetOrCreateMVBAInstance(epoch)
+	if mvbaInst == nil {
+		return
+	}
 	mi := mvbaInst.(MVBAInstanceInterface)
 
 	m.context.MVBALock.Lock()
-	if mi.GetStatus() != MVBAStatusInit {
+	if mi.IsRetired() {
 		m.context.MVBALock.Unlock()
-		m.context.Logger.Debug("SMVBA already in progress", "epoch", epoch, "status", mi.GetStatus())
+		return
+	}
+	if mi.GetStatus() != MVBAStatusInit {
+		status := mi.GetStatus()
+		m.context.MVBALock.Unlock()
+		m.context.Logger.Debug("SMVBA already in progress", "epoch", epoch, "status", status)
 		return
 	}
 	// Mark as starting to prevent concurrent starts
@@ -101,18 +109,27 @@ func (m *SMVBAManager) StartSMVBA(epoch uint64) {
 		m.context.Logger.Debug("skipping SMVBA due to insufficient progress", "epoch", epoch, "error", err)
 		// Reset status to allow retry later
 		m.context.MVBALock.Lock()
-		mi.SetStatus(MVBAStatusInit)
+		if !mi.IsRetired() {
+			mi.SetStatus(MVBAStatusInit)
+		}
 		m.context.MVBALock.Unlock()
 		return
 	}
 
 	// Save original Wi data for view changes
 	m.context.MVBALock.Lock()
+	if mi.IsRetired() {
+		m.context.MVBALock.Unlock()
+		return
+	}
 	mi.SetOriginalWiData(data)
 	m.context.MVBALock.Unlock()
 
 	// Start SMVBA PB1
 	pb1Inst := m.context.GetOrCreateSMVBAPB1(epoch, currentView)
+	if pb1Inst == nil {
+		return
+	}
 
 	// Start listener for PB1 outputs (before broadcasting)
 	go m.ListenSMVBAPB1Outputs(epoch, pb1Inst, mvbaInst)
@@ -136,18 +153,29 @@ func (m *SMVBAManager) StartSMVBA(epoch uint64) {
 func (m *SMVBAManager) ListenSMVBAPB1Outputs(epoch uint64, pb1Inst *pb.ProvableBroadcaster, mvbaInst interface{}) {
 	valueCh := pb1Inst.ReturnValueChan()
 	lockCh := pb1Inst.ReturnLockChan()
+	mi := mvbaInst.(MVBAInstanceInterface)
 
 	// Listen for PB1 lock outputs (proposer path)
 	go func() {
-		for lock := range lockCh {
-			m.onSMVBAPB1LockReceived(epoch, lock, mvbaInst)
+		for {
+			select {
+			case lock := <-lockCh:
+				m.onSMVBAPB1LockReceived(epoch, lock, mvbaInst)
+			case <-mi.Done():
+				return
+			}
 		}
 	}()
 
 	// Listen for PB1 value outputs (non-proposer path)
 	go func() {
-		for value := range valueCh {
-			m.onSMVBAPB1ValueReceived(epoch, value, mvbaInst)
+		for {
+			select {
+			case value := <-valueCh:
+				m.onSMVBAPB1ValueReceived(epoch, value, mvbaInst)
+			case <-mi.Done():
+				return
+			}
 		}
 	}()
 }
@@ -155,8 +183,15 @@ func (m *SMVBAManager) ListenSMVBAPB1Outputs(epoch uint64, pb1Inst *pb.ProvableB
 // onSMVBAPB1LockReceived is called when SMVBA PB1 lock is received
 func (m *SMVBAManager) onSMVBAPB1LockReceived(epoch uint64, lock pb.LockOutput, mvbaInst interface{}) {
 	mi := mvbaInst.(MVBAInstanceInterface)
+	if mi.IsRetired() {
+		return
+	}
 
 	m.context.MVBALock.Lock()
+	if mi.IsRetired() {
+		m.context.MVBALock.Unlock()
+		return
+	}
 	if len(mi.GetLockedValue()) == 0 {
 		mi.SetLockedValue(lock.ValueHash)
 		mi.SetLockedSigma1(lock.LockSig)
@@ -174,12 +209,19 @@ func (m *SMVBAManager) onSMVBAPB1LockReceived(epoch uint64, lock pb.LockOutput, 
 // onSMVBAPB1ValueReceived is called when SMVBA PB1 value is received
 func (m *SMVBAManager) onSMVBAPB1ValueReceived(epoch uint64, value pb.ValueOutput, mvbaInst interface{}) {
 	mi := mvbaInst.(MVBAInstanceInterface)
+	if mi.IsRetired() {
+		return
+	}
 
 	// Compute hash of the value
 	valueHash := utils.GenMsgHashSum(value.Data)
 
 	// Save the value from PB1
 	m.context.MVBALock.Lock()
+	if mi.IsRetired() {
+		m.context.MVBALock.Unlock()
+		return
+	}
 	mi.SetPB1Value(value.Proposer, value.Data)
 
 	if len(mi.GetLockedValue()) == 0 {
@@ -195,8 +237,15 @@ func (m *SMVBAManager) onSMVBAPB1ValueReceived(epoch uint64, value pb.ValueOutpu
 // startSMVBAPB2 starts the second phase of SPB
 func (m *SMVBAManager) startSMVBAPB2(epoch uint64, view uint64, proposer string, valueHash []byte, sigma1 []byte, mvbaInst interface{}) {
 	mi := mvbaInst.(MVBAInstanceInterface)
+	if mi.IsRetired() {
+		return
+	}
 
 	m.context.MVBALock.Lock()
+	if mi.IsRetired() {
+		m.context.MVBALock.Unlock()
+		return
+	}
 	if mi.GetPB2Started() {
 		m.context.MVBALock.Unlock()
 		return
@@ -209,6 +258,9 @@ func (m *SMVBAManager) startSMVBAPB2(epoch uint64, view uint64, proposer string,
 	m.context.MVBALock.Unlock()
 
 	pb2Inst := m.context.GetOrCreateSMVBAPB2(epoch, view)
+	if pb2Inst == nil {
+		return
+	}
 
 	// Start listener for PB2 outputs (before broadcasting)
 	go m.listenSMVBAPB2Outputs(epoch, view, pb2Inst, proposer, mvbaInst)
@@ -226,24 +278,37 @@ func (m *SMVBAManager) startSMVBAPB2(epoch uint64, view uint64, proposer string,
 func (m *SMVBAManager) listenSMVBAPB2Outputs(epoch uint64, view uint64, pb2Inst *pb.ProvableBroadcaster, proposer string, mvbaInst interface{}) {
 	valueCh := pb2Inst.ReturnValueChan()
 	lockCh := pb2Inst.ReturnLockChan()
+	mi := mvbaInst.(MVBAInstanceInterface)
 
 	// Listen for PB2 lock outputs
 	go func() {
-		for lock := range lockCh {
-			m.onSMVBAPB2LockReceived(epoch, view, lock)
+		for {
+			select {
+			case lock := <-lockCh:
+				m.onSMVBAPB2LockReceived(epoch, view, lock, mvbaInst)
+			case <-mi.Done():
+				return
+			}
 		}
 	}()
 
 	// Listen for PB2 value outputs
 	go func() {
-		for value := range valueCh {
-			_ = value
+		for {
+			select {
+			case <-valueCh:
+			case <-mi.Done():
+				return
+			}
 		}
 	}()
 }
 
 // onSMVBAPB2LockReceived is called when SMVBA PB2 lock is received
-func (m *SMVBAManager) onSMVBAPB2LockReceived(epoch uint64, view uint64, lock pb.LockOutput) {
+func (m *SMVBAManager) onSMVBAPB2LockReceived(epoch uint64, view uint64, lock pb.LockOutput, mvbaInst interface{}) {
+	if mvbaInst.(MVBAInstanceInterface).IsRetired() {
+		return
+	}
 	finishMsg := &FINISHMsg{
 		Proposer: lock.Proposer,
 		ID:       epoch,
@@ -263,6 +328,10 @@ func (m *SMVBAManager) HandleFinishMsg(msg *FINISHMsg, mvbaInst interface{}) {
 	alreadyStartedSMVBALE := false
 
 	m.context.MVBALock.Lock()
+	if mi.IsRetired() {
+		m.context.MVBALock.Unlock()
+		return
+	}
 	currentView := mi.GetView()
 	if msg.View != currentView {
 		m.context.Logger.Debug("ignoring FINISH from different view", "epoch", msg.ID, "msgView", msg.View, "currentView", currentView, "proposer", msg.Proposer)
@@ -302,8 +371,15 @@ func (m *SMVBAManager) HandleFinishMsg(msg *FINISHMsg, mvbaInst interface{}) {
 // startLeaderElection starts the leader election for SMVBA
 func (m *SMVBAManager) startLeaderElection(epoch uint64, mvbaInst interface{}) {
 	mi := mvbaInst.(MVBAInstanceInterface)
+	if mi.IsRetired() {
+		return
+	}
 
 	m.context.MVBALock.Lock()
+	if mi.IsRetired() {
+		m.context.MVBALock.Unlock()
+		return
+	}
 	if mi.GetStatus() != MVBAStatusDone || mi.GetLeaderDecided() {
 		m.context.MVBALock.Unlock()
 		return
@@ -312,6 +388,9 @@ func (m *SMVBAManager) startLeaderElection(epoch uint64, mvbaInst interface{}) {
 	m.context.MVBALock.Unlock()
 
 	leInst := m.context.GetOrCreateSMVBALE(epoch, currentView)
+	if leInst == nil {
+		return
+	}
 
 	// Start listener before starting election
 	go m.listenLeaderDecision(epoch, leInst, mvbaInst)
@@ -343,11 +422,15 @@ func (m *SMVBAManager) startLeaderElection(epoch uint64, mvbaInst interface{}) {
 // listenLeaderDecision listens for leader election results
 func (m *SMVBAManager) listenLeaderDecision(epoch uint64, leInst *le.LeaderElection, mvbaInst interface{}) {
 	decideCh := leInst.ReturnDecisionChan()
+	mi := mvbaInst.(MVBAInstanceInterface)
 
-	for decision := range decideCh {
-		m.context.Logger.Debug("leader elected", "epoch", epoch, "leader", decision.Leader)
-		m.onLeaderElected(epoch, decision, mvbaInst)
-		return
+	select {
+	case decision := <-decideCh:
+		if !mi.IsRetired() {
+			m.context.Logger.Debug("leader elected", "epoch", epoch, "leader", decision.Leader)
+			m.onLeaderElected(epoch, decision, mvbaInst)
+		}
+	case <-mi.Done():
 	}
 }
 
@@ -356,6 +439,10 @@ func (m *SMVBAManager) onLeaderElected(epoch uint64, decision le.LeaderDecision,
 	mi := mvbaInst.(MVBAInstanceInterface)
 
 	m.context.MVBALock.Lock()
+	if mi.IsRetired() {
+		m.context.MVBALock.Unlock()
+		return
+	}
 	mi.SetLeaderDecided(true)
 	leaderIdx := m.context.ClusterIndex[decision.Leader]
 	mi.SetElectedLeader(leaderIdx)
@@ -370,6 +457,10 @@ func (m *SMVBAManager) HandleDoneMsg(msg *DONEMsg, mvbaInst interface{}) {
 	mi := mvbaInst.(MVBAInstanceInterface)
 
 	m.context.MVBALock.Lock()
+	if mi.IsRetired() {
+		m.context.MVBALock.Unlock()
+		return
+	}
 	currentView := mi.GetView()
 	if msg.View != currentView {
 		m.context.Logger.Debug("ignoring DONE from different view", "epoch", msg.ID, "msgView", msg.View, "currentView", currentView, "proposer", msg.Proposer)
@@ -405,6 +496,10 @@ func (m *SMVBAManager) enterVotingPhase(epoch uint64, mvbaInst interface{}) {
 	mi := mvbaInst.(MVBAInstanceInterface)
 
 	m.context.MVBALock.Lock()
+	if mi.IsRetired() {
+		m.context.MVBALock.Unlock()
+		return
+	}
 	if mi.GetStatus() >= MVBAStatusPreVote {
 		m.context.MVBALock.Unlock()
 		return
@@ -517,6 +612,10 @@ func (m *SMVBAManager) HandlePreVoteMsg(msg *PREVOTEMsg, mvbaInst interface{}) {
 	mi := mvbaInst.(MVBAInstanceInterface)
 
 	m.context.MVBALock.Lock()
+	if mi.IsRetired() {
+		m.context.MVBALock.Unlock()
+		return
+	}
 	currentView := mi.GetView()
 	if msg.View != currentView {
 		m.context.Logger.Debug("ignoring PREVOTE from different view", "epoch", msg.ID, "msgView", msg.View, "currentView", currentView, "proposer", msg.Proposer)
@@ -549,10 +648,10 @@ func (m *SMVBAManager) HandlePreVoteMsg(msg *PREVOTEMsg, mvbaInst interface{}) {
 	m.context.MVBALock.Unlock()
 
 	if yesCount >= threshold && !alreadyVoted {
-		m.context.Logger.Debug("received 2f+1 PreVote-Yes", "epoch", msg.ID)
+		m.context.Logger.Debug("received n-f PreVote-Yes", "epoch", msg.ID)
 		go m.sendVoteYes(msg.ID, msg.View, msg.Leader, lockedValue, lockedSigma1, mvbaInst)
 	} else if noCount >= threshold && !alreadyVoted {
-		m.context.Logger.Debug("received 2f+1 PreVote-No", "epoch", msg.ID)
+		m.context.Logger.Debug("received n-f PreVote-No", "epoch", msg.ID)
 		go m.sendVoteNo(msg.ID, msg.View, msg.Leader, mvbaInst)
 	}
 }
@@ -562,6 +661,10 @@ func (m *SMVBAManager) sendVoteYes(epoch uint64, view uint64, leader uint64, v [
 	mi := mvbaInst.(MVBAInstanceInterface)
 
 	m.context.MVBALock.Lock()
+	if mi.IsRetired() {
+		m.context.MVBALock.Unlock()
+		return
+	}
 	if mi.GetStatus() >= MVBAStatusVote {
 		m.context.MVBALock.Unlock()
 		return
@@ -618,6 +721,10 @@ func (m *SMVBAManager) sendVoteNo(epoch uint64, view uint64, leader uint64, mvba
 	mi := mvbaInst.(MVBAInstanceInterface)
 
 	m.context.MVBALock.Lock()
+	if mi.IsRetired() {
+		m.context.MVBALock.Unlock()
+		return
+	}
 	if mi.GetStatus() >= MVBAStatusVote {
 		m.context.MVBALock.Unlock()
 		return
@@ -697,6 +804,10 @@ func (m *SMVBAManager) HandleVoteMsg(msg *VOTEMsg, mvbaInst interface{}) {
 	mi := mvbaInst.(MVBAInstanceInterface)
 
 	m.context.MVBALock.Lock()
+	if mi.IsRetired() {
+		m.context.MVBALock.Unlock()
+		return
+	}
 	currentView := mi.GetView()
 	if msg.View != currentView {
 		m.context.Logger.Debug("ignoring VOTE from different view", "epoch", msg.ID, "msgView", msg.View, "currentView", currentView, "proposer", msg.Proposer)
@@ -741,10 +852,10 @@ func (m *SMVBAManager) HandleVoteMsg(msg *VOTEMsg, mvbaInst interface{}) {
 	m.context.MVBALock.Unlock()
 
 	if yesCount >= threshold && !alreadyHalted {
-		m.context.Logger.Debug("received 2f+1 Vote-Yes, aggregating σ2", "epoch", msg.ID, "shareCount", len(stage2ShareList))
+		m.context.Logger.Debug("received n-f Vote-Yes, aggregating σ2", "epoch", msg.ID, "shareCount", len(stage2ShareList))
 		go m.sendHaltWithAggregation(msg.ID, msg.View, msg.Leader, decidedValue, stage2ShareList, mvbaInst)
 	} else if noCount >= threshold && !alreadyHalted {
-		m.context.Logger.Debug("received 2f+1 Vote-No, initiating view change", "epoch", msg.ID, "currentView", msg.View)
+		m.context.Logger.Debug("received n-f Vote-No, initiating view change", "epoch", msg.ID, "currentView", msg.View)
 		go m.handleViewChange(msg.ID, currentView, msg.Leader, mvbaInst)
 	}
 }
@@ -754,6 +865,10 @@ func (m *SMVBAManager) sendHaltWithAggregation(epoch uint64, view uint64, leader
 	mi := mvbaInst.(MVBAInstanceInterface)
 
 	m.context.MVBALock.Lock()
+	if mi.IsRetired() {
+		m.context.MVBALock.Unlock()
+		return
+	}
 	if mi.GetStatus() >= MVBAStatusHalt {
 		m.context.MVBALock.Unlock()
 		return
@@ -824,6 +939,10 @@ func (m *SMVBAManager) sendHaltWithAggregation(epoch uint64, view uint64, leader
 	}
 
 	m.context.MVBALock.Lock()
+	if mi.IsRetired() {
+		m.context.MVBALock.Unlock()
+		return
+	}
 	mi.SetHalted(true)
 	mi.SetStatus(MVBAStatusDecided)
 	mi.SetDecidedValue(v)
@@ -838,6 +957,10 @@ func (m *SMVBAManager) handleViewChange(epoch uint64, currentView uint64, leader
 	mi := mvbaInst.(MVBAInstanceInterface)
 
 	m.context.MVBALock.Lock()
+	if mi.IsRetired() {
+		m.context.MVBALock.Unlock()
+		return
+	}
 	if mi.GetStatus() >= MVBAStatusHalt {
 		m.context.MVBALock.Unlock()
 		return
@@ -884,6 +1007,10 @@ func (m *SMVBAManager) handleViewChange(epoch uint64, currentView uint64, leader
 	}
 
 	m.context.MVBALock.Lock()
+	if mi.IsRetired() {
+		m.context.MVBALock.Unlock()
+		return
+	}
 	mi.IncrementView()
 	newView := mi.GetView()
 
@@ -903,9 +1030,16 @@ func (m *SMVBAManager) handleViewChange(epoch uint64, currentView uint64, leader
 
 // startNewView starts a new view after view change
 func (m *SMVBAManager) startNewView(epoch uint64, view uint64, inputValue []byte, mvbaInst interface{}) {
+	mi := mvbaInst.(MVBAInstanceInterface)
+	if mi.IsRetired() {
+		return
+	}
 	m.context.Logger.Debug("starting new view with SPB", "epoch", epoch, "view", view)
 
 	pb1Inst := m.context.GetOrCreateSMVBAPB1(epoch, view)
+	if pb1Inst == nil {
+		return
+	}
 	go m.ListenSMVBAPB1Outputs(epoch, pb1Inst, mvbaInst)
 
 	dataSN := epoch*uint64(m.context.NodeNum) + m.context.NodeIndex + view*1000
@@ -921,6 +1055,10 @@ func (m *SMVBAManager) HandleHaltMsg(msg *HALTMsg, mvbaInst interface{}) {
 	mi := mvbaInst.(MVBAInstanceInterface)
 
 	m.context.MVBALock.Lock()
+	if mi.IsRetired() {
+		m.context.MVBALock.Unlock()
+		return
+	}
 	if mi.GetHalted() {
 		m.context.MVBALock.Unlock()
 		return
@@ -988,7 +1126,7 @@ func (m *SMVBAManager) HandleHaltMsg(msg *HALTMsg, mvbaInst interface{}) {
 		leaderWiData := mi.GetPB1Value(leaderName)
 		m.context.MVBALock.Unlock()
 
-		m.context.Logger.Debug("received 2f+1 HALT messages, amplifying and deciding", "epoch", msg.ID)
+		m.context.Logger.Debug("received n-f HALT messages, amplifying and deciding", "epoch", msg.ID)
 
 		if !haltSent {
 			amplifyMsg := &HALTMsg{

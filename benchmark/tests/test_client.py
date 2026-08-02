@@ -110,6 +110,18 @@ def test_peer_rules_cover_tcp_and_icmp():
     assert all(request.source_cidr_ip == "198.51.100.9/32" for _, request in fake.rules)
 
 
+def test_revoke_treats_rule_not_exist_as_idempotent_success():
+    class MissingRuleClient(FakeEcsClient):
+        def revoke_security_group(self, request):
+            error = RuntimeError("missing")
+            error.code = "InvalidSecurityGroupRule.RuleNotExist"
+            raise error
+
+    api = RegionalEcsApi("us-east-1", client=MissingRuleClient())
+
+    api.revoke_peer("sg-test", "198.51.100.9", 9000, "campaign-1")
+
+
 def test_stock_check_does_not_mix_system_disk_with_instance_type_query():
     fake = FakeEcsClient()
     api = RegionalEcsApi("us-east-1", client=fake)

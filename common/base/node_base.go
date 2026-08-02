@@ -3,13 +3,13 @@ package base
 import (
 	"crypto/ed25519"
 	"fmt"
-	"math"
 	"reflect"
 	"strconv"
 	"sync"
 	"time"
 
 	"github.com/hashicorp/go-hclog"
+	"github.com/scottocs/octopus/common/quorum"
 	"github.com/scottocs/octopus/common/utils"
 	"github.com/scottocs/octopus/config"
 	"github.com/scottocs/octopus/conn"
@@ -33,6 +33,8 @@ type BaseNode struct {
 	ClusterPort          map[string]int    // map from name to p2pPort
 	ClusterAddrWithPorts map[string]uint8  // map from addr:port to index
 	IsFaulty             bool              // true indicates this node is faulty
+	ConfiguredFaults     int               // explicit silent faults in this run
+	FaultyNodes          map[uint64]bool   // logical nodes omitted from networking
 
 	MaxPool   int
 	Trans     *conn.NetworkTransport
@@ -50,6 +52,44 @@ type BaseNode struct {
 	ReflectedTypesMap map[uint8]reflect.Type
 }
 
+// ConfigureSilentFaults keeps the full committee size and cryptographic
+// membership while removing silent nodes from outbound connection maps. This
+// models crash faults without dialing nonexistent ECS instances.
+func (n *BaseNode) ConfigureSilentFaults(faults int, faultyNodes []int) {
+	if faults < 0 || faults >= n.NodeNum || len(faultyNodes) != faults {
+		panic("invalid configured silent fault set")
+	}
+	n.ConfiguredFaults = faults
+	n.FaultyNodes = make(map[uint64]bool, faults)
+	for _, nodeID := range faultyNodes {
+		if nodeID < 0 || nodeID >= n.NodeNum || n.FaultyNodes[uint64(nodeID)] {
+			panic("invalid configured silent fault node")
+		}
+		n.FaultyNodes[uint64(nodeID)] = true
+	}
+
+	activeAddr := make(map[string]string, n.NodeNum-faults)
+	activePort := make(map[string]int, n.NodeNum-faults)
+	activeAddrWithPorts := make(map[string]uint8, n.NodeNum-faults)
+	for name, addr := range n.ClusterAddr {
+		nodeID, ok := n.ClusterIndex[name]
+		if !ok || n.FaultyNodes[nodeID] {
+			continue
+		}
+		activeAddr[name] = addr
+		activePort[name] = n.ClusterPort[name]
+		activeAddrWithPorts[addr+":"+strconv.Itoa(n.ClusterPort[name])] = uint8(nodeID)
+	}
+	n.ClusterAddr = activeAddr
+	n.ClusterPort = activePort
+	n.ClusterAddrWithPorts = activeAddrWithPorts
+}
+
+// ActiveNodeCount returns the number of provisioned, correct logical nodes.
+func (n *BaseNode) ActiveNodeCount() int {
+	return n.NodeNum - n.ConfiguredFaults
+}
+
 // GetQuorumSize returns the quorum size (n - f)
 func (n *BaseNode) GetQuorumSize() int {
 	return n.QuorumNum
@@ -62,7 +102,7 @@ func (n *BaseNode) GetNodeNum() int {
 
 // GetFaultyNum returns the maximum number of faulty nodes
 func (n *BaseNode) GetFaultyNum() int {
-	return (n.NodeNum - 1) / 3
+	return quorum.MaxFaults(n.NodeNum)
 }
 
 // PrepareBaseNodeParams prepares common parameters for BaseNode creation from config
@@ -80,7 +120,7 @@ func PrepareBaseNodeParams(conf *config.Config) (
 
 	// Calculate nodeNum and quorumNum
 	nodeNum = len(conf.ClusterAddr)
-	quorumNum = int(math.Ceil(float64(2*nodeNum) / 3.0))
+	quorumNum = quorum.Size(nodeNum)
 
 	// Get this node's index
 	index = newClusterIndex[conf.Name]
@@ -256,13 +296,17 @@ func (n *BaseNode) CalculateAndLogStatistics(
 	statisticsFinish chan bool,
 ) *MetricsResult {
 	// Calculate statistics using common method
-	n.Lock.Lock()
 	metrics := stats.CalculateMetrics(batchSize)
-	n.Lock.Unlock()
 
 	if metrics.BlockNum == 0 {
 		n.Logger.Warn("no committed blocks; skipping metrics", "rounds", roundCount)
 		return metrics
+	}
+	var broadcastPercent, waitPercent, agreementPercent float64
+	if metrics.TotalCommitTime > 0 {
+		broadcastPercent = (metrics.TotalBroadcastTime / metrics.TotalCommitTime) * 100
+		waitPercent = (metrics.TotalWaitTime / metrics.TotalCommitTime) * 100
+		agreementPercent = (metrics.TotalAgreementTime / metrics.TotalCommitTime) * 100
 	}
 
 	// Log comprehensive statistics with all timing details as a single atomic output
@@ -283,9 +327,9 @@ func (n *BaseNode) CalculateAndLogStatistics(
 		metrics.Throughput,
 		metrics.Latency,
 		metrics.TotalCommitTime,
-		(metrics.TotalBroadcastTime/metrics.TotalCommitTime)*100,
-		(metrics.TotalWaitTime/metrics.TotalCommitTime)*100,
-		(metrics.TotalAgreementTime/metrics.TotalCommitTime)*100,
+		broadcastPercent,
+		waitPercent,
+		agreementPercent,
 		metrics.TotalRunTime)
 	n.Logger.Info(statsOutput)
 

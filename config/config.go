@@ -32,6 +32,8 @@ type Config struct {
 	TsPrivateKey         *share.PriShare
 	LogLevel             int
 	IsFaulty             bool
+	FaultyNumber         int   // configured silent faults for this experiment
+	FaultyNodes          []int // stable logical node IDs that never participate
 	BatchSize            int
 	Round                int
 	Protocol             string
@@ -60,6 +62,8 @@ func New(name string, maxPool int, clusterIndex map[string]int, clusterAddr map[
 		TsPrivateKey:         tsPrivateKey,
 		LogLevel:             logLevel,
 		IsFaulty:             isFaulty,
+		FaultyNumber:         0,
+		FaultyNodes:          nil,
 		BatchSize:            batchSize,
 		Round:                round,
 		UseThresholdCrypto:   useThresholdCrypto,
@@ -121,6 +125,8 @@ func LoadConfig(configPrefix, configName string, configPath ...string) (*Config,
 		TsPrivateKey:       tsShareKey,
 		LogLevel:           viperConfig.GetInt("log_level"),
 		IsFaulty:           viperConfig.GetBool("is_faulty"),
+		FaultyNumber:       viperConfig.GetInt("faulty_number"),
+		FaultyNodes:        viperConfig.GetIntSlice("faulty_nodes"),
 		BatchSize:          viperConfig.GetInt("batch_size"),
 		Round:              viperConfig.GetInt("round"),
 		Protocol:           viperConfig.GetString("protocol"),

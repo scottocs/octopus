@@ -178,11 +178,11 @@ func (h *cbcTestHarness) collectMultipleCommits(nodeIndices []int, commitsPerNod
 func TestCBC4Nodes(t *testing.T) {
 	// Test parameters
 	const (
-		n          = 4  // Total number of nodes
-		f          = 1  // Maximum number of faulty nodes
-		crashedIdx = 3  // Index of the crashed node
-		proposer   = 0  // Proposer node index
-		dataSN     = 0  // Data sequence number
+		n          = 4 // Total number of nodes
+		f          = 1 // Maximum number of faulty nodes
+		crashedIdx = 3 // Index of the crashed node
+		proposer   = 0 // Proposer node index
+		dataSN     = 0 // Data sequence number
 	)
 
 	// Focus: CBC with 3 correct nodes and 1 crashed node.
@@ -219,9 +219,9 @@ func TestCBC4Nodes(t *testing.T) {
 func TestCBC4NodesParallel(t *testing.T) {
 	// Test parameters
 	const (
-		n          = 4  // Total number of nodes
-		f          = 1  // Maximum number of faulty nodes
-		crashedIdx = 3  // Index of the crashed node
+		n          = 4 // Total number of nodes
+		f          = 1 // Maximum number of faulty nodes
+		crashedIdx = 3 // Index of the crashed node
 	)
 
 	// Focus: Multiple parallel CBC broadcasts with 3 correct nodes and 1 crashed node.
@@ -277,4 +277,66 @@ func TestCBC4NodesParallel(t *testing.T) {
 	}
 
 	t.Logf("All %d broadcasts delivered successfully", len(broadcasts))
+}
+
+func TestCBCReleaseDropsStateAndRejectsLateMessages(t *testing.T) {
+	const dataSN = uint64(17)
+	c := NewCBCer(
+		"node0", "Octopus-r4-cbc-node0", "", nil, nil, nil, nil, nil,
+		1, 4, 3, 3, nil, nil, false,
+	)
+
+	c.lock.Lock()
+	c.ensureMaps(dataSN, "node0")
+	c.echoSigs[dataSN]["node0"] = [][]byte{{1, 2, 3}}
+	c.echoFromSender[dataSN]["node0"]["node1"] = true
+	c.valCache[dataSN]["node0"] = []byte("payload")
+	c.finalSent[dataSN]["node0"] = true
+	c.delivered[dataSN]["node0"] = true
+	c.pendingFinal[dataSN]["node0"] = &FINALMsg{DataSN: dataSN}
+	c.lock.Unlock()
+
+	c.Release(dataSN)
+
+	c.lock.Lock()
+	if !c.released[dataSN] {
+		t.Fatal("release tombstone was not retained")
+	}
+	if _, ok := c.echoSigs[dataSN]; ok {
+		t.Fatal("echo signatures survived release")
+	}
+	if _, ok := c.echoFromSender[dataSN]; ok {
+		t.Fatal("echo sender set survived release")
+	}
+	if _, ok := c.valCache[dataSN]; ok {
+		t.Fatal("payload cache survived release")
+	}
+	if _, ok := c.finalSent[dataSN]; ok {
+		t.Fatal("FINAL state survived release")
+	}
+	if _, ok := c.delivered[dataSN]; ok {
+		t.Fatal("delivery state survived release")
+	}
+	if _, ok := c.pendingFinal[dataSN]; ok {
+		t.Fatal("pending FINAL survived release")
+	}
+	c.lock.Unlock()
+
+	lateVAL := &VALMsg{Cbcname: c.cbcName, Proposer: "node0", DataSN: dataSN, Data: []byte("late")}
+	if err := c.HandleCBCValMsg(nil, lateVAL); err != nil {
+		t.Fatalf("late VAL returned error: %v", err)
+	}
+	lateFINAL := &FINALMsg{Cbcname: c.cbcName, Proposer: "node0", DataSN: dataSN}
+	if err := c.HandleCBCFinalMsg(lateFINAL); err != nil {
+		t.Fatalf("late FINAL returned error: %v", err)
+	}
+
+	c.lock.Lock()
+	defer c.lock.Unlock()
+	if _, ok := c.valCache[dataSN]; ok {
+		t.Fatal("late VAL recreated released payload state")
+	}
+	if _, ok := c.pendingFinal[dataSN]; ok {
+		t.Fatal("late FINAL recreated released state")
+	}
 }

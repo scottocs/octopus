@@ -11,8 +11,16 @@ from benchmark.utils import Print, PathMaker, BenchError
 from benchmark.plot import Ploter, PlotError
 from aliyun.instance import AliyunInstanceManager
 from aliyun.foundation import AliyunFoundationManager
+from aliyun.matrix import ExperimentMatrix
 from aliyun.runner import WanRunner
 from aliyun.settings import AliyunSettings
+from aliyun.artifacts import sha256_file
+from aliyun.topology import (
+    active_node_ids,
+    balanced_faulty_nodes,
+    node_ids_by_region,
+    validate_node_count,
+)
 
 
 @task
@@ -244,20 +252,20 @@ def _confirm_foundation(value):
 
 def _aliyun_cases(
     nodes='8',
-    protocols='octopus,sdumbo,dumbong,aleabft',
+    protocols='octopus,dumbong',
     batch_sizes='1000',
     aba_row_thresholds='10',
     producer_spaces='30',
     tx_size='250',
     faults='0',
+    faulty_nodes='',
     duration='auto',
     runs='1',
-    round='100',
+    round='200',
     log_level='3',
 ):
     node_count = int(nodes)
-    if node_count != 8:
-        raise ValueError('Alibaba Cloud WAN8 experiments require exactly 8 nodes')
+    validate_node_count(node_count)
     protocol_list = _split_csv(protocols)
     batch_size_list = _split_csv(batch_sizes, int)
     aba_values = _split_csv(aba_row_thresholds, int)
@@ -272,8 +280,22 @@ def _aliyun_cases(
         if raw_faults in {'auto', 'max', 'third', '1/3'}
         else int(faults)
     )
-    if fault_count < 0 or fault_count >= node_count:
-        raise ValueError('faults must be between 0 and 7 for WAN8')
+    max_faults = (node_count - 1) // 3
+    if fault_count < 0 or fault_count > max_faults:
+        raise ValueError(f'faults must be between 0 and {max_faults} for WAN8')
+    faulty_node_ids = (
+        _split_csv(faulty_nodes, int)
+        if str(faulty_nodes).strip()
+        else list(balanced_faulty_nodes(node_count, fault_count))
+    )
+    if len(faulty_node_ids) != fault_count:
+        raise ValueError('faulty_nodes length must equal faults')
+    if len(set(faulty_node_ids)) != len(faulty_node_ids):
+        raise ValueError('faulty_nodes must be unique')
+    if any(index < 0 or index >= node_count for index in faulty_node_ids):
+        raise ValueError('faulty_nodes contains an out-of-range node index')
+    if int(round) != 200:
+        raise ValueError('Alibaba Cloud paper experiments fix round at 200')
     cases = []
     for protocol in protocol_list:
         for batch_size in batch_size_list:
@@ -286,6 +308,7 @@ def _aliyun_cases(
                 'nodes': [node_count],
                 'tx_size': int(tx_size),
                 'faults': fault_count,
+                'faulty_nodes': sorted(faulty_node_ids),
                 'duration': case_duration,
                 'runs': int(runs),
                 'protocol': protocol,
@@ -304,14 +327,23 @@ def _aliyun_cases(
 
 def _validate_auto_release_window(loaded, cases):
     active_seconds = sum(case['duration'] * case['runs'] for case in cases)
+    run_count = sum(case['runs'] for case in cases)
+    synchronized_delay = getattr(
+        getattr(loaded, 'runtime', None),
+        'synchronized_start_delay_seconds',
+        0,
+    )
+    launch_delay_seconds = run_count * synchronized_delay
     reserve_seconds = 30 * 60
     watchdog_seconds = loaded.instance.auto_release_minutes * 60
-    if active_seconds + reserve_seconds > watchdog_seconds:
-        required_minutes = (active_seconds + reserve_seconds + 59) // 60
+    if active_seconds + launch_delay_seconds + reserve_seconds > watchdog_seconds:
+        required_minutes = (
+            active_seconds + launch_delay_seconds + reserve_seconds + 59
+        ) // 60
         raise ValueError(
             'auto_release_minutes is too short for this campaign; '
             f'use at least {required_minutes} minutes '
-            '(active runs plus a 30-minute provisioning/download reserve)'
+            '(active runs, synchronized starts, and a 30-minute provisioning/download reserve)'
         )
     return active_seconds
 
@@ -359,11 +391,12 @@ def aliyun_plan(
     ctx,
     settings='settings.aliyun.json',
     nodes='8',
-    protocols='octopus,sdumbo,dumbong,aleabft',
+    protocols='octopus,dumbong',
     batch_sizes='1000',
     aba_row_thresholds='10',
     producer_spaces='30',
     faults='0',
+    faulty_nodes='',
     duration='auto',
     runs='1',
 ):
@@ -376,6 +409,7 @@ def aliyun_plan(
         aba_row_thresholds=aba_row_thresholds,
         producer_spaces=producer_spaces,
         faults=faults,
+        faulty_nodes=faulty_nodes,
         duration=duration,
         runs=runs,
     )
@@ -391,12 +425,132 @@ def aliyun_plan(
         raise RuntimeError('instance type unavailable in: ' + ', '.join(unavailable))
     active_seconds = sum(case['duration'] * case['runs'] for case in cases)
     node_count = int(nodes)
-    max_egress_gb = node_count * active_seconds * 100_000_000 / 8 / 1_000_000_000
+    active_count = len(active_node_ids(node_count, cases[0]['faulty_nodes']))
+    max_egress_gb = active_count * active_seconds * 100_000_000 / 8 / 1_000_000_000
     Print.heading(
         f'{len(cases)} case(s), {active_seconds}s active time, '
-        f'{node_count * active_seconds / 3600:.2f} instance-hours active, '
+        f'{active_count * active_seconds / 3600:.2f} instance-hours active, '
         f'{max_egress_gb:.2f} GB maximum egress at sustained 100 Mbps'
     )
+
+
+@task(name='aliyun-matrix-plan')
+def aliyun_matrix_plan(
+    ctx,
+    matrix='experiments/wan8-scale-v2.json',
+    campaign='all',
+    settings='settings.aliyun.json',
+    check_stock='true',
+):
+    '''Validate and estimate a staged paper matrix without creating instances.'''
+    loaded = AliyunSettings.load(settings, require_complete=True)
+    experiment = ExperimentMatrix.load(matrix)
+    selected = experiment.select(campaign)
+    if _to_bool(check_stock):
+        plans = AliyunInstanceManager(loaded).plan()
+        unavailable = [plan.region_id for plan in plans if not plan.available]
+        if unavailable:
+            raise RuntimeError('instance type unavailable in: ' + ', '.join(unavailable))
+    rows, total = experiment.estimate(campaign, bandwidth_mbps=100)
+    for matrix_campaign, estimate in zip(selected, rows):
+        _validate_auto_release_window(loaded, matrix_campaign.cases)
+        print(
+            f'{matrix_campaign.id:<28} stage={matrix_campaign.stage:<8} '
+            f'n={estimate["logical_nodes"]:<3} f={estimate["faults"]:<2} '
+            f'ecs={estimate["instances"]:<3} '
+            f'cases={estimate["cases"]:<3} runs={estimate["runs"]:<3} '
+            f'active={estimate["active_minutes"]:>5.1f}m '
+            f'instance-hours={estimate["instance_hours"]:>5.2f} '
+            f'max-egress={estimate["max_egress_gb"]:>6.1f}GB '
+            f'seed={matrix_campaign.order_seed}'
+        )
+    Print.heading(
+        f'{experiment.name}: {total["campaigns"]} campaign(s), '
+        f'{total["cases"]} cases/runs, '
+        f'{total["active_seconds"] / 60:.1f} active minutes, '
+        f'{total["instance_hours"]:.2f} instance-hours, '
+        f'{total["max_egress_gb"]:.1f} GB theoretical maximum egress'
+    )
+
+
+@task(name='aliyun-matrix-prepare')
+def aliyun_matrix_prepare(
+    ctx,
+    matrix='experiments/wan8-scale-v2.json',
+    campaign='all',
+    settings='settings.aliyun.json',
+):
+    '''Build Linux artifacts and generate every selected config locally.'''
+    loaded = AliyunSettings.load(settings, require_complete=True)
+    experiment = ExperimentMatrix.load(matrix)
+    result = experiment.preflight(loaded, selector=campaign)
+    Print.heading(
+        f'Prepared {result["matrix"]}: {result["campaigns"]} campaign(s), '
+        f'{result["cases"]} cases, {result["configs"]} node configs'
+    )
+    print(f'node_binary_sha256={result["node_binary_sha256"]}')
+    print(f'bundle_sha256={result["bundle_sha256"]}')
+    print(f'preflight_output={result["output_root"]}')
+
+
+@task(name='aliyun-matrix-campaign')
+def aliyun_matrix_campaign(
+    ctx,
+    matrix_campaign,
+    matrix='experiments/wan8-scale-v2.json',
+    campaign_id='',
+    settings='settings.aliyun.json',
+    confirm='false',
+):
+    '''Run exactly one confirmed campaign from the staged paper matrix.'''
+    _confirm(confirm, 'aliyun-matrix-campaign')
+    loaded = AliyunSettings.load(settings, require_complete=True)
+    experiment = ExperimentMatrix.load(matrix)
+    selected = experiment.select(matrix_campaign)
+    if len(selected) != 1:
+        raise ValueError('matrix_campaign must select exactly one campaign')
+    plan = selected[0]
+    _validate_auto_release_window(loaded, plan.cases)
+    resolved_campaign_id = campaign_id or f'{experiment.name}-{plan.id}'
+    manager = AliyunInstanceManager(loaded)
+    runner = WanRunner(loaded, resolved_campaign_id, [])
+    build_info = runner.build_before_instances()
+    hosts = []
+    completed = []
+    try:
+        hosts, creation = manager.create_campaign(
+            resolved_campaign_id,
+            node_ids_by_region=plan.allocation(len(loaded.regions)),
+        )
+        runner.set_hosts(hosts)
+        runner.connect_all()
+        runner.upload_bundle()
+        prepared = runner.prepare_cases(plan.cases)
+        clocks = runner.verify_clock_sync()
+        runner.write_campaign_manifest(
+            plan.cases,
+            clocks,
+            build_info,
+            creation,
+            experiment={
+                'matrix_name': experiment.name,
+                'matrix_sha256': sha256_file(experiment.source),
+                'matrix_campaign': plan.id,
+                'stage': plan.stage,
+                'replicate': plan.replicate,
+                'order_seed': plan.order_seed,
+            },
+        )
+        runner.probe_topology('pre')
+        completed = runner.run_cases(prepared)
+        runner.probe_topology('post')
+    finally:
+        runner.close()
+        if hosts:
+            manager.terminate_campaign(resolved_campaign_id)
+    for result in runner.parse_downloaded(completed):
+        print(result)
+    _raise_invalid_aliyun_runs(runner)
 
 
 @task(name='aliyun-create')
@@ -448,9 +602,24 @@ def aliyun_start(ctx, campaign, settings='settings.aliyun.json', confirm='false'
     print(AliyunInstanceManager(loaded).start_campaign(campaign))
 
 
+def _case_allocation(loaded, cases):
+    keys = {
+        (max(case['nodes']), tuple(case.get('faulty_nodes') or []))
+        for case in cases
+    }
+    if len(keys) != 1:
+        raise ValueError('one Alibaba Cloud campaign cannot mix node/fault allocations')
+    node_count, faulty_nodes = next(iter(keys))
+    return node_ids_by_region(
+        node_count,
+        faulty_nodes,
+        region_count=len(loaded.regions),
+    )
+
+
 def _run_aliyun_existing(loaded, campaign, cases, creation_info=None, prebuilt=None):
     manager = AliyunInstanceManager(loaded)
-    hosts = manager.hosts(campaign)
+    hosts = manager.hosts(campaign, node_ids_by_region=_case_allocation(loaded, cases))
     if not hosts:
         raise RuntimeError(f'no running instances found for campaign {campaign}')
     runner = WanRunner(loaded, campaign, hosts)
@@ -470,17 +639,29 @@ def _run_aliyun_existing(loaded, campaign, cases, creation_info=None, prebuilt=N
     return runner, completed
 
 
+def _raise_invalid_aliyun_runs(runner):
+    if not runner.run_failures:
+        return
+    details = '; '.join(
+        f"{failure['protocol']}/{failure['config_name']}/"
+        f"run-{failure['run_index'] + 1:03d}: {failure['error']}"
+        for failure in runner.run_failures
+    )
+    raise RuntimeError(f'{len(runner.run_failures)} Alibaba Cloud run(s) invalid: {details}')
+
+
 @task(name='aliyun-remote')
 def aliyun_remote(
     ctx,
     campaign,
     settings='settings.aliyun.json',
     nodes='8',
-    protocols='octopus,sdumbo,dumbong,aleabft',
+    protocols='octopus,dumbong',
     batch_sizes='1000',
     aba_row_thresholds='10',
     producer_spaces='30',
     faults='0',
+    faulty_nodes='',
     duration='auto',
     runs='1',
 ):
@@ -493,12 +674,14 @@ def aliyun_remote(
         aba_row_thresholds=aba_row_thresholds,
         producer_spaces=producer_spaces,
         faults=faults,
+        faulty_nodes=faulty_nodes,
         duration=duration,
         runs=runs,
     )
     runner, completed = _run_aliyun_existing(loaded, campaign, cases)
     for result in runner.parse_downloaded(completed):
         print(result)
+    _raise_invalid_aliyun_runs(runner)
 
 
 @task(name='aliyun-campaign')
@@ -507,11 +690,12 @@ def aliyun_campaign(
     campaign,
     settings='settings.aliyun.json',
     nodes='8',
-    protocols='octopus,sdumbo,dumbong,aleabft',
+    protocols='octopus,dumbong',
     batch_sizes='1000',
     aba_row_thresholds='10',
     producer_spaces='30',
     faults='0',
+    faulty_nodes='',
     duration='auto',
     runs='1',
     confirm='false',
@@ -526,6 +710,7 @@ def aliyun_campaign(
         aba_row_thresholds=aba_row_thresholds,
         producer_spaces=producer_spaces,
         faults=faults,
+        faulty_nodes=faulty_nodes,
         duration=duration,
         runs=runs,
     )
@@ -536,7 +721,10 @@ def aliyun_campaign(
     hosts = []
     completed = []
     try:
-        hosts, creation = manager.create_campaign(campaign, instances_per_region=1)
+        hosts, creation = manager.create_campaign(
+            campaign,
+            node_ids_by_region=_case_allocation(loaded, cases),
+        )
         runner.set_hosts(hosts)
         runner.connect_all()
         runner.upload_bundle()
@@ -552,6 +740,7 @@ def aliyun_campaign(
             manager.terminate_campaign(campaign)
     for result in runner.parse_downloaded(completed):
         print(result)
+    _raise_invalid_aliyun_runs(runner)
 
 
 @task

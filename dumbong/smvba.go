@@ -3,6 +3,7 @@ package dumbong
 import (
 	"bytes"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/scottocs/octopus/broadcast_primitive/le"
@@ -18,7 +19,7 @@ import (
 // - In code: "Epoch" field (e.g., Block.Epoch, msg.Epoch) = slot index in PDF
 // - In PDF: "epoch" (e.g., MVBA[e]) = agreement epoch, can cover multiple slots
 // - Each MVBA epoch processes multiple slots from different proposers
-// - Example: MVBA epoch 1 may commit blocks from slots 0,1,2... depending on current-cert'
+// - Payload slots are numbered 1..round; MVBA epoch numbers remain independent
 
 // PrepareWiData prepares the Wi (working vector) data for SMVBA input
 // MVBA[e] takes current-cert as input
@@ -50,22 +51,12 @@ func (n *Node) PrepareWiData(epoch uint64) ([]byte, error) {
 		}
 	}
 
-	// Check if we have enough nodes with progress
-	// For epoch 0: require at least n-f nodes to have slot 0 (current >= ordered == 0)
-	// For epoch > 0: require at least n-f nodes to have NEW data (current > ordered)
-	// This prevents starting MVBA with stale data
+	// Require at least n-f nodes with a newly certified payload. Slots begin at
+	// one, while ordered==0 means that no measured payload has been committed.
 	progressCount := 0
 	for i := 0; i < n.NodeNum; i++ {
-		if epoch == 0 {
-			// For epoch 0: accept current >= ordered (both should be 0, meaning we have slot 0)
-			if currentValues[i] >= orderedValues[i] {
-				progressCount++
-			}
-		} else {
-			// For epoch > 0: strictly require new data (current > ordered)
-			if currentValues[i] > orderedValues[i] {
-				progressCount++
-			}
+		if currentValues[i] > orderedValues[i] {
+			progressCount++
 		}
 	}
 
@@ -108,7 +99,14 @@ func (n *Node) PrepareWiData(epoch uint64) ([]byte, error) {
 //
 //	Each block has its own slot index (Block.Epoch), which may differ from MVBA epoch
 func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
+	if n.isMVBARetired(epoch) {
+		return
+	}
+	advanceEpoch := false
 	defer func() {
+		if !advanceEpoch {
+			return
+		}
 		n.broadcastLock.Lock()
 		if epoch >= n.currentMVBAEpoch {
 			n.currentMVBAEpoch = epoch + 1
@@ -117,12 +115,17 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 	}()
 
 	if len(wiData) == 0 {
+		advanceEpoch = true
+		n.retireMVBAEpoch(epoch)
 		n.Logger.Debug("no Wi data available, skipping block commit (consensus reached via HALT)", "epoch", epoch)
 		return
 	}
 
 	// Get the agreement start time that was recorded when SMVBA started
 	mvbaInst := n.getOrCreateMVBAInstance(epoch)
+	if mvbaInst == nil {
+		return
+	}
 
 	// Check if this MVBA epoch has already been processed (prevent duplicate processing)
 	n.mvbaLock.RLock()
@@ -142,9 +145,13 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 		return
 	}
 	mvbaInst.CommittedToLedger = true
+	agreementStartTime := mvbaInst.AgreementStartTime
+	advanceEpoch = true
 	n.mvbaLock.Unlock()
 
-	agreementStartTime := mvbaInst.AgreementStartTime
+	// Consensus state is no longer needed once this invocation owns the decided
+	// Wi. Release it before WAN pulls and ledger writes, which may take seconds.
+	n.retireMVBAEpoch(epoch)
 
 	// Decode current-cert' (the output vector from MVBA)
 	var currentCertPrime []*CertEntry
@@ -154,6 +161,7 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 	}
 
 	n.Logger.Debug("processing MVBA output current-cert'", "epoch", epoch, "entries", len(currentCertPrime))
+	n.requestMissingBlocks(currentCertPrime)
 
 	n.broadcastLock.Lock()
 	defer n.broadcastLock.Unlock()
@@ -190,34 +198,25 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 
 		startSlot := ordered + 1
 
-		// Check if TX_{j,current'_j} was received. In these experiments a
-		// placeholder represents the block returned by a successful pull.
-		var block *Block
-		simulatedPull := false
+		// A decided certificate is not permission to fabricate payload data.
+		// Missing blocks must arrive through the authenticated pull path.
 		if n.receivedBlocks[currentPrime] == nil || n.receivedBlocks[currentPrime][j] == nil {
-			block = n.recoverMissingBlock(j, currentPrime)
-			if block == nil {
-				continue
-			}
-			simulatedPull = true
-		} else {
-			block = n.receivedBlocks[currentPrime][j]
+			n.Logger.Warn("missing certified block after pull timeout",
+				"epoch", epoch, "proposer", j, "slot", currentPrime)
+			continue
 		}
+		block := n.receivedBlocks[currentPrime][j]
 
 		// Verify digest: digest'_j = H(TX_{j,current'_j})
-		if !simulatedPull {
-			var blockData []byte
-			for _, tx := range block.Transactions {
-				blockData = append(blockData, tx...)
-			}
-			blockDigest := utils.GenMsgHashSum(blockData)
-			if len(digestPrime) > 0 && !bytes.Equal(digestPrime, blockDigest) {
-				n.Logger.Debug("digest mismatch, simulating successful pull", "epoch", epoch, "proposer", j, "slot", currentPrime)
-				block = n.recoverMissingBlock(j, currentPrime)
-				if block == nil {
-					continue
-				}
-			}
+		var blockData []byte
+		for _, tx := range block.Transactions {
+			blockData = append(blockData, tx...)
+		}
+		blockDigest := utils.GenMsgHashSum(blockData)
+		if len(digestPrime) > 0 && !bytes.Equal(digestPrime, blockDigest) {
+			n.Logger.Error("certified block digest mismatch",
+				"epoch", epoch, "proposer", j, "slot", currentPrime)
+			continue
 		}
 
 		// Mark TX_{j,current'_j} as fixed if not already recorded
@@ -226,16 +225,15 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 			n.Logger.Debug("marked TX as fixed", "epoch", epoch, "proposer", j, "slot", currentPrime)
 		}
 
-		// Pack the output: commit batches in range [startSlot, current'_j]
-		// For first epoch: startSlot = 0, current' = 0, so we commit slot 0
-		// For later epochs: startSlot = ordered + 1, we commit new slots
+		// Pack the output: commit the available consecutive payload range
+		// [ordered+1, current'_j]. Never advance across a missing block.
+		lastCommitted := ordered
 		for slot := startSlot; slot <= currentPrime; slot++ {
 			blockToCommit := n.getBlockToCommit(j, slot)
 			if blockToCommit == nil {
-				blockToCommit = n.recoverMissingBlock(j, slot)
-				if blockToCommit == nil {
-					continue
-				}
+				n.Logger.Warn("missing block in certified consecutive range",
+					"epoch", epoch, "proposer", j, "slot", slot)
+				break
 			}
 
 			// Record agreement start time for this block before committing.
@@ -243,15 +241,16 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 			n.stats.SetAgreementStartTime(dataSN, agreementStartTime)
 
 			n.commitBlock(slot, blockToCommit)
+			delete(n.fixedTX[j], slot)
 			committedCount++
+			lastCommitted = slot
 			n.Logger.Debug("committed fixed TX", "mvbaEpoch", epoch, "proposer", j, "slot", slot)
 		}
 
-		// Every slot in the range is now represented by either its real block or
-		// a successful-pull placeholder, so consecutive progress can advance.
-		n.orderedIndices[j] = currentPrime
-		n.Logger.Debug("updated ordered index", "epoch", epoch, "proposer", j, "ordered", currentPrime)
+		n.orderedIndices[j] = lastCommitted
+		n.Logger.Debug("updated ordered index", "epoch", epoch, "proposer", j, "ordered", lastCommitted)
 	}
+	n.pruneCommittedPayloadsLocked()
 
 	// Statistics
 	currentFinalSlots := make([]uint64, n.NodeNum)
@@ -260,36 +259,86 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, wiData []byte) {
 	}
 	committedRange := fmt.Sprintf("%v->%v", lastFinalSlots, currentFinalSlots)
 
-	n.Logger.Info("completed MVBA output processing", "committedBlocks", committedRange)
+	n.Logger.Info("completed MVBA output processing", "committedBlocks", committedRange, "count", committedCount)
 }
 
-// recoverMissingBlock creates the local representation of a block returned by
-// a successful pull. The caller holds broadcastLock while mutating these maps.
-func (n *Node) recoverMissingBlock(proposerID, slot uint64) *Block {
-	proposer, known := n.ClusterName[proposerID]
-	if !known {
-		n.Logger.Error("cannot create placeholder for unknown proposer", "proposerID", proposerID, "slot", slot)
-		return nil
+// requestMissingBlocks retrieves every missing payload referenced by the
+// decided certificate before ledger progress is advanced. Requests are issued
+// concurrently to avoid turning WAN recovery into an O(n*round) serial stall.
+func (n *Node) requestMissingBlocks(currentCertPrime []*CertEntry) {
+	missing := make([][2]uint64, 0)
+	n.broadcastLock.RLock()
+	limit := len(currentCertPrime)
+	if limit > n.NodeNum {
+		limit = n.NodeNum
+	}
+	for proposerID := 0; proposerID < limit; proposerID++ {
+		entry := currentCertPrime[proposerID]
+		pid := uint64(proposerID)
+		if entry == nil || entry.Current == 0 || n.FaultyNodes[pid] {
+			continue
+		}
+		ordered := n.orderedIndices[pid]
+		for slot := ordered + 1; slot <= entry.Current; slot++ {
+			if n.receivedBlocks[slot] == nil || n.receivedBlocks[slot][pid] == nil {
+				missing = append(missing, [2]uint64{pid, slot})
+			}
+		}
+	}
+	n.broadcastLock.RUnlock()
+
+	if len(missing) == 0 {
+		return
 	}
 
-	block := &Block{
-		Proposer:    proposer,
-		ProposerID:  proposerID,
-		Epoch:       slot,
-		Timestamp:   time.Now().UnixNano(),
-		BlockStatus: BlockStatusReceived,
+	workerCount := len(missing)
+	if workerCount > 16 {
+		workerCount = 16
 	}
-	if n.receivedBlocks[slot] == nil {
-		n.receivedBlocks[slot] = make(map[uint64]*Block)
+	jobs := make(chan [2]uint64)
+	var workers sync.WaitGroup
+	workers.Add(workerCount)
+	for worker := 0; worker < workerCount; worker++ {
+		go func() {
+			defer workers.Done()
+			for ref := range jobs {
+				if err := n.sendPullRequestToProposer(ref[1], ref[0]); err != nil {
+					n.Logger.Debug("failed to request missing block",
+						"proposer", ref[0], "slot", ref[1], "error", err)
+				}
+			}
+		}()
 	}
-	if n.fixedTX[proposerID] == nil {
-		n.fixedTX[proposerID] = make(map[uint64]*Block)
+	for _, ref := range missing {
+		jobs <- ref
 	}
-	n.receivedBlocks[slot][proposerID] = block
-	n.fixedTX[proposerID][slot] = block
-	n.Logger.Debug("created block placeholder to simulate successful pull",
-		"proposer", proposerID, "slot", slot)
-	return block
+	close(jobs)
+	workers.Wait()
+
+	timeout := n.pullTimeout
+	if timeout <= 0 {
+		timeout = defaultPullTimeout
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		remaining := 0
+		n.broadcastLock.RLock()
+		for _, ref := range missing {
+			if n.receivedBlocks[ref[1]] == nil || n.receivedBlocks[ref[1]][ref[0]] == nil {
+				remaining++
+			}
+		}
+		n.broadcastLock.RUnlock()
+		if remaining == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			n.Logger.Warn("timed out pulling decided payloads",
+				"missing", remaining, "requested", len(missing), "timeout", timeout)
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // getBlockToCommit retrieves a block for commitment, preferring fixedTX over receivedBlocks
@@ -310,12 +359,42 @@ func (n *Node) getBlockToCommit(proposerID, slot uint64) *Block {
 	return nil
 }
 
+func (n *Node) payloadPrunedLocked(proposerID, slot uint64) bool {
+	ordered := n.orderedIndices[proposerID]
+	return ordered > n.payloadRetention && slot <= ordered-n.payloadRetention
+}
+
+// pruneCommittedPayloadsLocked bounds the PULL cache by retaining only the
+// most recent committed slots for each proposer. The caller holds broadcastLock.
+func (n *Node) pruneCommittedPayloadsLocked() {
+	for proposerID, slots := range n.fixedTX {
+		for slot := range slots {
+			if n.payloadPrunedLocked(proposerID, slot) {
+				delete(slots, slot)
+			}
+		}
+	}
+	for slot, blocks := range n.receivedBlocks {
+		for proposerID := range blocks {
+			if n.payloadPrunedLocked(proposerID, slot) {
+				delete(blocks, proposerID)
+			}
+		}
+		if len(blocks) == 0 {
+			delete(n.receivedBlocks, slot)
+		}
+	}
+}
+
 // HandleSMVBAPB1Val handles SMVBA PB1 VAL messages (called from msg_handle.go)
 func (n *Node) HandleSMVBAPB1Val(m *pb.VALMsg) {
 	// Extract epoch and view from pbname
 	epoch, view, err := smvba.ExtractEpochViewFromPBName(m.Pbname, "DumboNG-r")
 	if err != nil {
 		n.Logger.Error("failed to extract epoch and view from PB name", "pbname", m.Pbname, "error", err)
+		return
+	}
+	if n.isMVBARetired(epoch) {
 		return
 	}
 
@@ -326,7 +405,18 @@ func (n *Node) HandleSMVBAPB1Val(m *pb.VALMsg) {
 	if epoch > n.currentMVBAEpoch {
 		n.currentMVBAEpoch = epoch
 		mvbaInst := n.getOrCreateMVBAInstance(epoch)
+		if mvbaInst == nil {
+			n.broadcastLock.Unlock()
+			return
+		}
+		n.mvbaLock.Lock()
+		if mvbaInst.IsRetired() {
+			n.mvbaLock.Unlock()
+			n.broadcastLock.Unlock()
+			return
+		}
 		mvbaInst.AgreementStartTime = time.Now().UnixNano()
+		n.mvbaLock.Unlock()
 		n.broadcastLock.Unlock()
 	} else {
 		if epoch < n.currentMVBAEpoch {
@@ -337,6 +427,9 @@ func (n *Node) HandleSMVBAPB1Val(m *pb.VALMsg) {
 	}
 
 	pb1Inst := n.getOrCreateSMVBAPB1(epoch, view)
+	if pb1Inst == nil {
+		return
+	}
 	pb1Inst.HandlePBValMsg(n.PrivateKey, m)
 }
 
@@ -348,7 +441,13 @@ func (n *Node) HandleSMVBAPB1Echo(m *pb.ECHOMsg) {
 		n.Logger.Error("failed to extract epoch and view from PB name", "pbname", m.Pbname, "error", err)
 		return
 	}
+	if n.isMVBARetired(epoch) {
+		return
+	}
 	pb1Inst := n.getOrCreateSMVBAPB1(epoch, view)
+	if pb1Inst == nil {
+		return
+	}
 	pb1Inst.HandlePBEchoMsg(m)
 }
 
@@ -360,7 +459,13 @@ func (n *Node) HandleSMVBAPB2Val(m *pb.VALMsg) {
 		n.Logger.Error("failed to extract epoch and view from PB name", "pbname", m.Pbname, "error", err)
 		return
 	}
+	if n.isMVBARetired(epoch) {
+		return
+	}
 	pb2Inst := n.getOrCreateSMVBAPB2(epoch, view)
+	if pb2Inst == nil {
+		return
+	}
 	pb2Inst.HandlePBValMsg(n.PrivateKey, m)
 }
 
@@ -372,7 +477,13 @@ func (n *Node) HandleSMVBAPB2Echo(m *pb.ECHOMsg) {
 		n.Logger.Error("failed to extract epoch and view from PB name", "pbname", m.Pbname, "error", err)
 		return
 	}
+	if n.isMVBARetired(epoch) {
+		return
+	}
 	pb2Inst := n.getOrCreateSMVBAPB2(epoch, view)
+	if pb2Inst == nil {
+		return
+	}
 	pb2Inst.HandlePBEchoMsg(m)
 }
 
@@ -384,8 +495,14 @@ func (n *Node) HandleLEShareMsg(m *le.SHAREMsg) {
 		n.Logger.Error("failed to extract epoch and view from LE name", "lename", m.Lename, "error", err)
 		return
 	}
+	if n.isMVBARetired(epoch) {
+		return
+	}
 
 	leInst := n.getOrCreateSMVBALE(epoch, view)
+	if leInst == nil {
+		return
+	}
 	if err := leInst.HandleShareMsg(m); err != nil {
 		n.Logger.Error("failed to handle LE SHARE", "epoch", epoch, "view", view, "sender", m.Sender, "error", err)
 	}
@@ -398,6 +515,9 @@ func (n *Node) HandleLEShareMsg(m *le.SHAREMsg) {
 // startSMVBA initiates the SMVBA protocol for an epoch
 // This delegates to the common SMVBA manager
 func (n *Node) startSMVBA(epoch uint64) {
+	if n.isMVBARetired(epoch) {
+		return
+	}
 	// First check: avoid lock contention for already started epochs
 	n.broadcastLock.RLock()
 	alreadyStarted := n.mvbaEpochStarted[epoch]
@@ -410,6 +530,9 @@ func (n *Node) startSMVBA(epoch uint64) {
 
 	// Get MVBA instance and check if already started
 	mvbaInst := n.getOrCreateMVBAInstance(epoch)
+	if mvbaInst == nil {
+		return
+	}
 
 	n.mvbaLock.RLock()
 	currentStatus := mvbaInst.GetStatus()
@@ -434,8 +557,14 @@ func (n *Node) startSMVBA(epoch uint64) {
 	n.mvbaEpochStarted[epoch] = true
 	n.broadcastLock.Unlock()
 
-	// Record agreement start time when SMVBA begins
+	// Record agreement start time when SMVBA begins.
+	n.mvbaLock.Lock()
+	if mvbaInst.IsRetired() {
+		n.mvbaLock.Unlock()
+		return
+	}
 	mvbaInst.AgreementStartTime = time.Now().UnixNano()
+	n.mvbaLock.Unlock()
 
 	n.Logger.Debug("initiating SMVBA for epoch", "epoch", epoch)
 
@@ -457,7 +586,11 @@ func (n *Node) getSMVBAManager() *smvba.SMVBAManager {
 		TsPublicKey:        n.TsPublicKey,
 		UseThresholdCrypto: n.useThresholdCrypto,
 		GetOrCreateMVBAInstance: func(epoch uint64) interface{} {
-			return n.getOrCreateMVBAInstance(epoch)
+			inst := n.getOrCreateMVBAInstance(epoch)
+			if inst == nil {
+				return nil
+			}
+			return inst
 		},
 		GetOrCreateSMVBAPB1: n.getOrCreateSMVBAPB1,
 		GetOrCreateSMVBAPB2: n.getOrCreateSMVBAPB2,
@@ -492,35 +625,65 @@ func (n *Node) getSMVBAManager() *smvba.SMVBAManager {
 
 // handleFinishMsg handles incoming FINISH messages
 func (n *Node) handleFinishMsg(m *FINISHMsg) {
+	if n.isMVBARetired(m.ID) {
+		return
+	}
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
+	if mvbaInst == nil {
+		return
+	}
 	manager := n.getSMVBAManager()
 	manager.HandleFinishMsg(m, mvbaInst)
 }
 
 // handleDoneMsg handles incoming DONE messages
 func (n *Node) handleDoneMsg(m *DONEMsg) {
+	if n.isMVBARetired(m.ID) {
+		return
+	}
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
+	if mvbaInst == nil {
+		return
+	}
 	manager := n.getSMVBAManager()
 	manager.HandleDoneMsg(m, mvbaInst)
 }
 
 // handlePreVoteMsg handles PREVOTE messages
 func (n *Node) handlePreVoteMsg(m *PREVOTEMsg) {
+	if n.isMVBARetired(m.ID) {
+		return
+	}
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
+	if mvbaInst == nil {
+		return
+	}
 	manager := n.getSMVBAManager()
 	manager.HandlePreVoteMsg(m, mvbaInst)
 }
 
 // handleVoteMsg handles VOTE messages
 func (n *Node) handleVoteMsg(m *VOTEMsg) {
+	if n.isMVBARetired(m.ID) {
+		return
+	}
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
+	if mvbaInst == nil {
+		return
+	}
 	manager := n.getSMVBAManager()
 	manager.HandleVoteMsg(m, mvbaInst)
 }
 
 // handleHaltMsg handles HALT messages
 func (n *Node) handleHaltMsg(m *HALTMsg) {
+	if n.isMVBARetired(m.ID) {
+		return
+	}
 	mvbaInst := n.getOrCreateMVBAInstance(m.ID)
+	if mvbaInst == nil {
+		return
+	}
 	manager := n.getSMVBAManager()
 	manager.HandleHaltMsg(m, mvbaInst)
 }

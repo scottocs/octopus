@@ -9,14 +9,13 @@ import (
 	"encoding/hex"
 	"flag"
 	"fmt"
-	"math/rand"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
+	"github.com/scottocs/octopus/common/quorum"
 	"github.com/scottocs/octopus/sign"
 	"github.com/spf13/viper"
 )
@@ -30,17 +29,32 @@ func judgeWhetherInSlice(i int, b []int) bool {
 	return false
 }
 
-func generateRandomNumber(nodeNum int, faultyNum int) []int {
-	var nums []int
-	r := rand.New(rand.NewSource(time.Now().UnixNano()))
-	for len(nums) < faultyNum {
-		num := r.Intn(nodeNum)
-		// discard duplicates
-		if !judgeWhetherInSlice(num, nums) {
-			nums = append(nums, num)
+func resolveFaultyNodes(nodeNum int, faultyNum int, configured []int) ([]int, error) {
+	if faultyNum < 0 || faultyNum > nodeNum {
+		return nil, fmt.Errorf("faulty_number must be between 0 and %d", nodeNum)
+	}
+	if len(configured) == 0 && faultyNum > 0 {
+		configured = make([]int, faultyNum)
+		for i := range configured {
+			configured[i] = i
 		}
 	}
-	return nums
+	if len(configured) != faultyNum {
+		return nil, fmt.Errorf("faulty_nodes length %d does not match faulty_number %d", len(configured), faultyNum)
+	}
+	seen := make(map[int]bool, len(configured))
+	for _, node := range configured {
+		if node < 0 || node >= nodeNum {
+			return nil, fmt.Errorf("faulty node index %d is outside [0,%d)", node, nodeNum)
+		}
+		if seen[node] {
+			return nil, fmt.Errorf("faulty node index %d is duplicated", node)
+		}
+		seen[node] = true
+	}
+	resolved := append([]int(nil), configured...)
+	sort.Ints(resolved)
+	return resolved, nil
 }
 
 func main() {
@@ -188,7 +202,7 @@ func main() {
 	// create the threshold signature keys
 	TotalNodeNum := (nodeNumber-1)*ProcessCount + leaderCount
 	// REVIEW - threshold signature quorum number
-	numT := TotalNodeNum - TotalNodeNum/3
+	numT := quorum.Size(TotalNodeNum)
 	shares, pubPoly := sign.GenTSKeys(numT, TotalNodeNum)
 
 	// load simple parameter
@@ -198,6 +212,7 @@ func main() {
 	round := viperRead.GetInt("round")
 	protocol := viperRead.GetString("protocol")
 	faultyNum := viperRead.GetInt("faulty_number")
+	configuredFaultyNodes := viperRead.GetIntSlice("faulty_nodes")
 	useThresholdCrypto := viperRead.GetBool("use_threshold_crypto")
 	txSize := viperRead.GetInt("tx_size")
 	if txSize == 0 {
@@ -212,7 +227,10 @@ func main() {
 		producerSpace = abaRowThreshold + 50
 	}
 	mvbaDecisionTimeoutSeconds := viperRead.GetInt("mvba_decision_timeout_seconds")
-	faultyNode := generateRandomNumber(TotalNodeNum, faultyNum)
+	faultyNode, err := resolveFaultyNodes(TotalNodeNum, faultyNum, configuredFaultyNodes)
+	if err != nil {
+		panic(err)
+	}
 	fmt.Println("FaultyNodes:", faultyNode)
 
 	// write to configure files
@@ -267,6 +285,8 @@ func main() {
 			viperWrite.Set("tx_size", txSize)
 			viperWrite.Set("aba_row_threshold", abaRowThreshold)
 			viperWrite.Set("producer_space", producerSpace)
+			viperWrite.Set("faulty_number", faultyNum)
+			viperWrite.Set("faulty_nodes", faultyNode)
 			if mvbaDecisionTimeoutSeconds > 0 {
 				viperWrite.Set("mvba_decision_timeout_seconds", mvbaDecisionTimeoutSeconds)
 			}

@@ -26,9 +26,14 @@ from benchmark.utils import Print
 from .artifacts import ArtifactLayout, sha256_file, write_json
 from .parallel import parallel_map
 from .telemetry import summarize_resources
+from .topology import active_node_ids, fault_placeholder_ip
 
 
 class RunnerError(RuntimeError):
+    pass
+
+
+class RunValidationError(RunnerError):
     pass
 
 
@@ -52,6 +57,7 @@ class WanRunner:
         self.bundle_sha256 = ""
         self.binary_sha256 = ""
         self.config_gen_binary = None
+        self.run_failures = []
         self._connection_lock = threading.Lock()
         self._repo_root = Path(__file__).resolve().parents[2]
         self._cache_root = self._repo_root / "benchmark" / ".cache" / "aliyun"
@@ -103,30 +109,8 @@ class WanRunner:
         key = self._load_ssh_key(self.settings.ssh.key_path)
 
         def connect(host):
-            deadline = time.monotonic() + timeout_seconds
-            last_error = None
-            while time.monotonic() < deadline:
-                connection = Connection(
-                    host.ssh_ip,
-                    user=self.settings.ssh.user,
-                    connect_kwargs={"pkey": key},
-                    connect_timeout=self.settings.ssh.connect_timeout_seconds,
-                )
-                try:
-                    connection.open()
-                    result = connection.run('printf "%s" "$HOME"', hide=True)
-                    with self._connection_lock:
-                        self.connections[host.node_id] = connection
-                        self.remote_homes[host.node_id] = result.stdout.strip()
-                    return host.node_id
-                except Exception as error:
-                    last_error = error
-                    try:
-                        connection.close()
-                    except Exception:
-                        pass
-                    time.sleep(3)
-            raise RunnerError(f"SSH did not become ready: {last_error}")
+            self._connect_host(host, key, timeout_seconds)
+            return host.node_id
 
         return parallel_map(
             "parallel SSH readiness",
@@ -135,6 +119,54 @@ class WanRunner:
             key=lambda host: f"node{host.node_id}@{host.region_id}",
             max_workers=self.settings.runtime.max_parallelism,
         )
+
+    def _connect_host(self, host, key, timeout_seconds):
+        deadline = time.monotonic() + timeout_seconds
+        last_error = None
+        while time.monotonic() < deadline:
+            connection = Connection(
+                host.ssh_ip,
+                user=self.settings.ssh.user,
+                connect_kwargs={"pkey": key},
+                connect_timeout=self.settings.ssh.connect_timeout_seconds,
+            )
+            try:
+                connection.open()
+                result = connection.run('printf "%s" "$HOME"', hide=True)
+                with self._connection_lock:
+                    previous = self.connections.get(host.node_id)
+                    self.connections[host.node_id] = connection
+                    self.remote_homes[host.node_id] = result.stdout.strip()
+                if previous is not None and previous is not connection:
+                    try:
+                        previous.close()
+                    except Exception:
+                        pass
+                return connection
+            except Exception as error:
+                last_error = error
+                try:
+                    connection.close()
+                except Exception:
+                    pass
+                time.sleep(3)
+        raise RunnerError(f"SSH did not become ready: {last_error}")
+
+    def _reconnect_host(self, host, timeout_seconds=60):
+        key = self._load_ssh_key(self.settings.ssh.key_path)
+        return self._connect_host(host, key, timeout_seconds)
+
+    def _with_reconnect(self, host, operation, attempts=3):
+        last_error = None
+        for attempt in range(int(attempts)):
+            try:
+                return operation(self.connections[host.node_id])
+            except Exception as error:
+                last_error = error
+                if attempt + 1 >= int(attempts):
+                    break
+                self._reconnect_host(host)
+        raise last_error
 
     @staticmethod
     def _load_ssh_key(filename):
@@ -151,31 +183,33 @@ class WanRunner:
             raise RunnerError("build_before_instances must run before upload_bundle")
 
         def upload(host):
-            connection = self.connections[host.node_id]
-            home = self.remote_homes[host.node_id]
-            cache_dir = f"{home}/octopus-bench/cache/{self.bundle_sha256}"
-            ready = connection.run(
-                f"test -f {shlex.quote(cache_dir + '/READY')}",
-                hide=True,
-                warn=True,
-            )
-            if ready.ok:
-                return {"node_id": host.node_id, "cached": True}
-            temporary = f"/tmp/octopus-{self.bundle_sha256}.tar.gz"
-            connection.put(str(self.bundle_path), remote=temporary)
-            command = (
-                f"printf '%s  %s\n' {shlex.quote(self.bundle_sha256)} "
-                f"{shlex.quote(temporary)} | sha256sum -c - && "
-                f"mkdir -p {shlex.quote(cache_dir)} && "
-                f"tar -xzf {shlex.quote(temporary)} -C {shlex.quote(cache_dir)} && "
-                f"chmod +x {shlex.quote(cache_dir + '/octopus-node')} && "
-                f"printf '%s  %s\n' {shlex.quote(self.bundle_sha256)} bundle.tar.gz "
-                f"> {shlex.quote(cache_dir + '/SHA256SUMS')} && "
-                f"touch {shlex.quote(cache_dir + '/READY')} && "
-                f"rm -f {shlex.quote(temporary)}"
-            )
-            connection.run(command, hide=True)
-            return {"node_id": host.node_id, "cached": False}
+            def perform(connection):
+                home = self.remote_homes[host.node_id]
+                cache_dir = f"{home}/octopus-bench/cache/{self.bundle_sha256}"
+                ready = connection.run(
+                    f"test -f {shlex.quote(cache_dir + '/READY')}",
+                    hide=True,
+                    warn=True,
+                )
+                if ready.ok:
+                    return {"node_id": host.node_id, "cached": True}
+                temporary = f"/tmp/octopus-{self.bundle_sha256}.tar.gz"
+                connection.put(str(self.bundle_path), remote=temporary)
+                command = (
+                    f"printf '%s  %s\n' {shlex.quote(self.bundle_sha256)} "
+                    f"{shlex.quote(temporary)} | sha256sum -c - && "
+                    f"mkdir -p {shlex.quote(cache_dir)} && "
+                    f"tar -xzf {shlex.quote(temporary)} -C {shlex.quote(cache_dir)} && "
+                    f"chmod +x {shlex.quote(cache_dir + '/octopus-node')} && "
+                    f"printf '%s  %s\n' {shlex.quote(self.bundle_sha256)} bundle.tar.gz "
+                    f"> {shlex.quote(cache_dir + '/SHA256SUMS')} && "
+                    f"touch {shlex.quote(cache_dir + '/READY')} && "
+                    f"rm -f {shlex.quote(temporary)}"
+                )
+                connection.run(command, hide=True)
+                return {"node_id": host.node_id, "cached": False}
+
+            return self._with_reconnect(host, perform)
 
         return parallel_map(
             "parallel bundle upload",
@@ -195,9 +229,12 @@ class WanRunner:
             except ConfigError as error:
                 raise RunnerError(str(error)) from error
             nodes = max(parameters.nodes)
-            if nodes != len(self.hosts):
+            expected_hosts = set(active_node_ids(nodes, parameters.faulty_nodes))
+            actual_hosts = {host.node_id for host in self.hosts}
+            if actual_hosts != expected_hosts:
                 raise RunnerError(
-                    f"WAN case requests {nodes} nodes but campaign has {len(self.hosts)} hosts"
+                    "campaign host IDs do not match the active logical nodes: "
+                    f"got {sorted(actual_hosts)}, expected {sorted(expected_hosts)}"
                 )
             config_name = parameters.config_name(nodes)
             layouts = [
@@ -216,8 +253,15 @@ class WanRunner:
         def generate(case):
             first = case.layouts[0]
             first.prepare(clean=True)
+            host_by_id = {host.node_id: host for host in self.hosts}
+            logical_ips = [
+                host_by_id[node_id].p2p_ip
+                if node_id in host_by_id
+                else fault_placeholder_ip(node_id)
+                for node_id in range(max(case.parameters.nodes))
+            ]
             generator = GoConfigGenerator(
-                [host.p2p_ip for host in self.hosts],
+                logical_ips,
                 self.settings.p2p_port,
                 case.parameters,
             )
@@ -250,75 +294,112 @@ class WanRunner:
 
     def verify_clock_sync(self):
         def check(host):
-            connection = self.connections[host.node_id]
-            before = time.time()
-            result = connection.run(
-                "date +%s.%N; timedatectl show -p NTPSynchronized --value 2>/dev/null || true",
-                hide=True,
-            )
-            after = time.time()
-            lines = result.stdout.splitlines()
-            remote_time = float(lines[0])
-            offset = remote_time - ((before + after) / 2)
-            synchronized = len(lines) > 1 and lines[1].strip().lower() == "yes"
-            if not synchronized or abs(offset) > 1.0:
-                raise RunnerError(
-                    f"clock check failed: ntp={synchronized}, offset={offset:.3f}s"
+            def perform(connection):
+                sync_result = connection.run(
+                    "timedatectl show -p NTPSynchronized --value 2>/dev/null || true",
+                    hide=True,
                 )
-            return {
-                "node_id": host.node_id,
-                "region": host.region_id,
-                "ntp_synchronized": synchronized,
-                "estimated_offset_seconds": offset,
-                "round_trip_seconds": after - before,
-            }
+                synchronized = sync_result.stdout.strip().lower() == "yes"
+                samples = []
+                for _ in range(3):
+                    before = time.time()
+                    result = connection.run("date +%s.%N", hide=True)
+                    after = time.time()
+                    remote_time = float(result.stdout.strip())
+                    samples.append(
+                        {
+                            "offset": remote_time - ((before + after) / 2),
+                            "round_trip": after - before,
+                        }
+                    )
+                best = min(samples, key=lambda sample: sample["round_trip"])
+                return {
+                    "node_id": host.node_id,
+                    "region": host.region_id,
+                    "ntp_synchronized": synchronized,
+                    "estimated_offset_seconds": best["offset"],
+                    "round_trip_seconds": best["round_trip"],
+                }
 
-        return parallel_map(
+            return self._with_reconnect(host, perform)
+
+        checks = parallel_map(
             "clock synchronization check",
             self.hosts,
             check,
             key=lambda host: f"node{host.node_id}@{host.region_id}",
             max_workers=self.settings.runtime.max_parallelism,
         )
+        self._validate_clock_checks(checks)
+        return checks
+
+    @staticmethod
+    def _validate_clock_checks(checks, max_relative_skew_seconds=0.5):
+        unsynchronized = [
+            check["node_id"] for check in checks if not check["ntp_synchronized"]
+        ]
+        if unsynchronized:
+            raise RunnerError(
+                "NTP is not synchronized on nodes: "
+                + ", ".join(str(node_id) for node_id in unsynchronized)
+            )
+        offsets = [float(check["estimated_offset_seconds"]) for check in checks]
+        if offsets and max(offsets) - min(offsets) > float(max_relative_skew_seconds):
+            raise RunnerError(
+                "cloud-node clock skew exceeds "
+                f"{float(max_relative_skew_seconds):.3f}s: "
+                f"min={min(offsets):.3f}s, max={max(offsets):.3f}s"
+            )
 
     def probe_topology(self, phase):
+        representatives = []
+        for region_id in dict.fromkeys(host.region_id for host in self.hosts):
+            representatives.append(
+                min(
+                    (host for host in self.hosts if host.region_id == region_id),
+                    key=lambda host: host.node_id,
+                )
+            )
+
         def probe_source(source):
-            connection = self.connections[source.node_id]
-            rows = []
-            for destination in self.hosts:
-                if destination.node_id == source.node_id:
-                    continue
-                result = connection.run(
-                    f"ping -n -q -c 5 -W 1 {shlex.quote(destination.p2p_ip)}",
-                    hide=True,
-                    warn=True,
-                )
-                output = f"{result.stdout}\n{result.stderr}"
-                loss_match = re.search(r"([0-9.]+)% packet loss", output)
-                rtt_match = re.search(
-                    r"(?:rtt|round-trip) [^=]*= ([0-9.]+)/([0-9.]+)/([0-9.]+)/([0-9.]+) ms",
-                    output,
-                )
-                rows.append(
-                    {
-                        "phase": phase,
-                        "source_node": source.node_id,
-                        "source_region": source.region_id,
-                        "destination_node": destination.node_id,
-                        "destination_region": destination.region_id,
-                        "destination_ip": destination.p2p_ip,
-                        "packet_loss_percent": float(loss_match.group(1)) if loss_match else 100.0,
-                        "rtt_min_ms": float(rtt_match.group(1)) if rtt_match else "",
-                        "rtt_avg_ms": float(rtt_match.group(2)) if rtt_match else "",
-                        "rtt_max_ms": float(rtt_match.group(3)) if rtt_match else "",
-                        "rtt_mdev_ms": float(rtt_match.group(4)) if rtt_match else "",
-                    }
-                )
-            return rows
+            def perform(connection):
+                rows = []
+                for destination in representatives:
+                    if destination.node_id == source.node_id:
+                        continue
+                    result = connection.run(
+                        f"ping -n -q -c 5 -W 1 {shlex.quote(destination.p2p_ip)}",
+                        hide=True,
+                        warn=True,
+                    )
+                    output = f"{result.stdout}\n{result.stderr}"
+                    loss_match = re.search(r"([0-9.]+)% packet loss", output)
+                    rtt_match = re.search(
+                        r"(?:rtt|round-trip) [^=]*= ([0-9.]+)/([0-9.]+)/([0-9.]+)/([0-9.]+) ms",
+                        output,
+                    )
+                    rows.append(
+                        {
+                            "phase": phase,
+                            "source_node": source.node_id,
+                            "source_region": source.region_id,
+                            "destination_node": destination.node_id,
+                            "destination_region": destination.region_id,
+                            "destination_ip": destination.p2p_ip,
+                            "packet_loss_percent": float(loss_match.group(1)) if loss_match else 100.0,
+                            "rtt_min_ms": float(rtt_match.group(1)) if rtt_match else "",
+                            "rtt_avg_ms": float(rtt_match.group(2)) if rtt_match else "",
+                            "rtt_max_ms": float(rtt_match.group(3)) if rtt_match else "",
+                            "rtt_mdev_ms": float(rtt_match.group(4)) if rtt_match else "",
+                        }
+                    )
+                return rows
+
+            return self._with_reconnect(source, perform)
 
         groups = parallel_map(
             f"{phase} WAN topology probe",
-            self.hosts,
+            representatives,
             probe_source,
             key=lambda host: f"node{host.node_id}@{host.region_id}",
             max_workers=self.settings.runtime.max_parallelism,
@@ -333,7 +414,14 @@ class WanRunner:
                 writer.writerows(rows)
         return rows
 
-    def write_campaign_manifest(self, cases, clock_checks, build_info, creation_info=None):
+    def write_campaign_manifest(
+        self,
+        cases,
+        clock_checks,
+        build_info,
+        creation_info=None,
+        experiment=None,
+    ):
         commit = subprocess.run(
             ["git", "rev-parse", "HEAD"],
             cwd=self._repo_root,
@@ -359,9 +447,14 @@ class WanRunner:
             "build": build_info,
             "instance": asdict(self.settings.instance),
             "hosts": [host.to_dict() for host in self.hosts],
+            "logical_node_count": max(
+                (max(BenchParameters(case).nodes) for case in cases),
+                default=len(self.hosts),
+            ),
             "clock_checks": clock_checks,
             "cases": [dict(case) for case in cases],
             "creation": creation_info or [],
+            "experiment": experiment or {},
         }
         write_json(self.layout.campaign_manifest, manifest)
         return manifest
@@ -370,7 +463,21 @@ class WanRunner:
         completed = []
         for case in prepared_cases:
             for run_index, layout in enumerate(case.layouts):
-                completed.append(self._run_single(case, run_index, layout))
+                try:
+                    completed.append(self._run_single(case, run_index, layout))
+                except RunValidationError as error:
+                    failure = {
+                        "protocol": case.parameters.protocol,
+                        "config_name": case.config_name,
+                        "run_index": run_index,
+                        "error": str(error),
+                    }
+                    self.run_failures.append(failure)
+                    Print.warn(
+                        "Invalid downloaded run; continuing the paid campaign: "
+                        f"{case.parameters.protocol}/{case.config_name}/"
+                        f"run-{run_index + 1:03d}: {error}"
+                    )
         return completed
 
     def _remote_run_dir(self, host, case, run_index):
@@ -382,20 +489,22 @@ class WanRunner:
 
     def _upload_run_configs(self, case, run_index, layout):
         def upload(host):
-            connection = self.connections[host.node_id]
-            remote_dir = self._remote_run_dir(host, case, run_index)
-            connection.run(
-                f"rm -rf {shlex.quote(remote_dir)} && mkdir -p "
-                f"{shlex.quote(remote_dir + '/config')} "
-                f"{shlex.quote(remote_dir + '/logs')} "
-                f"{shlex.quote(remote_dir + '/stats')} "
-                f"{shlex.quote(remote_dir + '/resources')}",
-                hide=True,
-            )
-            local_config = layout.config / f"node{host.node_id}_0.yaml"
-            remote_config = f"{remote_dir}/config/node{host.node_id}_0.yaml"
-            connection.put(str(local_config), remote=remote_config)
-            return remote_config
+            def perform(connection):
+                remote_dir = self._remote_run_dir(host, case, run_index)
+                connection.run(
+                    f"rm -rf {shlex.quote(remote_dir)} && mkdir -p "
+                    f"{shlex.quote(remote_dir + '/config')} "
+                    f"{shlex.quote(remote_dir + '/logs')} "
+                    f"{shlex.quote(remote_dir + '/stats')} "
+                    f"{shlex.quote(remote_dir + '/resources')}",
+                    hide=True,
+                )
+                local_config = layout.config / f"node{host.node_id}_0.yaml"
+                remote_config = f"{remote_dir}/config/node{host.node_id}_0.yaml"
+                connection.put(str(local_config), remote=remote_config)
+                return remote_config
+
+            return self._with_reconnect(host, perform)
 
         return parallel_map(
             "parallel config upload",
@@ -439,6 +548,8 @@ class WanRunner:
                 remote_config,
                 "--stats-dir",
                 f"{remote_dir}/stats",
+                "--max-run-seconds",
+                str(max(1, case.parameters.duration - 5)),
             ]
             quoted = " ".join(shlex.quote(part) for part in command)
             shell = (
@@ -477,8 +588,9 @@ class WanRunner:
             )
 
             deadline = start_at + case.parameters.duration
-            while time.time() < deadline:
-                time.sleep(min(1.0, max(0.0, deadline - time.time())))
+            completion_trigger = self._wait_for_nodes(
+                case, run_index, start_at, deadline
+            )
         except BaseException:
             try:
                 self._stop_nodes(case, run_index)
@@ -491,23 +603,62 @@ class WanRunner:
         manifest.update(
             {
                 "status": "downloaded",
+                "completion_trigger": completion_trigger,
                 "finished_at_utc": datetime.now(timezone.utc).isoformat(),
             }
         )
         write_json(layout.manifest, manifest)
         return {"case": case, "run_index": run_index, "layout": layout}
 
+    def _wait_for_nodes(self, case, run_index, start_at, deadline):
+        faulty_nodes = set(case.parameters.faulty_nodes)
+        correct_hosts = [
+            host for host in self.hosts if host.node_id not in faulty_nodes
+        ]
+
+        def running(host):
+            def perform(connection):
+                remote_dir = self._remote_run_dir(host, case, run_index)
+                command = (
+                    f"if ! test -f {shlex.quote(remote_dir + '/node.pid')}; then "
+                    "echo pending; "
+                    f"elif kill -0 $(cat {shlex.quote(remote_dir + '/node.pid')}) "
+                    "2>/dev/null; then echo running; else echo exited; fi"
+                )
+                result = connection.run(command, hide=True, warn=True)
+                return result.stdout.strip()
+
+            return self._with_reconnect(host, perform)
+
+        while time.time() < deadline:
+            if time.time() < start_at + 2:
+                time.sleep(min(1.0, max(0.0, start_at + 2 - time.time())))
+                continue
+            states = parallel_map(
+                "parallel completion poll",
+                correct_hosts,
+                running,
+                key=lambda host: f"node{host.node_id}@{host.region_id}",
+                max_workers=self.settings.runtime.max_parallelism,
+            )
+            if states and all(state == "exited" for state in states):
+                return "all-correct-nodes-exited"
+            time.sleep(min(5.0, max(0.0, deadline - time.time())))
+        return "duration-deadline"
+
     def _stop_nodes(self, case, run_index):
         def stop(host):
-            connection = self.connections[host.node_id]
-            remote_dir = self._remote_run_dir(host, case, run_index)
-            command = (
-                f"if test -f {shlex.quote(remote_dir + '/node.pid')}; then "
-                f"kill $(cat {shlex.quote(remote_dir + '/node.pid')}) 2>/dev/null || true; fi; "
-                f"if test -f {shlex.quote(remote_dir + '/launcher.pid')}; then "
-                f"kill $(cat {shlex.quote(remote_dir + '/launcher.pid')}) 2>/dev/null || true; fi"
-            )
-            connection.run(command, hide=True, warn=True)
+            def perform(connection):
+                remote_dir = self._remote_run_dir(host, case, run_index)
+                command = (
+                    f"if test -f {shlex.quote(remote_dir + '/node.pid')}; then "
+                    f"kill $(cat {shlex.quote(remote_dir + '/node.pid')}) 2>/dev/null || true; fi; "
+                    f"if test -f {shlex.quote(remote_dir + '/launcher.pid')}; then "
+                    f"kill $(cat {shlex.quote(remote_dir + '/launcher.pid')}) 2>/dev/null || true; fi"
+                )
+                connection.run(command, hide=True, warn=True)
+
+            self._with_reconnect(host, perform)
 
         parallel_map(
             "parallel node stop",
@@ -537,18 +688,20 @@ class WanRunner:
         temporary_dir = Path(tempfile.mkdtemp(prefix="octopus-aliyun-download-"))
 
         def download(host):
-            connection = self.connections[host.node_id]
-            remote_dir = self._remote_run_dir(host, case, run_index)
-            remote_archive = f"/tmp/octopus-{self.campaign_id}-{host.node_id}.tar.gz"
-            connection.run(
-                f"tar -czf {shlex.quote(remote_archive)} -C {shlex.quote(remote_dir)} "
-                "logs stats resources",
-                hide=True,
-            )
-            local_archive = temporary_dir / f"node-{host.node_id}.tar.gz"
-            connection.get(remote_archive, local=str(local_archive))
-            connection.run(f"rm -f {shlex.quote(remote_archive)}", hide=True)
-            return local_archive
+            def perform(connection):
+                remote_dir = self._remote_run_dir(host, case, run_index)
+                remote_archive = f"/tmp/octopus-{self.campaign_id}-{host.node_id}.tar.gz"
+                connection.run(
+                    f"tar -czf {shlex.quote(remote_archive)} -C {shlex.quote(remote_dir)} "
+                    "logs stats resources",
+                    hide=True,
+                )
+                local_archive = temporary_dir / f"node-{host.node_id}.tar.gz"
+                connection.get(remote_archive, local=str(local_archive))
+                connection.run(f"rm -f {shlex.quote(remote_archive)}", hide=True)
+                return local_archive
+
+            return self._with_reconnect(host, perform)
 
         try:
             archives = parallel_map(
@@ -564,15 +717,34 @@ class WanRunner:
             shutil.rmtree(temporary_dir, ignore_errors=True)
 
         missing = []
+        faulty_nodes = set(case.parameters.faulty_nodes)
         for host in self.hosts:
-            required = (
+            required = [
                 layout.logs / f"node-{host.node_id}.log",
                 layout.resources / f"node-{host.node_id}.csv",
-                layout.stats / f"node{host.node_id}_metrics.log",
-            )
+            ]
+            if host.node_id not in faulty_nodes:
+                required.extend(
+                    [
+                        layout.stats / f"node{host.node_id}_data.csv",
+                        layout.stats / f"node{host.node_id}_metrics.log",
+                    ]
+                )
             missing.extend(str(path) for path in required if not path.is_file())
         if missing:
-            raise RunnerError("missing downloaded artifacts: " + ", ".join(missing))
+            error_text = "missing downloaded artifacts: " + ", ".join(missing)
+            if layout.manifest.is_file():
+                manifest = json.loads(layout.manifest.read_text(encoding="utf-8"))
+                manifest.update(
+                    {
+                        "status": "invalid",
+                        "failure_stage": "download-validation",
+                        "failure": error_text,
+                        "finished_at_utc": datetime.now(timezone.utc).isoformat(),
+                    }
+                )
+                write_json(layout.manifest, manifest)
+            raise RunValidationError(error_text)
 
     def parse_downloaded(self, completed):
         results = []
@@ -584,7 +756,21 @@ class WanRunner:
                 str(layout.stats),
                 faults=case.parameters.faults,
                 protocol=case.parameters.protocol,
-                nodes=len(self.hosts),
+                nodes=max(case.parameters.nodes),
+                expected_blocks=(
+                    case.parameters.round
+                    * (max(case.parameters.nodes) - case.parameters.faults)
+                    if case.parameters.protocol == "dumbong"
+                    else 0
+                ),
+                max_blocks=(
+                    case.parameters.round
+                    * (max(case.parameters.nodes) - case.parameters.faults)
+                ),
+                expected_node_ids=active_node_ids(
+                    max(case.parameters.nodes),
+                    case.parameters.faulty_nodes,
+                ),
             )
             summary_file = layout.results / "summary.txt"
             parser.print(str(summary_file))
@@ -605,7 +791,13 @@ class WanRunner:
     @staticmethod
     def _artifact_hashes(layout):
         hashes = {}
-        for directory in (layout.logs, layout.stats, layout.resources, layout.results):
+        for directory in (
+            layout.config,
+            layout.logs,
+            layout.stats,
+            layout.resources,
+            layout.results,
+        ):
             for filename in sorted(directory.glob("*")):
                 if filename.is_file():
                     hashes[str(filename.relative_to(layout.root)).replace("\\", "/")] = sha256_file(
