@@ -12,8 +12,6 @@ import (
 	"github.com/scottocs/octopus/config"
 )
 
-var queueSize = 1
-
 // Node is an incremental Alea-BFT implementation skeleton.
 // It already contains queue semantics and round scheduler hooks.
 type Node struct {
@@ -21,6 +19,7 @@ type Node struct {
 
 	useThresholdCrypto bool
 	roundNumber        uint64
+	queueSize          uint64
 
 	stats            *base.Statistics
 	statisticsFinish chan bool
@@ -79,6 +78,10 @@ func NewNode(conf *config.Config) *Node {
 	)
 	baseNode.ReflectedTypesMap = reflectedTypesMap
 
+	queueSize := conf.AleaQueueSize
+	if queueSize <= 0 {
+		queueSize = 1
+	}
 	queueWindow := uint64(conf.Round + queueSize)
 	if queueWindow == 0 {
 		queueWindow = uint64(queueSize)
@@ -88,6 +91,7 @@ func NewNode(conf *config.Config) *Node {
 		BaseNode:           baseNode,
 		useThresholdCrypto: conf.UseThresholdCrypto,
 		roundNumber:        uint64(conf.Round),
+		queueSize:          uint64(queueSize),
 		stats:              base.NewStatistics(),
 		statisticsFinish:   make(chan bool, 1),
 		queues:             NewQueueManager(nodeNum, queueWindow),
@@ -122,8 +126,7 @@ func (n *Node) RunLoop() {
 
 	for round := uint64(0); round < agreementRounds; round++ {
 		proposerID := n.selectProposer(round)
-		present := n.waitHeadPresence(proposerID, 2*time.Second)
-		_, slot, _ := n.queues.PeekHead(proposerID)
+		_, slot, present := n.queues.PeekHead(proposerID)
 
 		n.roundLock.Lock()
 		n.roundCtx[round] = RoundContext{ProposerID: proposerID, Slot: slot, InputOne: present}
@@ -135,9 +138,9 @@ func (n *Node) RunLoop() {
 		n.Logger.Debug("Proposing to ABA", "round", round, "proposer", proposerID, "present", present)
 		n.getOrCreateABAInstance(round).Propose(round, round, present)
 
-		decidedOne, ok := n.waitRoundDecision(round, 15*time.Second)
-		if !ok || !decidedOne {
-			n.Logger.Debug("ABA decision timeout or 0", "round", round, "ok", ok, "decidedOne", decidedOne)
+		decidedOne := n.waitRoundDecision(round)
+		if !decidedOne {
+			n.Logger.Debug("ABA decided 0", "round", round)
 			continue
 		}
 		n.Logger.Debug("ABA decided 1", "round", round, "proposer", proposerID, "slot", slot)
@@ -230,13 +233,13 @@ func (n *Node) enqueueMissingBlockPlaceholder(proposerID, slot uint64) ([]byte, 
 }
 
 // BroadcastLoop continuously proposes this node's values through CBC (VCBC core).
-// It blocks when this node's queue depth reaches queueSize.
+// It blocks when this node's queue depth reaches the configured queue size.
 func (n *Node) BroadcastLoop() {
 	n.Logger.Info("BroadcastLoop started", "node", n.Name, "rounds", n.roundNumber)
 	for slot := uint64(0); slot <= n.roundNumber; slot++ {
 		// Check if this node's queue is full - block only this proposer
-		for n.queues.GetPendingSize(n.Index) >= uint64(queueSize) {
-			n.Logger.Debug("BroadcastLoop waiting for queue space", "proposerID", n.Index, "pending", n.queues.GetPendingSize(n.Index), "max", queueSize)
+		for n.queues.GetPendingSize(n.Index) >= n.queueSize {
+			n.Logger.Debug("BroadcastLoop waiting for queue space", "proposerID", n.Index, "pending", n.queues.GetPendingSize(n.Index), "max", n.queueSize)
 			select {
 			case <-n.broadcastWait:
 				// Notified that space is available
@@ -268,14 +271,9 @@ func (n *Node) selectProposer(round uint64) uint64 {
 	return round % uint64(n.NodeNum)
 }
 
-func (n *Node) waitRoundDecision(round uint64, timeout time.Duration) (bool, bool) {
+func (n *Node) waitRoundDecision(round uint64) bool {
 	ch := n.getOrCreateRoundDecisionCh(round)
-	select {
-	case v := <-ch:
-		return v, true
-	case <-time.After(timeout):
-		return false, false
-	}
+	return <-ch
 }
 
 func (n *Node) getOrCreateRoundDecisionCh(round uint64) chan bool {
@@ -299,17 +297,6 @@ func (n *Node) waitForQueueValue(proposerID uint64, slot uint64, timeout time.Du
 		time.Sleep(20 * time.Millisecond)
 	}
 	return nil, false
-}
-
-func (n *Node) waitHeadPresence(proposerID uint64, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if n.queues.HeadInputBit(proposerID) {
-			return true
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	return n.queues.HeadInputBit(proposerID)
 }
 
 func (n *Node) newBlock(slot uint64) *base.Block {
