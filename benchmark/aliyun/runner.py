@@ -20,11 +20,11 @@ from paramiko import ECDSAKey, Ed25519Key, RSAKey
 from paramiko.ssh_exception import PasswordRequiredException, SSHException
 
 from benchmark.config import BenchParameters, ConfigError, GoConfigGenerator
-from benchmark.logs import LogParser
+from benchmark.logs import LogParser, ParseError
 from benchmark.utils import Print
 
 from .artifacts import ArtifactLayout, sha256_file, write_json
-from .parallel import parallel_map
+from .parallel import ParallelStageError, parallel_map
 from .telemetry import summarize_resources
 from .topology import active_node_ids, fault_placeholder_ip
 
@@ -124,32 +124,75 @@ class WanRunner:
         deadline = time.monotonic() + timeout_seconds
         last_error = None
         while time.monotonic() < deadline:
-            connection = Connection(
-                host.ssh_ip,
-                user=self.settings.ssh.user,
-                connect_kwargs={"pkey": key},
-                connect_timeout=self.settings.ssh.connect_timeout_seconds,
-            )
-            try:
-                connection.open()
-                result = connection.run('printf "%s" "$HOME"', hide=True)
-                with self._connection_lock:
-                    previous = self.connections.get(host.node_id)
-                    self.connections[host.node_id] = connection
-                    self.remote_homes[host.node_id] = result.stdout.strip()
-                if previous is not None and previous is not connection:
+            attempts = [(host.ssh_ip, None)]
+            with self._connection_lock:
+                connected_direct = [
+                    (candidate, self.connections[candidate.node_id])
+                    for candidate in sorted(self.hosts, key=lambda item: item.node_id)
+                    if candidate.node_id != host.node_id
+                    and candidate.node_id in self.connections
+                    and self.connections[candidate.node_id].gateway is None
+                ]
+            if host.private_ip:
+                direct_gateways = [
+                    connection
+                    for candidate, connection in connected_direct
+                    if candidate.region_id == host.region_id
+                ]
+                if direct_gateways:
+                    # Keep protocol traffic on the public WAN, but permit
+                    # administration through a healthy same-VPC peer when the
+                    # controller cannot route to one Alibaba Cloud public IP.
+                    attempts.append((host.private_ip, direct_gateways[0]))
+
+            # The instance manager temporarily authorizes the two lowest
+            # logical node IDs as /32 SSH administration sources in every
+            # campaign security group. This covers sparse f=max allocations
+            # where an unreachable public IP has no same-region peer.
+            admin_node_ids = {
+                candidate.node_id
+                for candidate in sorted(self.hosts, key=lambda item: item.node_id)[:2]
+            }
+            for candidate, gateway in connected_direct:
+                if candidate.node_id in admin_node_ids:
+                    attempts.append((host.ssh_ip, gateway))
+
+            for address, gateway in attempts:
+                connection = Connection(
+                    address,
+                    user=self.settings.ssh.user,
+                    connect_kwargs={"pkey": key},
+                    connect_timeout=self.settings.ssh.connect_timeout_seconds,
+                    gateway=gateway,
+                )
+                try:
+                    connection.open()
+                    result = connection.run('printf "%s" "$HOME"', hide=True)
+                    with self._connection_lock:
+                        previous = self.connections.get(host.node_id)
+                        self.connections[host.node_id] = connection
+                        self.remote_homes[host.node_id] = result.stdout.strip()
+                    if previous is not None and previous is not connection:
+                        try:
+                            previous.close()
+                        except Exception:
+                            pass
+                    if gateway is not None:
+                        Print.warn(
+                            f"node{host.node_id}@{host.region_id}: controller route to "
+                            "the public SSH address failed; using an authorized "
+                            "ECS SSH gateway"
+                        )
+                    return connection
+                except Exception as error:
+                    last_error = error
                     try:
-                        previous.close()
+                        connection.close()
                     except Exception:
                         pass
-                return connection
-            except Exception as error:
-                last_error = error
-                try:
-                    connection.close()
-                except Exception:
-                    pass
-                time.sleep(3)
+                if time.monotonic() >= deadline:
+                    break
+            time.sleep(3)
         raise RunnerError(f"SSH did not become ready: {last_error}")
 
     def _reconnect_host(self, host, timeout_seconds=60):
@@ -292,7 +335,7 @@ class WanRunner:
             max_workers=min(os.cpu_count() or 1, self.settings.runtime.max_parallelism),
         )
 
-    def verify_clock_sync(self):
+    def verify_clock_sync(self, attempts=6, retry_interval_seconds=10):
         def check(host):
             def perform(connection):
                 sync_result = connection.run(
@@ -323,15 +366,28 @@ class WanRunner:
 
             return self._with_reconnect(host, perform)
 
-        checks = parallel_map(
-            "clock synchronization check",
-            self.hosts,
-            check,
-            key=lambda host: f"node{host.node_id}@{host.region_id}",
-            max_workers=self.settings.runtime.max_parallelism,
-        )
-        self._validate_clock_checks(checks)
-        return checks
+        for attempt in range(1, int(attempts) + 1):
+            checks = parallel_map(
+                "clock synchronization check",
+                self.hosts,
+                check,
+                key=lambda host: f"node{host.node_id}@{host.region_id}",
+                max_workers=self.settings.runtime.max_parallelism,
+            )
+            try:
+                self._validate_clock_checks(checks)
+            except RunnerError as error:
+                if attempt >= int(attempts):
+                    raise
+                Print.warn(
+                    f"Clock synchronization has not settled ({error}); "
+                    f"retrying in {int(retry_interval_seconds)}s "
+                    f"({attempt}/{int(attempts)})"
+                )
+                time.sleep(float(retry_interval_seconds))
+                continue
+            return checks
+        raise RunnerError("clock synchronization check exhausted without a result")
 
     @staticmethod
     def _validate_clock_checks(checks, max_relative_skew_seconds=0.5):
@@ -474,10 +530,11 @@ class WanRunner:
                     }
                     self.run_failures.append(failure)
                     Print.warn(
-                        "Invalid downloaded run; continuing the paid campaign: "
+                        "Invalid downloaded run; aborting the paid campaign: "
                         f"{case.parameters.protocol}/{case.config_name}/"
                         f"run-{run_index + 1:03d}: {error}"
                     )
+                    raise
         return completed
 
     def _remote_run_dir(self, host, case, run_index):
@@ -548,6 +605,8 @@ class WanRunner:
                 remote_config,
                 "--stats-dir",
                 f"{remote_dir}/stats",
+                "--shutdown-grace-seconds",
+                str(self._shutdown_grace_seconds(case)),
                 "--max-run-seconds",
                 str(max(1, case.parameters.duration - 5)),
             ]
@@ -608,7 +667,23 @@ class WanRunner:
             }
         )
         write_json(layout.manifest, manifest)
+        try:
+            self._parse_run(case, layout)
+        except ParseError as error:
+            manifest.update(
+                {
+                    "status": "invalid",
+                    "failure_stage": "protocol-output-validation",
+                    "failure": str(error),
+                }
+            )
+            write_json(layout.manifest, manifest)
+            raise RunValidationError(str(error)) from error
         return {"case": case, "run_index": run_index, "layout": layout}
+
+    @staticmethod
+    def _shutdown_grace_seconds(case):
+        return 60 if case.parameters.protocol == "dumbong" else 10
 
     def _wait_for_nodes(self, case, run_index, start_at, deadline):
         faulty_nodes = set(case.parameters.faulty_nodes)
@@ -634,13 +709,21 @@ class WanRunner:
             if time.time() < start_at + 2:
                 time.sleep(min(1.0, max(0.0, start_at + 2 - time.time())))
                 continue
-            states = parallel_map(
-                "parallel completion poll",
-                correct_hosts,
-                running,
-                key=lambda host: f"node{host.node_id}@{host.region_id}",
-                max_workers=self.settings.runtime.max_parallelism,
-            )
+            try:
+                states = parallel_map(
+                    "parallel completion poll",
+                    correct_hosts,
+                    running,
+                    key=lambda host: f"node{host.node_id}@{host.region_id}",
+                    max_workers=self.settings.runtime.max_parallelism,
+                )
+            except ParallelStageError as error:
+                Print.warn(
+                    "Transient completion poll failure; retrying until the "
+                    f"run deadline: {error}"
+                )
+                time.sleep(min(5.0, max(0.0, deadline - time.time())))
+                continue
             if states and all(state == "exited" for state in states):
                 return "all-correct-nodes-exited"
             time.sleep(min(5.0, max(0.0, deadline - time.time())))
@@ -746,32 +829,36 @@ class WanRunner:
                 write_json(layout.manifest, manifest)
             raise RunValidationError(error_text)
 
+    @staticmethod
+    def _parse_run(case, layout):
+        return LogParser.process(
+            str(layout.logs),
+            str(layout.stats),
+            faults=case.parameters.faults,
+            protocol=case.parameters.protocol,
+            nodes=max(case.parameters.nodes),
+            expected_blocks=(
+                case.parameters.round
+                * (max(case.parameters.nodes) - case.parameters.faults)
+                if case.parameters.protocol == "dumbong"
+                else 0
+            ),
+            max_blocks=(
+                case.parameters.round
+                * (max(case.parameters.nodes) - case.parameters.faults)
+            ),
+            expected_node_ids=active_node_ids(
+                max(case.parameters.nodes),
+                case.parameters.faulty_nodes,
+            ),
+        )
+
     def parse_downloaded(self, completed):
         results = []
         for item in completed:
             case = item["case"]
             layout = item["layout"]
-            parser = LogParser.process(
-                str(layout.logs),
-                str(layout.stats),
-                faults=case.parameters.faults,
-                protocol=case.parameters.protocol,
-                nodes=max(case.parameters.nodes),
-                expected_blocks=(
-                    case.parameters.round
-                    * (max(case.parameters.nodes) - case.parameters.faults)
-                    if case.parameters.protocol == "dumbong"
-                    else 0
-                ),
-                max_blocks=(
-                    case.parameters.round
-                    * (max(case.parameters.nodes) - case.parameters.faults)
-                ),
-                expected_node_ids=active_node_ids(
-                    max(case.parameters.nodes),
-                    case.parameters.faulty_nodes,
-                ),
-            )
+            parser = self._parse_run(case, layout)
             summary_file = layout.results / "summary.txt"
             parser.print(str(summary_file))
             resource_summary = summarize_resources(layout.resources)

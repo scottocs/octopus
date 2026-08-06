@@ -298,6 +298,7 @@ func (c *ConsistentBroadcaster) HandleCBCValMsg(priKey ed25519.PrivateKey, msg *
 		return err
 	}
 	if err := conn.SendMsg(netConn, c.msgTypes["ECHO"], echo, sig); err != nil {
+		_ = c.connPool.ReturnConn(netConn)
 		return err
 	}
 	if err := c.connPool.ReturnConn(netConn); err != nil {

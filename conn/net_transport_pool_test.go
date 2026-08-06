@@ -115,3 +115,54 @@ func TestSlowDialDoesNotBlockPooledConnectionForAnotherTarget(t *testing.T) {
 		t.Fatalf("slow dial failed after release: %v", err)
 	}
 }
+
+func TestConfiguredActiveConnectionsAreBoundedPerTarget(t *testing.T) {
+	stream := newControlledDialStream()
+	transport := NewNetworkTransportWithConfig(&NetworkTransportConfig{
+		MaxPool: 4,
+		Stream:  stream,
+		Timeout: time.Second,
+	})
+	transport.SetMaxActivePerTarget(1)
+	defer transport.Close()
+
+	first, err := transport.GetConn("peer")
+	if err != nil {
+		t.Fatalf("getting first connection: %v", err)
+	}
+
+	secondResult := make(chan *NetConn, 1)
+	errorResult := make(chan error, 1)
+	go func() {
+		second, getErr := transport.GetConn("peer")
+		if getErr != nil {
+			errorResult <- getErr
+			return
+		}
+		secondResult <- second
+	}()
+
+	select {
+	case second := <-secondResult:
+		_ = second.Release()
+		t.Fatal("second checkout bypassed the configured per-target bound")
+	case getErr := <-errorResult:
+		t.Fatalf("second checkout failed while waiting: %v", getErr)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	if err := transport.ReturnConn(first); err != nil {
+		t.Fatalf("returning first connection: %v", err)
+	}
+
+	select {
+	case second := <-secondResult:
+		if err := transport.ReturnConn(second); err != nil {
+			t.Fatalf("returning second connection: %v", err)
+		}
+	case getErr := <-errorResult:
+		t.Fatalf("second checkout failed after a slot was returned: %v", getErr)
+	case <-time.After(time.Second):
+		t.Fatal("second checkout did not resume after a slot was returned")
+	}
+}

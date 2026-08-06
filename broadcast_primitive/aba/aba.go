@@ -95,11 +95,13 @@ type AsynchronousBinaryAgreement struct {
 	auxFromSender map[ABAInstanceID]map[uint64]map[string]bool
 	auxValues     map[ABAInstanceID]map[uint64]map[bool]bool
 	auxSent       map[ABAInstanceID]map[uint64]bool
+	pendingAUX    map[ABAInstanceID]map[uint64]map[string]AUXMsg
 
 	// CONF tracking: inst -> round -> sender set; union of values across valid CONF; and sentCONF flag
 	confFromSender map[ABAInstanceID]map[uint64]map[string]bool
 	confValues     map[ABAInstanceID]map[uint64]map[bool]bool
 	confSent       map[ABAInstanceID]map[uint64]bool
+	pendingCONF    map[ABAInstanceID]map[uint64]map[string]CONFMsg
 
 	// COIN tracking: inst -> round -> container/bit
 	coinContainer map[ABAInstanceID]map[uint64]*utils.CommonCoinContainer
@@ -170,9 +172,11 @@ func NewABA(
 		auxFromSender:      make(map[ABAInstanceID]map[uint64]map[string]bool),
 		auxValues:          make(map[ABAInstanceID]map[uint64]map[bool]bool),
 		auxSent:            make(map[ABAInstanceID]map[uint64]bool),
+		pendingAUX:         make(map[ABAInstanceID]map[uint64]map[string]AUXMsg),
 		confFromSender:     make(map[ABAInstanceID]map[uint64]map[string]bool),
 		confValues:         make(map[ABAInstanceID]map[uint64]map[bool]bool),
 		confSent:           make(map[ABAInstanceID]map[uint64]bool),
+		pendingCONF:        make(map[ABAInstanceID]map[uint64]map[string]CONFMsg),
 		coinContainer:      make(map[ABAInstanceID]map[uint64]*utils.CommonCoinContainer),
 		coinBit:            make(map[ABAInstanceID]map[uint64]byte),
 		coinReady:          make(map[ABAInstanceID]map[uint64]bool),
@@ -211,12 +215,23 @@ func (a *AsynchronousBinaryAgreement) ReleaseInstance(start, end uint64) {
 	delete(a.auxFromSender, id)
 	delete(a.auxValues, id)
 	delete(a.auxSent, id)
+	delete(a.pendingAUX, id)
 	delete(a.confFromSender, id)
 	delete(a.confValues, id)
 	delete(a.confSent, id)
+	delete(a.pendingCONF, id)
 	delete(a.coinContainer, id)
 	delete(a.coinBit, id)
 	delete(a.coinReady, id)
+}
+
+// IsReleased reports whether a completed instance has been pruned and reduced
+// to its late-message tombstone.
+func (a *AsynchronousBinaryAgreement) IsReleased(start, end uint64) bool {
+	id := ABAInstanceID{Start: start, End: end}
+	a.lock.Lock()
+	defer a.lock.Unlock()
+	return a.released[id]
 }
 
 func (a *AsynchronousBinaryAgreement) terminatedLocked(id ABAInstanceID) bool {
@@ -289,6 +304,12 @@ func (a *AsynchronousBinaryAgreement) ensureInstanceRound(id ABAInstanceID, r ui
 	if _, ok := a.auxSent[id]; !ok {
 		a.auxSent[id] = make(map[uint64]bool)
 	}
+	if _, ok := a.pendingAUX[id]; !ok {
+		a.pendingAUX[id] = make(map[uint64]map[string]AUXMsg)
+	}
+	if _, ok := a.pendingAUX[id][r]; !ok {
+		a.pendingAUX[id][r] = make(map[string]AUXMsg)
+	}
 	if _, ok := a.confFromSender[id]; !ok {
 		a.confFromSender[id] = make(map[uint64]map[string]bool)
 	}
@@ -303,6 +324,12 @@ func (a *AsynchronousBinaryAgreement) ensureInstanceRound(id ABAInstanceID, r ui
 	}
 	if _, ok := a.confSent[id]; !ok {
 		a.confSent[id] = make(map[uint64]bool)
+	}
+	if _, ok := a.pendingCONF[id]; !ok {
+		a.pendingCONF[id] = make(map[uint64]map[string]CONFMsg)
+	}
+	if _, ok := a.pendingCONF[id][r]; !ok {
+		a.pendingCONF[id][r] = make(map[string]CONFMsg)
 	}
 	if _, ok := a.coinContainer[id]; !ok {
 		a.coinContainer[id] = make(map[uint64]*utils.CommonCoinContainer)
@@ -511,13 +538,23 @@ func (a *AsynchronousBinaryAgreement) HandleBVALMsg(msg *BVALMsg) {
 		}
 	}
 	// bin_values update when n-f
+	binValueAdded := false
 	if count >= a.quorum() {
-		a.binValues[id][r][msg.Value] = true
+		if !a.binValues[id][r][msg.Value] {
+			a.binValues[id][r][msg.Value] = true
+			binValueAdded = true
+		}
+	}
+	var readyAUX []AUXMsg
+	var readyCONF []CONFMsg
+	if binValueAdded {
+		readyAUX, readyCONF = a.takeReadyPendingLocked(id, r)
 	}
 	// if bin_values non-empty and AUX not sent, broadcast AUX with a value in bin_values
+	shouldBroadcastAUX := false
+	vToSend := false
 	if len(a.binValues[id][r]) > 0 && !a.auxSent[id][r] {
 		// prefer current estimate if present; otherwise pick any present value
-		vToSend := false
 		if a.binValues[id][r][a.est[id]] {
 			vToSend = a.est[id]
 		} else {
@@ -527,11 +564,50 @@ func (a *AsynchronousBinaryAgreement) HandleBVALMsg(msg *BVALMsg) {
 				break
 			}
 		}
-		a.lock.Unlock()
-		a.broadcastAUX(id, r, vToSend)
-		return
+		shouldBroadcastAUX = true
 	}
 	a.lock.Unlock()
+	if shouldBroadcastAUX {
+		a.broadcastAUX(id, r, vToSend)
+	}
+	for i := range readyAUX {
+		a.HandleAUXMsg(&readyAUX[i])
+	}
+	for i := range readyCONF {
+		a.HandleCONFMsg(&readyCONF[i])
+	}
+}
+
+// takeReadyPendingLocked removes buffered messages whose bin_values
+// preconditions now hold. The caller must hold a.lock and replay the returned
+// messages after unlocking.
+func (a *AsynchronousBinaryAgreement) takeReadyPendingLocked(
+	id ABAInstanceID,
+	r uint64,
+) ([]AUXMsg, []CONFMsg) {
+	readyAUX := make([]AUXMsg, 0, len(a.pendingAUX[id][r]))
+	for sender, msg := range a.pendingAUX[id][r] {
+		if a.binValues[id][r][msg.Value] {
+			readyAUX = append(readyAUX, msg)
+			delete(a.pendingAUX[id][r], sender)
+		}
+	}
+
+	readyCONF := make([]CONFMsg, 0, len(a.pendingCONF[id][r]))
+	for sender, msg := range a.pendingCONF[id][r] {
+		valid := true
+		for _, value := range msg.Values {
+			if !a.binValues[id][r][value] {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			readyCONF = append(readyCONF, msg)
+			delete(a.pendingCONF[id][r], sender)
+		}
+	}
+	return readyAUX, readyCONF
 }
 
 func (a *AsynchronousBinaryAgreement) HandleAUXMsg(msg *AUXMsg) {
@@ -551,10 +627,12 @@ func (a *AsynchronousBinaryAgreement) HandleAUXMsg(msg *AUXMsg) {
 	a.ensureInstanceRound(id, r)
 	// only count AUX whose value is in our current bin_values
 	if !a.binValues[id][r][msg.Value] {
-		// not part of our bin_values yet; buffer the sender but don't count towards quorum
-		// We still record sender to avoid duplicates once bin_values grows later.
+		// Buffer messages that raced ahead of BVAL delivery. Marking the sender as
+		// counted here would make the later replay look like a duplicate.
 		if !a.auxFromSender[id][r][msg.Sender] {
-			a.auxFromSender[id][r][msg.Sender] = true
+			if _, exists := a.pendingAUX[id][r][msg.Sender]; !exists {
+				a.pendingAUX[id][r][msg.Sender] = *msg
+			}
 		}
 		a.lock.Unlock()
 		return
@@ -564,6 +642,7 @@ func (a *AsynchronousBinaryAgreement) HandleAUXMsg(msg *AUXMsg) {
 		a.lock.Unlock()
 		return
 	}
+	delete(a.pendingAUX[id][r], msg.Sender)
 	a.auxFromSender[id][r][msg.Sender] = true
 	a.auxValues[id][r][msg.Value] = true
 	count := len(a.auxFromSender[id][r])
@@ -602,6 +681,13 @@ func (a *AsynchronousBinaryAgreement) HandleCONFMsg(msg *CONFMsg) {
 	// validate: values in msg must be subset of our bin_values
 	for _, v := range msg.Values {
 		if !a.binValues[id][r][v] {
+			if !a.confFromSender[id][r][msg.Sender] {
+				if _, exists := a.pendingCONF[id][r][msg.Sender]; !exists {
+					copyMsg := *msg
+					copyMsg.Values = append([]bool(nil), msg.Values...)
+					a.pendingCONF[id][r][msg.Sender] = copyMsg
+				}
+			}
 			a.lock.Unlock()
 			return
 		}
@@ -611,6 +697,7 @@ func (a *AsynchronousBinaryAgreement) HandleCONFMsg(msg *CONFMsg) {
 		a.lock.Unlock()
 		return
 	}
+	delete(a.pendingCONF[id][r], msg.Sender)
 	a.confFromSender[id][r][msg.Sender] = true
 	for _, v := range msg.Values {
 		a.confValues[id][r][v] = true

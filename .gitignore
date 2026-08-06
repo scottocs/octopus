@@ -47,7 +47,10 @@ octopus-node
 /octopus/stats
 /benchmark/archive
 /paper
+/tmp/
 
 # Frozen benchmark artifacts are kept locally; source and manifests remain tracked.
 /archive/aws-benchmark/results/
+/archive/aws-benchmark/inventory.csv
+/archive/octopus/stats/
 /benchmark/.cache/

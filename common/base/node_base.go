@@ -36,10 +36,11 @@ type BaseNode struct {
 	ConfiguredFaults     int               // explicit silent faults in this run
 	FaultyNodes          map[uint64]bool   // logical nodes omitted from networking
 
-	MaxPool   int
-	Trans     *conn.NetworkTransport
-	BatchSize int
-	TxSize    int // Transaction size in bytes
+	MaxPool                 int
+	MaxActiveConnsPerTarget int
+	Trans                   *conn.NetworkTransport
+	BatchSize               int
+	TxSize                  int // Transaction size in bytes
 
 	// ED25519 signature
 	PublicKeyMap map[string]ed25519.PublicKey
@@ -211,6 +212,7 @@ func (n *BaseNode) StartNetwork() error {
 	if err != nil {
 		return err
 	}
+	trans.SetMaxActivePerTarget(n.MaxActiveConnsPerTarget)
 	n.Trans = trans
 	return nil
 }

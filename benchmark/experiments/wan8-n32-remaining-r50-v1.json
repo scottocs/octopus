@@ -1,0 +1,110 @@
+{
+  "schema_version": 2,
+  "name": "wan8-n32-remaining-r50-v1",
+  "description": "Run only the 16 unfinished n=32 WAN8 points at 50 rounds, once per point; retain existing 200-round results separately.",
+  "fixed": {
+    "tx_size": 250,
+    "round": 50,
+    "log_level": 3,
+    "use_threshold_crypto": true
+  },
+  "campaigns": [
+    {
+      "id": "n32-f0-remaining-r50",
+      "stage": "short-completion",
+      "replicate": 1,
+      "purpose": "Finish four Octopus root-only best points and six Alea-BFT f=0 points on one 32-instance allocation.",
+      "requires": [],
+      "order_seed": 2026080701,
+      "groups": [
+        {
+          "id": "octopus-rootbest-missing",
+          "nodes": [32],
+          "protocols": ["octopus"],
+          "batch_sizes": [600, 800, 1000, 1200],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 900,
+          "runs": 1,
+          "octopus_root_only_best_case": true,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        },
+        {
+          "id": "aleabft-f0-low",
+          "nodes": [32],
+          "protocols": ["aleabft"],
+          "batch_sizes": [200, 400],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 900,
+          "runs": 1
+        },
+        {
+          "id": "aleabft-f0-mid",
+          "nodes": [32],
+          "protocols": ["aleabft"],
+          "batch_sizes": [600, 800],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 1200,
+          "runs": 1
+        },
+        {
+          "id": "aleabft-f0-high",
+          "nodes": [32],
+          "protocols": ["aleabft"],
+          "batch_sizes": [1000, 1200],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 1500,
+          "runs": 1
+        }
+      ]
+    },
+    {
+      "id": "n32-fmax-aleabft-r50",
+      "stage": "short-completion",
+      "replicate": 1,
+      "purpose": "Finish the six Alea-BFT maximum-silent-fault points on one 22-instance allocation.",
+      "requires": ["n32-f0-remaining-r50"],
+      "order_seed": 2026080702,
+      "groups": [
+        {
+          "id": "aleabft-fmax-low",
+          "nodes": [32],
+          "protocols": ["aleabft"],
+          "batch_sizes": [200, 400],
+          "faults": 10,
+          "faulty_nodes": [0, 1, 2, 3, 4, 5, 6, 7, 8, 12],
+          "duration_seconds": 900,
+          "runs": 1
+        },
+        {
+          "id": "aleabft-fmax-mid",
+          "nodes": [32],
+          "protocols": ["aleabft"],
+          "batch_sizes": [600, 800],
+          "faults": 10,
+          "faulty_nodes": [0, 1, 2, 3, 4, 5, 6, 7, 8, 12],
+          "duration_seconds": 1200,
+          "runs": 1
+        },
+        {
+          "id": "aleabft-fmax-high",
+          "nodes": [32],
+          "protocols": ["aleabft"],
+          "batch_sizes": [1000, 1200],
+          "faults": 10,
+          "faulty_nodes": [0, 1, 2, 3, 4, 5, 6, 7, 8, 12],
+          "duration_seconds": 1500,
+          "runs": 1
+        }
+      ]
+    }
+  ]
+}

@@ -12,6 +12,8 @@ import (
 	"github.com/hashicorp/go-hclog"
 	"github.com/scottocs/octopus/broadcast_primitive/aba"
 	"github.com/scottocs/octopus/common/base"
+	"github.com/scottocs/octopus/common/quorum"
+	"github.com/scottocs/octopus/common/utils"
 	"github.com/scottocs/octopus/config"
 	"github.com/scottocs/octopus/sign"
 )
@@ -53,8 +55,9 @@ func setupOctopusNodes(logLevel int, n int, f int, batchSize int, rounds int, us
 		pubKeyMap[names[i]] = pubKeys[i]
 	}
 
-	// Threshold signature keys with t = n-f for n nodes
-	shares, pubPoly := sign.GenTSKeys(n-f, n)
+	// Protocol quorums depend on committee size, not on the number of silent
+	// nodes selected for this particular run.
+	shares, pubPoly := sign.GenTSKeys(quorum.Size(n), n)
 
 	// Configs and nodes
 	confs := make([]*config.Config, n)
@@ -137,10 +140,11 @@ func addTestRQC(node *Node, epoch, proposerID uint64) {
 		node.pendingBlocks[epoch] = make(map[uint64]*Block)
 	}
 	node.pendingBlocks[epoch][proposerID] = &Block{
-		ProposerID:  proposerID,
-		Epoch:       epoch,
-		BlockStatus: UnresolvedRQC,
-		Timestamp:   1,
+		ProposerID:   proposerID,
+		Epoch:        epoch,
+		BlockStatus:  UnresolvedRQC,
+		Timestamp:    1,
+		Transactions: [][]byte{{1}},
 	}
 }
 
@@ -185,6 +189,68 @@ func TestCollectABATriggerRequestsLockedUsesLookAheadQuorum(t *testing.T) {
 	request := requests[0]
 	if request.instanceHeight != 0 || request.start != 0 || request.end != 11 || request.value {
 		t.Fatalf("unexpected look-ahead root request: %+v", request)
+	}
+}
+
+func TestRootOnlyBestCaseUsesNormalEligibilityAndStartsOnlyRootTrue(t *testing.T) {
+	node := newRowConsensusTestNode(4, 3)
+	node.rootOnlyBestCase = true
+
+	// A full look-ahead quorum makes the incomplete prior batch eligible, but
+	// best-case mode forces its root input to true instead of starting rows.
+	for epoch := uint64(3); epoch < 6; epoch++ {
+		for proposerID := uint64(0); proposerID < 3; proposerID++ {
+			addTestRQC(node, epoch, proposerID)
+		}
+	}
+	requests := node.collectABATriggerRequestsLocked(5)
+	if len(requests) != 1 || requests[0].start != 0 || requests[0].end != 11 || !requests[0].value {
+		t.Fatalf("unexpected look-ahead root-only request: %+v", requests)
+	}
+
+	// A fully certified current batch also starts exactly one root=true.
+	for epoch := uint64(0); epoch < 3; epoch++ {
+		for proposerID := uint64(0); proposerID < 4; proposerID++ {
+			addTestRQC(node, epoch, proposerID)
+		}
+	}
+	if duplicate := node.collectABATriggerRequestsLocked(2); len(duplicate) != 0 {
+		t.Fatalf("root-only mode scheduled a duplicate root: %+v", duplicate)
+	}
+
+	for epoch := uint64(6); epoch < 9; epoch++ {
+		for proposerID := uint64(0); proposerID < 4; proposerID++ {
+			addTestRQC(node, epoch, proposerID)
+		}
+	}
+	requests = node.collectABATriggerRequestsLocked(8)
+	if len(requests) != 2 ||
+		requests[0].start != 12 || requests[0].end != 23 || !requests[0].value ||
+		requests[1].start != 24 || requests[1].end != 35 || !requests[1].value {
+		t.Fatalf("unexpected fully certified root-only request: %+v", requests)
+	}
+}
+
+func TestRootOnlyBestCaseEnablesPerPeerNetworkBackpressure(t *testing.T) {
+	conf := &config.Config{
+		Name:                    "node0",
+		ClusterIndex:            map[string]int{"node0": 0},
+		ClusterAddr:             map[string]string{"node0": "127.0.0.1"},
+		ClusterPort:             map[string]int{"node0": 9000},
+		ClusterAddrWithPorts:    map[string]uint8{"127.0.0.1:9000": 0},
+		Round:                   1,
+		AbaRowThreshold:         1,
+		OctopusRootOnlyBestCase: true,
+	}
+	node := NewNode(conf, 1)
+	if got := node.MaxActiveConnsPerTarget; got != rootOnlyMaxActiveConnsPerTarget {
+		t.Fatalf("root-only active connections per peer = %d, want %d", got, rootOnlyMaxActiveConnsPerTarget)
+	}
+
+	conf.OctopusRootOnlyBestCase = false
+	node = NewNode(conf, 1)
+	if got := node.MaxActiveConnsPerTarget; got != 0 {
+		t.Fatalf("production Octopus unexpectedly enabled a connection cap: %d", got)
 	}
 }
 
@@ -335,6 +401,171 @@ func TestAdvanceViewCommitsOutOfOrderBatchesAsOnePrefix(t *testing.T) {
 	}
 }
 
+func TestTrueABADecisionWaitsForPulledPayload(t *testing.T) {
+	node := newRowConsensusTestNode(4, 1)
+	addTestRQC(node, 0, 0)
+	addTestRQC(node, 0, 2)
+	addTestRQC(node, 0, 3)
+
+	node.onABADecided(aba.Decision{Start: 0, End: 3, Value: true})
+	if node.consumerView != 1 {
+		t.Fatalf("view = %d before missing payload arrives, want 1", node.consumerView)
+	}
+	if got := node.resolvedBlocks[1]; got != UnresolvedRQC {
+		t.Fatalf("missing slot status = %d, want UnresolvedRQC", got)
+	}
+	if _, committed := node.ledger.BlockStatus[0][1]; committed {
+		t.Fatal("missing payload was committed as a synthetic RQC")
+	}
+
+	pulled := &Block{
+		Proposer:     "node1",
+		ProposerID:   1,
+		Epoch:        0,
+		Timestamp:    1,
+		Transactions: [][]byte{{1}},
+		RQC:          []byte{1},
+	}
+	encoded, err := utils.Encode(pulled)
+	if err != nil {
+		t.Fatalf("encode pulled block: %v", err)
+	}
+	node.stats.SetAgreementStartTime(1, 2)
+	node.handlePullResponse(&PullResponseMsg{
+		Sender:       "node1",
+		ProposerID:   1,
+		Epoch:        0,
+		ResponseType: PullResponseRQC,
+		BlockData:    encoded,
+		RQC:          pulled.RQC,
+	})
+
+	if node.consumerView != 4 {
+		t.Fatalf("view = %d after pulled payload arrives, want 4", node.consumerView)
+	}
+	if got := node.ledger.BlockStatus[0][1]; got != ResolvedRQC {
+		t.Fatalf("pulled block status = %d, want ResolvedRQC", got)
+	}
+	if got := node.stats.CalculateMetrics(1).ValidBlockNum; got != 1 {
+		t.Fatalf("complete pulled-block timing samples = %d, want 1", got)
+	}
+}
+
+func TestEmptyRQCTombstoneCannotReplacePulledPayload(t *testing.T) {
+	node := newRowConsensusTestNode(4, 1)
+	for proposerID := uint64(0); proposerID < 4; proposerID++ {
+		addTestRQC(node, 0, proposerID)
+	}
+	node.pendingBlocks[0][1].Transactions = nil
+
+	node.onABADecided(aba.Decision{Start: 0, End: 3, Value: true})
+	if node.consumerView != 1 {
+		t.Fatalf("view = %d with empty RQC tombstone, want 1", node.consumerView)
+	}
+	if got := node.resolvedBlocks[1]; got != UnresolvedRQC {
+		t.Fatalf("empty RQC status = %d, want UnresolvedRQC", got)
+	}
+	if _, committed := node.ledger.BlockStatus[0][1]; committed {
+		t.Fatal("empty RQC tombstone was committed without PULL")
+	}
+
+	pulled := &Block{
+		Proposer:     "node1",
+		ProposerID:   1,
+		Epoch:        0,
+		Timestamp:    1,
+		Transactions: [][]byte{{1}},
+		RQC:          []byte{1},
+	}
+	encoded, err := utils.Encode(pulled)
+	if err != nil {
+		t.Fatalf("encode pulled block: %v", err)
+	}
+	node.handlePullResponse(&PullResponseMsg{
+		Sender:       "node1",
+		ProposerID:   1,
+		Epoch:        0,
+		ResponseType: PullResponseRQC,
+		BlockData:    encoded,
+		RQC:          pulled.RQC,
+	})
+	if node.consumerView != 4 {
+		t.Fatalf("view = %d after real payload arrives, want 4", node.consumerView)
+	}
+}
+
+func TestPullRecoveryRetriesUntilPayloadBecomesAvailable(t *testing.T) {
+	cluster := setupOctopusNodes(3, 4, 0, 1, 1, true, 32, 1, 3)
+	defer cleanupOctopus(cluster)
+	for _, node := range cluster {
+		go node.HandleMsgLoop()
+	}
+
+	requester := cluster[1]
+	requester.Lock.Lock()
+	requester.resolvedBlocks[0] = UnresolvedRQC
+	requester.Lock.Unlock()
+	requester.startPullRecovery(0, 0)
+
+	// Let the first request reach every peer before any of them has the block.
+	time.Sleep(pullRetryInterval + 250*time.Millisecond)
+	source := cluster[0]
+	source.Lock.Lock()
+	if source.pendingBlocks[0] == nil {
+		source.pendingBlocks[0] = make(map[uint64]*Block)
+	}
+	source.pendingBlocks[0][0] = &Block{
+		Proposer:     "node0",
+		ProposerID:   0,
+		Epoch:        0,
+		Timestamp:    1,
+		Transactions: [][]byte{{1}},
+		RQC:          []byte{1},
+		BlockStatus:  UnresolvedRQC,
+	}
+	source.Lock.Unlock()
+
+	deadline := time.Now().Add(4 * pullRetryInterval)
+	for time.Now().Before(deadline) {
+		requester.Lock.RLock()
+		status := requester.ledger.BlockStatus[0][0]
+		view := requester.consumerView
+		active := requester.pullRecoveries[0]
+		requester.Lock.RUnlock()
+		if status == ResolvedRQC && view == 1 && !active {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	requester.Lock.RLock()
+	defer requester.Lock.RUnlock()
+	t.Fatalf("PULL retry did not recover delayed payload: view=%d status=%d active=%t",
+		requester.consumerView, requester.ledger.BlockStatus[0][0], requester.pullRecoveries[0])
+}
+
+func TestRemoteRootABAParticipationRecordsAgreementStart(t *testing.T) {
+	node := newRowConsensusTestNode(4, 2)
+	node.roundNumber = 2
+	node.recordAgreementStartForRange(0, 7)
+	firstStart := node.stats.AgreementStartTimes[0]
+	time.Sleep(time.Nanosecond)
+	node.recordAgreementStartForRange(0, 7)
+	if got := node.stats.AgreementStartTimes[0]; got != firstStart {
+		t.Fatalf("duplicate remote ABA message changed agreement start: got %d, want %d", got, firstStart)
+	}
+
+	commitAt := time.Now().UnixNano() + 1
+	for dataSN := uint64(0); dataSN < 8; dataSN++ {
+		node.stats.SetBroadcastStartTime(dataSN, 1)
+		node.stats.SetBroadcastEndTime(dataSN, 2)
+		node.stats.SetFinalCommitTime(dataSN, commitAt)
+	}
+	if got := node.stats.CalculateMetrics(1).ValidBlockNum; got != 8 {
+		t.Fatalf("complete remote-root timing samples = %d, want 8", got)
+	}
+}
+
 func TestProducerCapacityRequiresOrderedDelivery(t *testing.T) {
 	node := newRowConsensusTestNode(4, 2)
 	node.Index = 2
@@ -342,10 +573,16 @@ func TestProducerCapacityRequiresOrderedDelivery(t *testing.T) {
 	node.producerSpace = 3
 	node.producerBroadcastLimit = 3
 
-	own := &Block{ProposerID: 2, Epoch: 0, BlockStatus: UnresolvedRQC, Timestamp: 1}
+	own := &Block{ProposerID: 2, Epoch: 0, BlockStatus: UnresolvedRQC, Timestamp: 1, Transactions: [][]byte{{1}}}
 	node.receiveBlock(0, own)
 	if node.producerBroadcastLimit != 3 {
 		t.Fatalf("producer limit = %d after own RQC, want 3", node.producerBroadcastLimit)
+	}
+	for proposerID := uint64(0); proposerID < 4; proposerID++ {
+		if proposerID != node.Index {
+			addTestRQC(node, 0, proposerID)
+		}
+		addTestRQC(node, 1, proposerID)
 	}
 
 	// An independently completed future epoch is retained out of order and must
@@ -479,6 +716,59 @@ func TestOctopusExactWindowWithSilentFault(t *testing.T) {
 		if consumerView != expectedDecisions {
 			t.Fatalf("node%d consumer view = %d, want exact decision window %d",
 				nodeID, consumerView, expectedDecisions)
+		}
+	}
+}
+
+func TestOctopusRootOnlyBestCaseEndToEnd(t *testing.T) {
+	const (
+		nodes        = 4
+		rounds       = 4
+		batchSize    = 4
+		rowThreshold = 2
+	)
+	cluster := setupOctopusNodes(3, nodes, 0, batchSize, rounds, true, 32, rowThreshold, 6)
+	defer cleanupOctopus(cluster)
+	for _, node := range cluster {
+		node.rootOnlyBestCase = true
+		go node.HandleMsgLoop()
+		go node.RunLoop()
+	}
+
+	deadline := time.After(60 * time.Second)
+	for nodeID, node := range cluster {
+		select {
+		case <-node.statisticsFinish:
+		case <-deadline:
+			node.Lock.RLock()
+			rqcCounts := make([]int, rounds+rowThreshold)
+			for height := range rqcCounts {
+				rqcCounts[height] = node.countReceivedRQCLocked(uint64(height))
+			}
+			consumerView := node.consumerView
+			node.Lock.RUnlock()
+			node.abaLock.RLock()
+			started := len(node.abaStarted)
+			instances := len(node.abaInstances)
+			node.abaLock.RUnlock()
+			t.Fatalf("node%d did not finish root-only best-case mode: view=%d RQCs=%v started=%d ABA containers=%d",
+				nodeID, consumerView, rqcCounts, started, instances)
+		}
+		metrics := node.stats.CalculateMetrics(batchSize)
+		if metrics.ValidBlockNum != rounds*nodes {
+			t.Fatalf("node%d valid blocks = %d, want %d", nodeID, metrics.ValidBlockNum, rounds*nodes)
+		}
+		if node.abaInstanceNum < rounds/rowThreshold || node.abaInstanceNum > (rounds+rowThreshold)/rowThreshold {
+			t.Fatalf("node%d ABA instances = %d, want only %d..%d root windows",
+				nodeID, node.abaInstanceNum, rounds/rowThreshold, (rounds+rowThreshold)/rowThreshold)
+		}
+		for height := uint64(0); height < rounds; height++ {
+			for proposerID := uint64(0); proposerID < nodes; proposerID++ {
+				if node.ledger.BlockStatus[height][proposerID] != ResolvedRQC {
+					t.Fatalf("node%d height=%d proposer=%d did not resolve as RQC",
+						nodeID, height, proposerID)
+				}
+			}
 		}
 	}
 }

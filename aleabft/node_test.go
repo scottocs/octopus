@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/scottocs/octopus/broadcast_primitive/aba"
+	"github.com/scottocs/octopus/common/base"
 	"github.com/scottocs/octopus/common/testutil"
 	"github.com/scottocs/octopus/config"
 	"github.com/scottocs/octopus/sign"
@@ -89,6 +91,69 @@ func cleanupAleaNodes(nodes []*Node) {
 	}
 }
 
+func TestAgreementRoundCountMatchesConfiguredRounds(t *testing.T) {
+	node := &Node{
+		BaseNode:    &base.BaseNode{NodeNum: 8},
+		roundNumber: 200,
+	}
+
+	if got, want := node.agreementRoundCount(), uint64(1600); got != want {
+		t.Fatalf("agreement rounds = %d, want %d", got, want)
+	}
+}
+
+func TestNewNodeFiltersConfiguredSilentFaultsFromNetworkPeers(t *testing.T) {
+	conf := &config.Config{
+		Name: "node1",
+		ClusterIndex: map[string]int{
+			"node0": 0,
+			"node1": 1,
+			"node2": 2,
+			"node3": 3,
+		},
+		ClusterAddr: map[string]string{
+			"node0": "10.0.0.1",
+			"node1": "10.0.0.2",
+			"node2": "10.0.0.3",
+			"node3": "10.0.0.4",
+		},
+		ClusterPort: map[string]int{
+			"node0": 9000,
+			"node1": 9000,
+			"node2": 9000,
+			"node3": 9000,
+		},
+		ClusterAddrWithPorts: map[string]uint8{
+			"10.0.0.1:9000": 0,
+			"10.0.0.2:9000": 1,
+			"10.0.0.3:9000": 2,
+			"10.0.0.4:9000": 3,
+		},
+		FaultyNumber:  1,
+		FaultyNodes:   []int{0},
+		Round:         1,
+		AleaQueueSize: 1,
+	}
+
+	node := NewNode(conf)
+	if node.NodeNum != 4 || node.QuorumNum != 3 {
+		t.Fatalf("committee/quorum = %d/%d, want 4/3", node.NodeNum, node.QuorumNum)
+	}
+	if _, ok := node.ClusterAddr["node0"]; ok {
+		t.Fatal("silent node0 must be removed from Alea outbound peers")
+	}
+	if len(node.ClusterAddr) != 3 || len(node.ClusterAddrWithPorts) != 3 {
+		t.Fatalf(
+			"active peer maps = %d/%d, want 3/3",
+			len(node.ClusterAddr),
+			len(node.ClusterAddrWithPorts),
+		)
+	}
+	if len(node.ClusterIndex) != 4 {
+		t.Fatalf("logical membership = %d, want 4", len(node.ClusterIndex))
+	}
+}
+
 func TestAleaBFT4NodesBasic(t *testing.T) {
 	txSize := 250
 	batchSize := 1000
@@ -154,11 +219,70 @@ func TestAleaBFT4NodesBasic(t *testing.T) {
 		if len(nodes[i].vcbcInstances) == 0 {
 			t.Fatalf("node %d should have created VCBC instances", i)
 		}
-		if len(nodes[i].abaInstances) == 0 {
-			t.Fatalf("node %d should have created ABA instances", i)
+		if len(nodes[i].abaInstances) != 0 {
+			t.Fatalf("node %d retained %d completed ABA objects", i, len(nodes[i].abaInstances))
 		}
 		if nodes[i].stats.CommittedBlockCount() == 0 {
 			t.Fatalf("node %d should commit at least one block", i)
+		}
+		if len(nodes[i].roundCtx) != 0 || len(nodes[i].roundDecisions) != 0 {
+			t.Fatalf(
+				"node %d retained completed round state: contexts=%d decisions=%d",
+				i, len(nodes[i].roundCtx), len(nodes[i].roundDecisions),
+			)
+		}
+		if got, want := len(nodes[i].abaReleased), int(nodes[i].agreementRoundCount()); got != want {
+			t.Fatalf("node %d ABA tombstones = %d, want %d", i, got, want)
+		}
+	}
+}
+
+func TestReleaseRoundDropsABAObjectAndRejectsLateRecreation(t *testing.T) {
+	node := &Node{
+		abaInstances:   make(map[uint64]*aba.AsynchronousBinaryAgreement),
+		abaListeners:   map[uint64]bool{7: true},
+		abaReleased:    make(map[uint64]bool),
+		roundCtx:       map[uint64]RoundContext{7: {}},
+		roundDecisions: map[uint64]chan bool{7: make(chan bool, 1)},
+	}
+
+	node.releaseRound(7)
+	if !node.abaReleased[7] || len(node.abaListeners) != 0 {
+		t.Fatalf("released round did not leave only its node tombstone")
+	}
+	if len(node.roundCtx) != 0 || len(node.roundDecisions) != 0 {
+		t.Fatalf("released round retained scheduler state")
+	}
+	if inst := node.getOrCreateABAInstance(7); inst != nil {
+		t.Fatal("late ABA message recreated a released round")
+	}
+}
+
+func TestRecoveryCacheRetainsOnlyBoundedDeliveredWindow(t *testing.T) {
+	node := &Node{
+		BaseNode:          &base.BaseNode{Name: "node0"},
+		recovery:          make(map[string]FillerMsg),
+		recoveryFloor:     make(map[uint64]uint64),
+		recoveryRetention: 2,
+	}
+	payload := make([]byte, 1024*1024)
+	for slot := uint64(0); slot < 5; slot++ {
+		node.rememberRecoveryProof(0, slot, []byte("proof"))
+		if got := len(node.recovery[node.recoveryKey(0, slot)].Value); got != 0 {
+			t.Fatalf("pending slot %d duplicated %d payload bytes in recovery", slot, got)
+		}
+		node.rememberDeliveredRecovery(0, slot, payload)
+	}
+
+	node.pruneRecovery(0, 5)
+	for slot := uint64(0); slot < 3; slot++ {
+		if _, ok := node.recovery[node.recoveryKey(0, slot)]; ok {
+			t.Fatalf("slot %d survived recovery cutoff", slot)
+		}
+	}
+	for slot := uint64(3); slot < 5; slot++ {
+		if got := len(node.recovery[node.recoveryKey(0, slot)].Value); got != len(payload) {
+			t.Fatalf("retained slot %d payload bytes = %d, want %d", slot, got, len(payload))
 		}
 	}
 }

@@ -21,8 +21,7 @@ from .topology import (
 )
 
 
-SUPPORTED_PROTOCOLS = ("octopus", "dumbong")
-PAPER_ROUND = 200
+SUPPORTED_PROTOCOLS = ("octopus", "dumbong", "aleabft")
 
 
 class MatrixError(ValueError):
@@ -142,8 +141,8 @@ class ExperimentMatrix:
             raise MatrixError("fixed.tx_size must be positive")
         if not bool(fixed.get("use_threshold_crypto", False)):
             raise MatrixError("paper matrix must use real threshold cryptography")
-        if int(fixed.get("round", 0)) != PAPER_ROUND:
-            raise MatrixError(f"paper matrix round must be fixed at {PAPER_ROUND}")
+        if int(fixed.get("round", 0)) <= 0:
+            raise MatrixError("fixed.round must be positive")
 
     @staticmethod
     def _group_nodes(fixed, group):
@@ -184,6 +183,14 @@ class ExperimentMatrix:
             variants = group.get("octopus_variants") or [
                 {"aba_row_threshold": 10, "producer_space": 30}
             ]
+            root_only_best_case = bool(
+                group.get("octopus_root_only_best_case", False)
+            )
+            if root_only_best_case and protocols != ["octopus"]:
+                raise MatrixError(
+                    f"campaign {campaign_id}/{group_id} root-only best case "
+                    "requires protocols=[octopus]"
+                )
             for variant in variants:
                 threshold = int(variant.get("aba_row_threshold", 0))
                 producer_space = int(variant.get("producer_space", 0))
@@ -208,6 +215,11 @@ class ExperimentMatrix:
                 if len(faulty_nodes) != faults:
                     raise MatrixError(
                         f"campaign {campaign_id}/{group_id} must name exactly {faults} faults"
+                    )
+                if root_only_best_case and faults != 0:
+                    raise MatrixError(
+                        f"campaign {campaign_id}/{group_id} root-only best case "
+                        "requires faults=0"
                     )
                 allocation_keys.add((node_count, faulty_nodes))
                 for protocol in protocols:
@@ -235,13 +247,15 @@ class ExperimentMatrix:
                                 ),
                                 "aba_row_threshold": int(variant["aba_row_threshold"]),
                                 "producer_space": int(variant["producer_space"]),
+                                "octopus_root_only_best_case": root_only_best_case,
                                 "matrix_campaign": campaign_id,
                                 "matrix_group": group_id,
                                 "matrix_replicate": int(item.get("replicate", 0)),
                             }
-                            if raw_case["round"] != PAPER_ROUND:
+                            if raw_case["round"] != int(fixed["round"]):
                                 raise MatrixError(
-                                    f"{campaign_id}/{group_id} overrides fixed round={PAPER_ROUND}"
+                                    f"{campaign_id}/{group_id} overrides "
+                                    f"fixed round={int(fixed['round'])}"
                                 )
                             try:
                                 parameters = BenchParameters(raw_case)
@@ -352,8 +366,11 @@ class ExperimentMatrix:
                         raise MatrixError(f"protocol mismatch in {filename}")
                     if int(config.get("batch_size", 0)) != case.parameters.batch_size:
                         raise MatrixError(f"batch_size mismatch in {filename}")
-                    if int(config.get("round", 0)) != PAPER_ROUND:
-                        raise MatrixError(f"round mismatch in {filename}")
+                    if int(config.get("round", 0)) != case.parameters.round:
+                        raise MatrixError(
+                            f"round mismatch in {filename}: "
+                            f"got {config.get('round')}, expected {case.parameters.round}"
+                        )
                 if actual_faulty != set(case.parameters.faulty_nodes):
                     raise MatrixError(
                         f"fault assignment mismatch in {campaign.id}/{case.config_name}: "

@@ -22,4 +22,7 @@ func TestConfigRead(t *testing.T) {
 	fmt.Println("batch_size:", config.BatchSize)
 	fmt.Println("round:", config.Round)
 	fmt.Println("protocol:", config.Protocol)
+	if config.AleaQueueSize != 1 {
+		t.Fatalf("alea_queue_size = %d, want default 1", config.AleaQueueSize)
+	}
 }

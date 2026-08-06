@@ -277,6 +277,18 @@ class RegionalEcsApi:
             "-1/-1", campaign_id, "probe"
         )
 
+    def authorize_admin_ssh(self, security_group_id, source_ip, campaign_id):
+        self._change_peer_rule(
+            "authorize", security_group_id, source_ip, "tcp",
+            "22/22", campaign_id, "admin-ssh"
+        )
+
+    def revoke_admin_ssh(self, security_group_id, source_ip, campaign_id):
+        self._change_peer_rule(
+            "revoke", security_group_id, source_ip, "tcp",
+            "22/22", campaign_id, "admin-ssh"
+        )
+
     def _change_peer_rule(
         self, action, security_group_id, source_ip, protocol, port_range,
         campaign_id, purpose,

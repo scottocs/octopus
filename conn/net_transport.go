@@ -40,10 +40,12 @@ framed by sending a byte that indicates the message type, followed
 by the Msg data and signature data.
 */
 type NetworkTransport struct {
-	connPool     map[string][]*NetConn
-	connPoolLock sync.Mutex
-	dialLocks    sync.Map // target -> *sync.Mutex; dialing one peer must not block other peers
-	maxPool      int
+	connPool           map[string][]*NetConn
+	connPoolLock       sync.Mutex
+	dialLocks          sync.Map // target -> *sync.Mutex; dialing one peer must not block other peers
+	connSlots          sync.Map // target -> chan struct{}; optional checked-out connection bound
+	maxPool            int
+	maxActivePerTarget int
 
 	msgCh chan MsgWithSig // msgCh is used to transfer data between NetworkTransport and outer variable (e.g., Node)
 
@@ -73,6 +75,15 @@ func (n *NetworkTransport) ConnPool() map[string][]*NetConn {
 // MsgChan returns the msgCh field of the NetworkTransport.
 func (n *NetworkTransport) MsgChan() chan MsgWithSig {
 	return n.msgCh
+}
+
+// SetMaxActivePerTarget enables per-peer backpressure. A zero value preserves
+// the historical unbounded checkout behavior. Call this before dialing.
+func (n *NetworkTransport) SetMaxActivePerTarget(limit int) {
+	if limit < 0 {
+		limit = 0
+	}
+	n.maxActivePerTarget = limit
 }
 
 // setupStreamContext is used to create a new stream context. This should be
@@ -252,6 +263,9 @@ func (n *NetworkTransport) dialConn(target string) (*NetConn, error) {
 		conn:   conn,
 		w:      bufio.NewWriter(conn),
 	}
+	if n.maxActivePerTarget > 0 {
+		netC.writeTimeout = n.timeout
+	}
 
 	netC.enc = codec.NewEncoder(netC.w, &codec.MsgpackHandle{})
 
@@ -263,22 +277,65 @@ func (n *NetworkTransport) takeIdleConn(target string) *NetConn {
 	n.connPoolLock.Lock()
 	defer n.connPoolLock.Unlock()
 
-	netConns, ok := n.connPool[target]
-	if ok && len(netConns) > 0 {
+	netConns := n.connPool[target]
+	for len(netConns) > 0 {
 		num := len(netConns)
 		netC := netConns[num-1]
 		netConns[num-1] = nil
-		n.connPool[target] = netConns[:num-1]
-		return netC
+		netConns = netConns[:num-1]
+		n.connPool[target] = netConns
+		if netC != nil && !netC.isClosed() {
+			return netC
+		}
 	}
 	return nil
+}
+
+func (n *NetworkTransport) acquireConnSlot(target string) (chan struct{}, error) {
+	if n.maxActivePerTarget <= 0 {
+		return nil, nil
+	}
+	value, _ := n.connSlots.LoadOrStore(
+		target,
+		make(chan struct{}, n.maxActivePerTarget),
+	)
+	slot := value.(chan struct{})
+	if n.IsShutdown() {
+		return nil, ErrTransportShutdown
+	}
+	select {
+	case slot <- struct{}{}:
+		if n.IsShutdown() {
+			<-slot
+			return nil, ErrTransportShutdown
+		}
+		return slot, nil
+	case <-n.shutdownCh:
+		return nil, ErrTransportShutdown
+	}
 }
 
 // GetConn returns an idle connection or dials a new one. Dialing is serialized
 // per target, but never while connPoolLock is held: a slow inter-region TCP
 // handshake must not block pooled traffic to every other peer.
 func (n *NetworkTransport) GetConn(target string) (*NetConn, error) {
+	slot, err := n.acquireConnSlot(target)
+	if err != nil {
+		return nil, err
+	}
+	releaseSlot := slot != nil
+	defer func() {
+		if releaseSlot {
+			<-slot
+		}
+	}()
+
 	if netC := n.takeIdleConn(target); netC != nil {
+		if !netC.assignLease(slot) {
+			_ = netC.Release()
+			return nil, errors.New("failed to lease pooled connection")
+		}
+		releaseSlot = false
 		return netC, nil
 	}
 
@@ -290,27 +347,49 @@ func (n *NetworkTransport) GetConn(target string) (*NetConn, error) {
 	// A connection may have been returned while this caller waited for another
 	// dial to finish, so check the pool again before opening a new socket.
 	if netC := n.takeIdleConn(target); netC != nil {
+		if !netC.assignLease(slot) {
+			_ = netC.Release()
+			return nil, errors.New("failed to lease pooled connection")
+		}
+		releaseSlot = false
 		return netC, nil
 	}
 
-	return n.dialConn(target)
+	netC, err := n.dialConn(target)
+	if err != nil {
+		return nil, err
+	}
+	if !netC.assignLease(slot) {
+		_ = netC.Release()
+		return nil, errors.New("failed to lease new connection")
+	}
+	releaseSlot = false
+	return netC, nil
 }
 
 // ReturnConn returns the connection back to the pool.
 // To avoid establishing connections repeatedly, try to maintain the net connection for later reusage.
 func (n *NetworkTransport) ReturnConn(netC *NetConn) error {
-	n.connPoolLock.Lock()
-	defer n.connPoolLock.Unlock()
+	if netC == nil {
+		return nil
+	}
+	if netC.isClosed() {
+		netC.returnLease()
+		return nil
+	}
 
+	n.connPoolLock.Lock()
 	key := netC.target
 	netConns := n.connPool[key]
 
 	if !n.IsShutdown() && len(netConns) < n.maxPool {
 		n.connPool[key] = append(netConns, netC)
+		n.connPoolLock.Unlock()
+		netC.returnLease()
 		return nil
-	} else {
-		return netC.Release()
 	}
+	n.connPoolLock.Unlock()
+	return netC.Release()
 }
 
 // NetworkTransportConfig encapsulates configuration for the network transport layer.
@@ -384,28 +463,44 @@ func NewNetworkTransport(
 
 // SendMsg is used to encode and send the msg.
 func SendMsg(conn *NetConn, rpcType uint8, args interface{}, sig []byte) error {
+	if conn == nil || conn.isClosed() {
+		return errors.New("connection is closed")
+	}
+	if conn.writeTimeout > 0 {
+		if err := conn.conn.SetWriteDeadline(time.Now().Add(conn.writeTimeout)); err != nil {
+			_ = conn.Release()
+			return err
+		}
+	}
+
 	// Write the msg type
 	if err := conn.w.WriteByte(rpcType); err != nil {
-		conn.Release()
+		_ = conn.Release()
 		return err
 	}
 
 	// Send the msg
 	if err := conn.enc.Encode(args); err != nil {
-		conn.Release()
+		_ = conn.Release()
 		return err
 	}
 
 	// Send the ED25519 signature
 	if err := conn.enc.Encode(sig); err != nil {
-		conn.Release()
+		_ = conn.Release()
 		return err
 	}
 
 	// Flush
 	if err := conn.w.Flush(); err != nil {
-		conn.Release()
+		_ = conn.Release()
 		return err
+	}
+	if conn.writeTimeout > 0 {
+		if err := conn.conn.SetWriteDeadline(time.Time{}); err != nil {
+			_ = conn.Release()
+			return err
+		}
 	}
 	return nil
 }

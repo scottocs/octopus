@@ -55,6 +55,12 @@ class FakeRegionalApi:
     def revoke_probe(self, security_group_id, source_ip, campaign_id):
         self.revoked.append(("probe", security_group_id, source_ip, campaign_id))
 
+    def authorize_admin_ssh(self, security_group_id, source_ip, campaign_id):
+        self.authorized.append(("admin-ssh", security_group_id, source_ip, campaign_id))
+
+    def revoke_admin_ssh(self, security_group_id, source_ip, campaign_id):
+        self.revoked.append(("admin-ssh", security_group_id, source_ip, campaign_id))
+
 
 def _settings(tmp_path):
     key = tmp_path / "key"
@@ -95,8 +101,8 @@ def test_parallel_creation_keeps_configured_region_order(tmp_path):
     assert [host.region_id for host in hosts] == ["region-a", "region-b"]
     assert [host.node_id for host in hosts] == [0, 1]
     assert [item["region_id"] for item in creation] == ["region-a", "region-b"]
-    assert len(apis["region-a"].authorized) == 4
-    assert len(apis["region-b"].authorized) == 4
+    assert len(apis["region-a"].authorized) == 6
+    assert len(apis["region-b"].authorized) == 6
 
 
 def test_sparse_creation_preserves_logical_node_ids(tmp_path):

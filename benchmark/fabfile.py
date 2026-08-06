@@ -99,6 +99,7 @@ def local_sim(
     log_level='3',
     aba_row_thresholds='10',
     producer_spaces='30',
+    alea_queue_sizes='1',
     delay_ms='50',
     jitter_ms='25',
     bandwidth='1gbit',
@@ -111,6 +112,11 @@ def local_sim(
     smvba_timeout_seconds='auto',
     startup_wait='0',
     resource_sample_interval='5',
+    topology_csvs='',
+    intra_region_rtt_ms='1',
+    intra_region_jitter_ms='0.1',
+    faulty_nodes='',
+    run_label='',
     auto_plot='1',
     plot_output='plots/local_sim_throughput_by_batch.png',
 ):
@@ -120,6 +126,13 @@ def local_sim(
     batch_size_list = _split_csv(batch_sizes, int)
     aba_row_threshold_list = _split_csv(aba_row_thresholds, int)
     producer_space_list = _split_csv(producer_spaces, int)
+    alea_queue_size_list = _split_csv(alea_queue_sizes, int)
+    if not alea_queue_size_list or any(value <= 0 for value in alea_queue_size_list):
+        Print.error(BenchError(
+            'Invalid AleaBFT queue sizes',
+            ValueError('alea_queue_sizes must contain positive integers'),
+        ))
+        return
 
     if len(aba_row_threshold_list) != len(producer_space_list):
         Print.error(BenchError(
@@ -140,6 +153,10 @@ def local_sim(
         'max_run_seconds': _max_run_seconds_for_local_sim(max_run_seconds, duration, wait_seconds),
         'startup_wait': float(startup_wait),
         'resource_sample_interval': float(resource_sample_interval),
+        'topology_csvs': _split_csv(topology_csvs),
+        'intra_region_rtt_ms': float(intra_region_rtt_ms),
+        'intra_region_jitter_ms': float(intra_region_jitter_ms),
+        'run_label': str(run_label).strip(),
     }
     octopus_param_pairs = list(zip(aba_row_threshold_list, producer_space_list))
     plot_filter = ''
@@ -150,6 +167,17 @@ def local_sim(
 
     for node_index, node_count in enumerate(node_list):
         node_faults = _faults_for_node_count(faults, node_count, node_index)
+        raw_faulty_nodes = str(faulty_nodes).strip().lower()
+        if raw_faulty_nodes == 'balanced':
+            selected_faulty_nodes = list(
+                balanced_faulty_nodes(node_count, node_faults)
+            )
+        elif raw_faulty_nodes:
+            selected_faulty_nodes = _split_csv(faulty_nodes, int)
+        else:
+            selected_faulty_nodes = list(range(node_faults))
+        if len(selected_faulty_nodes) != node_faults:
+            raise ValueError('faulty_nodes length must equal faults')
         resolved_faults.append(node_faults)
         for protocol in protocol_list:
             for batch_size in batch_size_list:
@@ -157,6 +185,7 @@ def local_sim(
                     'nodes': node_count,
                     'tx_size': int(tx_size),
                     'faults': node_faults,
+                    'faulty_nodes': selected_faulty_nodes,
                     'duration': int(duration),
                     'runs': int(runs),
                     'protocol': protocol,
@@ -174,6 +203,11 @@ def local_sim(
                         }
                         for aba_row_threshold, producer_space in octopus_param_pairs
                     ]
+                elif protocol == 'aleabft':
+                    variants = [
+                        {'alea_queue_size': queue_size}
+                        for queue_size in alea_queue_size_list
+                    ]
 
                 for variant in variants:
                     bench_params = dict(base_params)
@@ -181,6 +215,8 @@ def local_sim(
                     if protocol != 'octopus':
                         bench_params['aba_row_threshold'] = 1
                         bench_params['producer_space'] = 51
+                    if protocol != 'aleabft':
+                        bench_params['alea_queue_size'] = 1
                     if protocol == 'sdumbo':
                         bench_params['mvba_decision_timeout_seconds'] = (
                             _mvba_timeout_seconds_for_local_sim(smvba_timeout_seconds, node_count)
@@ -191,7 +227,8 @@ def local_sim(
                             Print.heading(
                                 f'Local simulation run {run_index + 1}/{bench_params["runs"]}: '
                                 f'nodes={node_count}, faults={node_faults}, '
-                                f'protocol={protocol}, batch_size={batch_size}'
+                                f'protocol={protocol}, batch_size={batch_size}, '
+                                f'alea_queue_size={bench_params["alea_queue_size"]}'
                             )
                             bench = DockerLocalBench(bench_params, simulation_params)
                             plot_filter = bench.simulation_suffix
@@ -256,6 +293,7 @@ def _aliyun_cases(
     batch_sizes='1000',
     aba_row_thresholds='10',
     producer_spaces='30',
+    root_only_best_case='false',
     tx_size='250',
     faults='0',
     faulty_nodes='',
@@ -270,6 +308,7 @@ def _aliyun_cases(
     batch_size_list = _split_csv(batch_sizes, int)
     aba_values = _split_csv(aba_row_thresholds, int)
     producer_values = _split_csv(producer_spaces, int)
+    root_only = _to_bool(root_only_best_case)
     if len(aba_values) != len(producer_values):
         raise ValueError(
             'aba_row_thresholds and producer_spaces must have the same number of items'
@@ -296,6 +335,8 @@ def _aliyun_cases(
         raise ValueError('faulty_nodes contains an out-of-range node index')
     if int(round) != 200:
         raise ValueError('Alibaba Cloud paper experiments fix round at 200')
+    if root_only and (protocol_list != ['octopus'] or fault_count != 0):
+        raise ValueError('root_only_best_case requires protocols=octopus and faults=0')
     cases = []
     for protocol in protocol_list:
         for batch_size in batch_size_list:
@@ -315,6 +356,7 @@ def _aliyun_cases(
                 'batch_size': batch_size,
                 'round': int(round),
                 'log_level': int(log_level),
+                'octopus_root_only_best_case': root_only,
             }
             variants = list(zip(aba_values, producer_values)) if protocol == 'octopus' else [(1, 51)]
             for aba_value, producer_value in variants:
@@ -395,6 +437,7 @@ def aliyun_plan(
     batch_sizes='1000',
     aba_row_thresholds='10',
     producer_spaces='30',
+    root_only_best_case='false',
     faults='0',
     faulty_nodes='',
     duration='auto',
@@ -408,6 +451,7 @@ def aliyun_plan(
         batch_sizes=batch_sizes,
         aba_row_thresholds=aba_row_thresholds,
         producer_spaces=producer_spaces,
+        root_only_best_case=root_only_best_case,
         faults=faults,
         faulty_nodes=faulty_nodes,
         duration=duration,
@@ -660,6 +704,7 @@ def aliyun_remote(
     batch_sizes='1000',
     aba_row_thresholds='10',
     producer_spaces='30',
+    root_only_best_case='false',
     faults='0',
     faulty_nodes='',
     duration='auto',
@@ -673,6 +718,7 @@ def aliyun_remote(
         batch_sizes=batch_sizes,
         aba_row_thresholds=aba_row_thresholds,
         producer_spaces=producer_spaces,
+        root_only_best_case=root_only_best_case,
         faults=faults,
         faulty_nodes=faulty_nodes,
         duration=duration,
@@ -694,6 +740,7 @@ def aliyun_campaign(
     batch_sizes='1000',
     aba_row_thresholds='10',
     producer_spaces='30',
+    root_only_best_case='false',
     faults='0',
     faulty_nodes='',
     duration='auto',
@@ -709,6 +756,7 @@ def aliyun_campaign(
         batch_sizes=batch_sizes,
         aba_row_thresholds=aba_row_thresholds,
         producer_spaces=producer_spaces,
+        root_only_best_case=root_only_best_case,
         faults=faults,
         faulty_nodes=faulty_nodes,
         duration=duration,

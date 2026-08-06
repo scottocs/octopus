@@ -1,7 +1,6 @@
 package octopus
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/scottocs/octopus/broadcast_primitive/aba"
@@ -16,6 +15,16 @@ type abaStartRequest struct {
 	value          bool
 }
 
+// hasRQCPayload distinguishes a certified block carrying the real proposal
+// from an unresolved tombstone. Empty RQC-shaped blocks must never stand in for
+// PULL recovery.
+func hasRQCPayload(block *Block) bool {
+	if block == nil || len(block.Transactions) == 0 {
+		return false
+	}
+	return block.BlockStatus == ResolvedRQC || block.BlockStatus == UnresolvedRQC
+}
+
 func (n *Node) HandleMsgLoop() {
 	msgCh := n.Trans.MsgChan()
 
@@ -28,6 +37,8 @@ func (n *Node) HandleMsgLoop() {
 		var preprocess func() bool
 		var handle func()
 		var onVerifyFail func()
+		var abaRangeStart, abaRangeEnd uint64
+		var isABAMessage bool
 
 		switch msgWithSig.RpcType {
 		case CBCValTag:
@@ -91,6 +102,7 @@ func (n *Node) HandleMsgLoop() {
 			}
 		case ABA_BVALTag:
 			if m, ok := msgWithSig.Msg.(aba.BVALMsg); ok {
+				abaRangeStart, abaRangeEnd, isABAMessage = m.Start, m.End, true
 				signer = m.Sender
 				onVerifyFail = func() {
 					n.Logger.Error("fail to verify the BVALMsg's signature", "instanceID", m.Abaname,
@@ -102,6 +114,7 @@ func (n *Node) HandleMsgLoop() {
 			}
 		case ABA_AUXTag:
 			if m, ok := msgWithSig.Msg.(aba.AUXMsg); ok {
+				abaRangeStart, abaRangeEnd, isABAMessage = m.Start, m.End, true
 				signer = m.Sender
 				onVerifyFail = func() {
 					n.Logger.Error("fail to verify the AUXMsg's signature", "instanceID", m.Abaname,
@@ -112,6 +125,7 @@ func (n *Node) HandleMsgLoop() {
 			}
 		case ABA_CONFTag:
 			if m, ok := msgWithSig.Msg.(aba.CONFMsg); ok {
+				abaRangeStart, abaRangeEnd, isABAMessage = m.Start, m.End, true
 				signer = m.Sender
 				onVerifyFail = func() {
 					n.Logger.Error("fail to verify the CONFMsg's signature", "instanceID", m.Abaname,
@@ -122,6 +136,7 @@ func (n *Node) HandleMsgLoop() {
 			}
 		case ABA_COINSHARETag:
 			if m, ok := msgWithSig.Msg.(aba.COINSHAREMsg); ok {
+				abaRangeStart, abaRangeEnd, isABAMessage = m.Start, m.End, true
 				signer = m.Sender
 				onVerifyFail = func() {
 					n.Logger.Error("fail to verify the COINSHAREMsg's signature", "instanceID", m.Abaname,
@@ -132,6 +147,7 @@ func (n *Node) HandleMsgLoop() {
 			}
 		case ABA_DECIDETag:
 			if m, ok := msgWithSig.Msg.(aba.DECIDEMsg); ok {
+				abaRangeStart, abaRangeEnd, isABAMessage = m.Start, m.End, true
 				signer = m.Sender
 				onVerifyFail = func() {
 					n.Logger.Error("fail to verify the DECIDEMsg's signature", "instanceID", m.Abaname,
@@ -142,6 +158,7 @@ func (n *Node) HandleMsgLoop() {
 			}
 		case ABA_INITTag:
 			if m, ok := msgWithSig.Msg.(aba.INITMsg); ok {
+				abaRangeStart, abaRangeEnd, isABAMessage = m.Start, m.End, true
 				signer = m.Sender
 				onVerifyFail = func() {
 					n.Logger.Error("fail to verify the INITMsg's signature", "instanceID", m.Abaname,
@@ -152,6 +169,7 @@ func (n *Node) HandleMsgLoop() {
 			}
 		case ABA_FINISHTag:
 			if m, ok := msgWithSig.Msg.(aba.FINISHMsg); ok {
+				abaRangeStart, abaRangeEnd, isABAMessage = m.Start, m.End, true
 				signer = m.Sender
 				onVerifyFail = func() {
 					n.Logger.Error("fail to verify the FINISHMsg's signature", "instanceID", m.Abaname,
@@ -192,6 +210,12 @@ func (n *Node) HandleMsgLoop() {
 			}
 			continue
 		}
+		// A node can join an ABA solely from a remote message before its local
+		// CBC progress calls Propose. Record that first authenticated participation
+		// as the agreement start for every block covered by the ABA range.
+		if isABAMessage {
+			n.recordAgreementStartForRange(abaRangeStart, abaRangeEnd)
+		}
 
 		// Optional preprocessing (e.g., decode VAL block and cache)
 		if preprocess != nil && !preprocess() {
@@ -200,6 +224,35 @@ func (n *Node) HandleMsgLoop() {
 
 		// Dispatch to protocol handler
 		handle()
+	}
+}
+
+func (n *Node) recordAgreementStartForRange(start, end uint64) {
+	if n.NodeNum <= 0 || end < start {
+		return
+	}
+	rangeID := aba.ABAInstanceID{Start: start, End: end}
+	n.abaLock.Lock()
+	if n.agreementRanges == nil {
+		n.agreementRanges = make(map[aba.ABAInstanceID]bool)
+	}
+	if n.agreementRanges[rangeID] {
+		n.abaLock.Unlock()
+		return
+	}
+	n.agreementRanges[rangeID] = true
+	n.abaLock.Unlock()
+
+	startedAt := time.Now().UnixNano()
+	step := n.decisionRangeStep(start, end)
+	measurementEnd := n.roundNumber * uint64(n.NodeNum)
+	for dataSN := start; dataSN <= end; dataSN += step {
+		if dataSN < measurementEnd {
+			n.stats.SetAgreementStartTime(dataSN, startedAt)
+		}
+		if end-dataSN < step {
+			break
+		}
 	}
 }
 
@@ -246,6 +299,28 @@ func (n *Node) collectABATriggerRequestsLocked(blockEpoch uint64) []abaStartRequ
 	currentStart := (blockEpoch / batchColumns) * batchColumns
 	currentEnd := currentStart + batchColumns - 1
 	requests := make([]abaStartRequest, 0, 2)
+	if n.rootOnlyBestCase {
+		// Preserve the normal root-window eligibility rules, but force every
+		// eligible root input to true. This isolates the root ABA fast path while
+		// keeping the same look-ahead schedule as the production algorithm.
+		if currentStart >= batchColumns && n.isRQCQuorumReceivedForEveryEpochLocked(currentStart, currentEnd) {
+			previousStart := currentStart - batchColumns
+			previousEnd := currentStart - 1
+			requests = append(requests, n.scheduleRootABAForEpochRangeLocked(
+				previousStart,
+				previousEnd,
+				true,
+			)...)
+		}
+		if n.isAllRQCReceivedInEpochRangeLocked(currentStart, currentEnd) {
+			requests = append(requests, n.scheduleRootABAForEpochRangeLocked(
+				currentStart,
+				currentEnd,
+				true,
+			)...)
+		}
+		return requests
+	}
 
 	// The current batch is the look-ahead window for the preceding batch.
 	if currentStart >= batchColumns && n.isRQCQuorumReceivedForEveryEpochLocked(currentStart, currentEnd) {
@@ -319,7 +394,7 @@ func (n *Node) countReceivedRQCLocked(blockHeight uint64) int {
 		return receivedCount
 	}
 	for i := 0; i < n.NodeNum; i++ {
-		if block, ok := blocks[uint64(i)]; ok && (block.BlockStatus == ResolvedRQC || block.BlockStatus == UnresolvedRQC) {
+		if block, ok := blocks[uint64(i)]; ok && hasRQCPayload(block) {
 			receivedCount++
 		}
 	}
@@ -351,6 +426,11 @@ func (n *Node) onABADecided(decision aba.Decision) {
 			n.markBlockAsDQC(decision.Start)
 			n.Logger.Info("ABA decided false for block", "dataSN", decision.Start)
 		case n.isRootBatchRange(decision.Start, decision.End):
+			if n.rootOnlyBestCase {
+				n.Logger.Error("root-only best-case invariant violated: root ABA decided false",
+					"start", decision.Start, "end", decision.End)
+				return
+			}
 			// A non-singleton root decision 0 starts all proposer rows in parallel.
 			n.startABARequests(n.rowRequestsForRootBatch(decision.Start, decision.End))
 			n.Logger.Info("root ABA decided false; started row ABAs",
@@ -369,8 +449,15 @@ func (n *Node) onABADecided(decision aba.Decision) {
 
 	step := n.decisionRangeStep(decision.Start, decision.End)
 
-	// ABA output true: record every covered block as normal, then expose only the
-	// consecutively resolved prefix through AdvanceView.
+	// ABA output true: record every locally available block as normal. A true
+	// decision certifies the logical slot, but it does not prove that this node
+	// already has the payload. Missing payloads must be recovered before ordered
+	// delivery so correct nodes commit the same transaction set.
+	type missingRQC struct {
+		epoch      uint64
+		proposerID uint64
+	}
+	missing := make([]missingRQC, 0)
 	n.Lock.Lock()
 	if n.resolvedBlocks == nil {
 		n.resolvedBlocks = make(map[uint64]uint8)
@@ -384,22 +471,25 @@ func (n *Node) onABADecided(decision aba.Decision) {
 			n.pendingBlocks[epoch] = make(map[uint64]*Block)
 		}
 
-		// Mark existing Unknown blocks as UnresolvedRQC (simulating pull)
-		if _, ok := n.pendingBlocks[epoch][proposerID]; !ok {
-			n.pendingBlocks[epoch][proposerID] = &Block{
-				Proposer:    "node-" + fmt.Sprint(proposerID),
-				ProposerID:  proposerID,
-				Epoch:       epoch,
-				BlockStatus: ResolvedRQC,
-				Timestamp:   time.Now().UnixNano(),
-			}
+		block := n.pendingBlocks[epoch][proposerID]
+		if !hasRQCPayload(block) {
+			// Keep an explicit unresolved tombstone so later out-of-order ABA
+			// decisions cannot advance across this slot. The real block will
+			// promote it to ResolvedRQC in receiveBlock.
+			n.resolvedBlocks[dataSN] = UnresolvedRQC
+			missing = append(missing, missingRQC{epoch: epoch, proposerID: proposerID})
+			continue
 		}
 
-		n.pendingBlocks[epoch][proposerID].BlockStatus = ResolvedRQC
+		block.BlockStatus = ResolvedRQC
 		n.resolvedBlocks[dataSN] = ResolvedRQC
 	}
 	n.advanceViewLocked()
 	n.Lock.Unlock()
+
+	for _, ref := range missing {
+		go n.pullMissingBlocks(ref.epoch, ref.proposerID, ref.proposerID)
+	}
 
 	n.Logger.Info("ABA decided true for range",
 		"start", decision.Start, "end", decision.End, "step", step)
@@ -504,7 +594,7 @@ func (n *Node) isAllRQCInRowRange(start, end uint64) bool {
 		proposerID := dataSN % nodeNum
 		blocks := n.pendingBlocks[epoch]
 		block := blocks[proposerID]
-		if block == nil || (block.BlockStatus != ResolvedRQC && block.BlockStatus != UnresolvedRQC) {
+		if !hasRQCPayload(block) {
 			return false
 		}
 	}
@@ -560,6 +650,9 @@ func (n *Node) advanceViewLocked() {
 		if !resolved {
 			break
 		}
+		if status == UnresolvedRQC {
+			break
+		}
 
 		epoch := dataSN / nodeNum
 		proposerID := dataSN % nodeNum
@@ -572,13 +665,14 @@ func (n *Node) advanceViewLocked() {
 		block := blockMap[proposerID]
 		switch status {
 		case ResolvedRQC:
-			if block == nil {
-				block = &Block{
-					Proposer:   "node-" + fmt.Sprint(proposerID),
-					ProposerID: proposerID,
-					Epoch:      epoch,
-					Timestamp:  time.Now().UnixNano(),
-				}
+			if !hasRQCPayload(block) {
+				// Preserve the ordered prefix and require the missing payload to be
+				// recovered through PULL. Never manufacture a committed RQC block.
+				n.resolvedBlocks[dataSN] = UnresolvedRQC
+				n.Logger.Warn("resolved RQC is missing its payload; starting PULL recovery",
+					"dataSN", dataSN, "epoch", epoch, "proposerID", proposerID)
+				go n.startPullRecovery(epoch, proposerID)
+				return
 			}
 			block.BlockStatus = ResolvedRQC
 		case ResolvedDQC:
@@ -652,31 +746,84 @@ func (n *Node) pruneLedgerPayloadsLocked() {
 	}
 }
 
-// pullMissingBlocks broadcasts pull requests for any missing blocks and updates statistics
-func (n *Node) pullMissingBlocks(Epoch, ProposerID_start, ProposerID_end uint64) {
-	n.Lock.Lock()
-	blockMap := n.pendingBlocks[Epoch]
-	if blockMap == nil {
-		blockMap = make(map[uint64]*Block)
-		n.pendingBlocks[Epoch] = blockMap
-	}
+const pullRetryInterval = time.Second
 
-	var missingBlocks []uint64
+// pullMissingBlocks starts one deduplicated recovery loop for every missing
+// block. A single request is not sufficient: the first recipient may receive
+// it before any correct peer has retained the payload.
+func (n *Node) pullMissingBlocks(Epoch, ProposerID_start, ProposerID_end uint64) {
 	for idx := ProposerID_start; idx <= ProposerID_end; idx++ {
-		block := blockMap[idx]
-		if block == nil || block.BlockStatus == Unknown {
-			missingBlocks = append(missingBlocks, idx)
+		n.startPullRecovery(Epoch, idx)
+		if idx == ^uint64(0) {
+			break
 		}
 	}
+}
 
+func (n *Node) pullRecoveryNeededLocked(dataSN, epoch, proposerID uint64) bool {
+	if statuses := n.ledger.BlockStatus[epoch]; statuses != nil &&
+		(statuses[proposerID] == ResolvedRQC || statuses[proposerID] == ResolvedDQC) {
+		return false
+	}
+	if n.resolvedBlocks[dataSN] != UnresolvedRQC {
+		return false
+	}
+	return !hasRQCPayload(n.pendingBlocks[epoch][proposerID])
+}
+
+func (n *Node) startPullRecovery(epoch, proposerID uint64) {
+	if n.Trans == nil || n.NodeNum <= 0 {
+		return
+	}
+	dataSN := epoch*uint64(n.NodeNum) + proposerID
+
+	n.Lock.Lock()
+	if n.pullRecoveries == nil {
+		n.pullRecoveries = make(map[uint64]bool)
+	}
+	if n.pullRecoveries[dataSN] || !n.pullRecoveryNeededLocked(dataSN, epoch, proposerID) {
+		n.Lock.Unlock()
+		return
+	}
+	n.pullRecoveries[dataSN] = true
 	n.Lock.Unlock()
 
-	// Broadcast pull requests for missing blocks
-	for _, idx := range missingBlocks {
-		n.Logger.Debug("pulling missing block", "height_k", Epoch, "height_i", idx)
-		if err := n.broadcastPullRequest(Epoch, idx); err != nil {
-			n.Logger.Error("failed to broadcast pull request", "error", err)
+	go n.runPullRecovery(dataSN, epoch, proposerID)
+}
+
+func (n *Node) runPullRecovery(dataSN, epoch, proposerID uint64) {
+	ticker := time.NewTicker(pullRetryInterval)
+	defer ticker.Stop()
+	defer func() {
+		n.Lock.Lock()
+		delete(n.pullRecoveries, dataSN)
+		n.Lock.Unlock()
+	}()
+
+	attempts := 0
+	n.Logger.Debug("started PULL recovery",
+		"dataSN", dataSN, "epoch", epoch, "proposerID", proposerID)
+	for {
+		n.Lock.RLock()
+		needed := n.pullRecoveryNeededLocked(dataSN, epoch, proposerID)
+		n.Lock.RUnlock()
+		if !needed {
+			n.Logger.Debug("completed PULL recovery",
+				"dataSN", dataSN, "epoch", epoch, "proposerID", proposerID,
+				"attempts", attempts)
+			return
 		}
+
+		attempts++
+		n.Logger.Debug("pulling missing block",
+			"height_k", epoch, "height_i", proposerID, "attempt", attempts)
+		if err := n.broadcastPullRequest(epoch, proposerID); err != nil {
+			n.Logger.Error("failed to broadcast pull request",
+				"height_k", epoch, "height_i", proposerID,
+				"attempt", attempts, "error", err)
+		}
+
+		<-ticker.C
 	}
 }
 
@@ -695,32 +842,47 @@ func (n *Node) handlePullRequest(msg *PullRequestMsg) {
 	k := msg.Epoch
 	i := msg.ProposerID
 
-	// First check the ledger (already committed blocks)
+	// First check the ledger (already committed blocks).
 	if blocks, ok := n.ledger.Blocks[k]; ok {
 		if block, ok := blocks[i]; ok && block != nil {
-			// Block already in ledger - respond with RQC
-			blockData, err := utils.Encode(block)
-			if err != nil {
-				n.Logger.Error("failed to encode block for pull response", "error", err)
+			switch block.BlockStatus {
+			case ResolvedRQC:
+				if !hasRQCPayload(block) {
+					break
+				}
+				blockData, err := utils.Encode(block)
+				if err != nil {
+					n.Logger.Error("failed to encode block for pull response", "error", err)
+					return
+				}
+				response := PullResponseMsg{
+					Sender:       n.Name,
+					ProposerID:   i,
+					Epoch:        k,
+					ResponseType: PullResponseRQC,
+					BlockData:    blockData,
+					RQC:          block.RQC,
+				}
+				go n.sendPullResponse(&response, msg.Sender)
+				return
+			case ResolvedDQC:
+				response := PullResponseMsg{
+					Sender:       n.Name,
+					ProposerID:   i,
+					Epoch:        k,
+					ResponseType: PullResponseDQC,
+					RQC:          block.DQC,
+				}
+				go n.sendPullResponse(&response, msg.Sender)
 				return
 			}
-			response := PullResponseMsg{
-				Sender:       n.Name,
-				ProposerID:   i,
-				Epoch:        k,
-				ResponseType: PullResponseRQC,
-				BlockData:    blockData,
-				RQC:          block.RQC,
-			}
-			go n.sendPullResponse(&response, msg.Sender)
-			return
 		}
 	}
 
 	// Check pending blocks
 	if blocks, ok := n.pendingBlocks[k]; ok {
 		if block, ok := blocks[i]; ok && block != nil {
-			if block.BlockStatus == UnresolvedRQC || block.BlockStatus == ResolvedRQC {
+			if hasRQCPayload(block) {
 				// Have block with RQC - respond with (RQC, B)
 				blockData, err := utils.Encode(block)
 				if err != nil {
@@ -762,26 +924,32 @@ func (n *Node) handlePullRequest(msg *PullRequestMsg) {
 func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 	k := msg.Epoch
 	i := msg.ProposerID
-
-	n.Lock.Lock()
-	defer n.Lock.Unlock()
+	dataSN := uint64(n.NodeNum)*k + i
 
 	// BlockStatus is retained after old ledger payloads are pruned, so use it as
 	// the authoritative late-response tombstone.
+	n.Lock.RLock()
 	if statuses := n.ledger.BlockStatus[k]; statuses != nil &&
 		(statuses[i] == ResolvedRQC || statuses[i] == ResolvedDQC) {
+		n.Lock.RUnlock()
 		n.Logger.Debug("pull response received but block already resolved",
 			"height_k", k, "height_i", i, "from", msg.Sender)
 		return
 	}
 
-	// Skip if already have valid block in pending
+	// Skip if CBC or an earlier pull already supplied a certified block.
 	if blocks, ok := n.pendingBlocks[k]; ok {
-		if block, ok := blocks[i]; ok && block != nil && block.BlockStatus != Unknown {
+		if block, ok := blocks[i]; ok && hasRQCPayload(block) {
+			n.Lock.RUnlock()
 			n.Logger.Debug("pull response received but block already in pending",
 				"height_k", k, "height_i", i, "from", msg.Sender)
 			return
 		}
+	}
+	waitingForRQC := n.resolvedBlocks[dataSN] == UnresolvedRQC
+	n.Lock.RUnlock()
+	if !waitingForRQC {
+		return
 	}
 
 	if msg.ResponseType == PullResponseRQC && msg.BlockData != nil {
@@ -791,23 +959,15 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 			n.Logger.Error("failed to decode block from pull response", "error", err)
 			return
 		}
+		if block.Epoch != k || block.ProposerID != i || len(block.Transactions) == 0 {
+			n.Logger.Error("invalid block in pull response",
+				"height_k", k, "height_i", i, "from", msg.Sender)
+			return
+		}
 		block.RQC = msg.RQC
 		block.BlockStatus = UnresolvedRQC
 
 		n.receiveBlock(k, block)
 		n.Logger.Debug("received block via pull", "height_k", k, "height_i", i, "from", msg.Sender)
-
-	} else if msg.ResponseType == PullResponseDQC {
-		// Received DQC response - create dummy block
-		block := &Block{
-			Proposer:    "",
-			ProposerID:  i,
-			Epoch:       k,
-			BlockStatus: ResolvedDQC,
-			DQC:         msg.RQC,
-		}
-
-		n.receiveBlock(k, block)
-		n.Logger.Debug("received DQC via pull", "height_k", k, "height_i", i, "from", msg.Sender)
 	}
 }

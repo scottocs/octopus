@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "description": "Three Octopus root-only best-case WAN8 result groups used for per-(n,batch) arithmetic means.",
+  "replicates": [
+    {
+      "id": "run-1-original",
+      "sources": [
+        {
+          "campaign_dir": "download/aliyun/rootbest-n8-20260805",
+          "run_index": 1,
+          "nodes": [8]
+        },
+        {
+          "campaign_dir": "download/aliyun/rootbest-n16-20260805",
+          "run_index": 1,
+          "nodes": [16]
+        }
+      ]
+    },
+    {
+      "id": "run-2-pull-retry",
+      "sources": [
+        {
+          "campaign_dir": "download/aliyun/rootbest-r23-final-n8-20260805",
+          "run_index": 1,
+          "nodes": [8]
+        },
+        {
+          "campaign_dir": "download/aliyun/rootbest-r23-final-n16-20260805",
+          "run_index": 1,
+          "nodes": [16],
+          "batches": [200, 400, 600, 800, 1000]
+        },
+        {
+          "campaign_dir": "download/aliyun/rootbest-r23-final-n16-b1200-20260805",
+          "run_index": 1,
+          "nodes": [16],
+          "batches": [1200]
+        }
+      ]
+    },
+    {
+      "id": "run-3-pull-retry",
+      "sources": [
+        {
+          "campaign_dir": "download/aliyun/rootbest-r23-final-n8-20260805",
+          "run_index": 2,
+          "nodes": [8]
+        },
+        {
+          "campaign_dir": "download/aliyun/rootbest-r23-final-n16-20260805",
+          "run_index": 2,
+          "nodes": [16],
+          "batches": [200, 400, 600, 800]
+        },
+        {
+          "campaign_dir": "download/aliyun/rootbest-r3-final-n16-b1000-20260805",
+          "run_index": 1,
+          "nodes": [16],
+          "batches": [1000]
+        },
+        {
+          "campaign_dir": "download/aliyun/rootbest-r23-final-n16-b1200-20260805",
+          "run_index": 2,
+          "nodes": [16],
+          "batches": [1200]
+        }
+      ]
+    }
+  ]
+}

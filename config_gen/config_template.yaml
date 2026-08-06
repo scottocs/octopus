@@ -31,3 +31,5 @@ use_threshold_crypto: true  # Set to false to disable threshold signatures
 tx_size: 200  # Transaction size in bytes
 aba_row_threshold: 40  # Octopus only: rows before triggering ABA
 producer_space: 90     # Octopus only: producer broadcast window (default: aba_row_threshold + 50)
+octopus_root_only_best_case: false  # Octopus experiment only: force eligible root ABAs true; disable row ABAs
+alea_queue_size: 1     # AleaBFT only: per-proposer broadcast/agreement pipeline depth

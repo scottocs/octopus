@@ -226,6 +226,11 @@ func main() {
 	if producerSpace <= 0 {
 		producerSpace = abaRowThreshold + 50
 	}
+	octopusRootOnlyBestCase := viperRead.GetBool("octopus_root_only_best_case")
+	aleaQueueSize := viperRead.GetInt("alea_queue_size")
+	if aleaQueueSize <= 0 {
+		aleaQueueSize = 1
+	}
 	mvbaDecisionTimeoutSeconds := viperRead.GetInt("mvba_decision_timeout_seconds")
 	faultyNode, err := resolveFaultyNodes(TotalNodeNum, faultyNum, configuredFaultyNodes)
 	if err != nil {
@@ -285,6 +290,8 @@ func main() {
 			viperWrite.Set("tx_size", txSize)
 			viperWrite.Set("aba_row_threshold", abaRowThreshold)
 			viperWrite.Set("producer_space", producerSpace)
+			viperWrite.Set("octopus_root_only_best_case", octopusRootOnlyBestCase)
+			viperWrite.Set("alea_queue_size", aleaQueueSize)
 			viperWrite.Set("faulty_number", faultyNum)
 			viperWrite.Set("faulty_nodes", faultyNode)
 			if mvbaDecisionTimeoutSeconds > 0 {

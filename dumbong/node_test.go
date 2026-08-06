@@ -107,6 +107,18 @@ func cleanupDumboNG(nodes []*Node) {
 	}
 }
 
+func TestMeasurementDoneSignalIsIdempotent(t *testing.T) {
+	node := &Node{measurementDone: make(chan struct{})}
+	node.signalMeasurementDone()
+	node.signalMeasurementDone()
+
+	select {
+	case <-node.measurementDone:
+	default:
+		t.Fatal("measurement completion channel was not closed")
+	}
+}
+
 func TestCommitStatisticsCountOnlyMeasuredActivePayloadBlocks(t *testing.T) {
 	node := &Node{
 		BaseNode: &base.BaseNode{

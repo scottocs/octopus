@@ -1,0 +1,180 @@
+{
+  "schema_version": 1,
+  "name": "octopus-local-parameter-study-v1",
+  "purpose": "Paper-oriented local sensitivity study for aba_row_threshold and producer_space",
+  "fixed_parameters": {
+    "nodes": 16,
+    "round": 200,
+    "batch_size": 200,
+    "tx_size_bytes": 250,
+    "protocol": "octopus",
+    "use_threshold_crypto": true,
+    "runs_per_configuration": 3
+  },
+  "fault_modes": [
+    {
+      "faults": 0,
+      "faulty_nodes": []
+    },
+    {
+      "faults": 5,
+      "faulty_nodes": [0, 1, 2, 4, 6],
+      "behavior": "silent; faulty processes perform no protocol work"
+    }
+  ],
+  "parameter_design": {
+    "aba_row_thresholds": [1, 2, 5, 10, 20, 40],
+    "producer_space_multipliers": [2, 3, 4],
+    "constraint": "producer_space = multiplier * aba_row_threshold; multiplier >= 2 preserves a full current and look-ahead ABA window",
+    "cases": [
+      {"aba_row_threshold": 1, "producer_space": 2},
+      {"aba_row_threshold": 1, "producer_space": 3},
+      {"aba_row_threshold": 1, "producer_space": 4},
+      {"aba_row_threshold": 2, "producer_space": 4},
+      {"aba_row_threshold": 2, "producer_space": 6},
+      {"aba_row_threshold": 2, "producer_space": 8},
+      {"aba_row_threshold": 5, "producer_space": 10},
+      {"aba_row_threshold": 5, "producer_space": 15},
+      {"aba_row_threshold": 5, "producer_space": 20},
+      {"aba_row_threshold": 10, "producer_space": 20},
+      {"aba_row_threshold": 10, "producer_space": 30},
+      {"aba_row_threshold": 10, "producer_space": 40},
+      {"aba_row_threshold": 20, "producer_space": 40},
+      {"aba_row_threshold": 20, "producer_space": 60},
+      {"aba_row_threshold": 20, "producer_space": 80},
+      {"aba_row_threshold": 40, "producer_space": 80},
+      {"aba_row_threshold": 40, "producer_space": 120},
+      {"aba_row_threshold": 40, "producer_space": 160}
+    ]
+  },
+  "docker_simulation": {
+    "cpus_per_node": 1,
+    "shared_egress_per_node": "100mbit",
+    "packet_loss_percent": 0,
+    "intra_region_rtt_ms": 1,
+    "intra_region_one_way_jitter_ms": 0.1,
+    "inter_region_model": "per-directed-region-pair netem normal delay; one-way mean = merged RTT mean / 2; jitter combines cross-probe RTT variation and ping mdev",
+    "node_region_mapping": "node_id modulo 8",
+    "resource_sample_interval_seconds": 5,
+    "peer_wait_seconds": 5,
+    "max_protocol_seconds": 480,
+    "outer_duration_seconds": 510
+  },
+  "wan8_regions": [
+    "us-east-1",
+    "us-west-1",
+    "eu-central-1",
+    "me-east-1",
+    "ap-northeast-1",
+    "cn-hongkong",
+    "ap-southeast-1",
+    "ap-southeast-5"
+  ],
+  "topology_sources": [
+    {
+      "path": "download/aliyun/o16f0r46-0804/topology-pre.csv",
+      "sha256": "c25d25ed389eeadbd67d5f9651bd711c843c124f1fbbad94d803f7dae1afe528"
+    },
+    {
+      "path": "download/aliyun/o16f0r46-0804/topology-post.csv",
+      "sha256": "f9a004cc627b7d8c764c10f770f8b13e4c5ec52313fdfea50a108367218a5d7d"
+    },
+    {
+      "path": "download/aliyun/a16f5c-0804/topology-pre.csv",
+      "sha256": "d754b46e46cdf237981efb5151eee6b20a5e461c8e21cb6f19d2d52a5f8ab210"
+    },
+    {
+      "path": "download/aliyun/a16f5c-0804/topology-post.csv",
+      "sha256": "801a2184e971bc42f7f882322b35b38adb12a9b9568e38ba005da77d52ecbf32"
+    }
+  ],
+  "environment": {
+    "docker_client": "29.1.3",
+    "docker_server": "29.1.3",
+    "docker_kernel": "6.6.87.2-microsoft-standard-WSL2",
+    "host_logical_cpus": 24,
+    "host_memory_bytes": 67264155648,
+    "go": "go1.25.5 windows/amd64",
+    "python": "3.13.14"
+  },
+  "run_labels": [
+    "wan8-param-study-n16-r200-b200-v1",
+    "wan8-param-study-n16-r200-b200-v1-rep2",
+    "wan8-param-study-n16-r200-b200-v1-rep3"
+  ],
+  "replicate_plan": [
+    {
+      "replicate": 1,
+      "run_label": "wan8-param-study-n16-r200-b200-v1",
+      "fault_order": [5, 0],
+      "case_order": [
+        [1, 2], [1, 3], [1, 4], [2, 4], [2, 6], [2, 8],
+        [5, 10], [5, 15], [5, 20], [10, 20], [10, 30], [10, 40]
+      ]
+    },
+    {
+      "replicate": 2,
+      "run_label": "wan8-param-study-n16-r200-b200-v1-rep2",
+      "fault_order": [0, 5],
+      "case_order_seed": 20260804,
+      "case_order": [
+        [10, 40], [2, 6], [5, 20], [1, 3], [10, 30], [5, 10],
+        [5, 15], [1, 2], [2, 8], [10, 20], [1, 4], [2, 4]
+      ]
+    },
+    {
+      "replicate": 3,
+      "run_label": "wan8-param-study-n16-r200-b200-v1-rep3",
+      "fault_order": [5, 0],
+      "case_order_seed": 20260805,
+      "case_order": [
+        [2, 4], [2, 6], [2, 8], [1, 2], [1, 3], [10, 20],
+        [5, 10], [5, 15], [10, 40], [10, 30], [1, 4], [5, 20]
+      ]
+    }
+  ],
+  "extension_plan": {
+    "reason": "Extend the original 12-point design with aba_row_threshold 20 and 40 while preserving producer_space multipliers 2, 3, and 4",
+    "cases": [
+      [20, 40], [20, 60], [20, 80],
+      [40, 80], [40, 120], [40, 160]
+    ],
+    "replicates": [
+      {
+        "replicate": 1,
+        "run_label": "wan8-param-study-n16-r200-b200-v1",
+        "fault_order": [5, 0],
+        "case_order": [
+          [20, 40], [20, 60], [20, 80], [40, 80], [40, 120], [40, 160]
+        ]
+      },
+      {
+        "replicate": 2,
+        "run_label": "wan8-param-study-n16-r200-b200-v1-rep2",
+        "fault_order": [0, 5],
+        "case_order_seed": 20260806,
+        "case_order": [
+          [40, 120], [20, 40], [20, 60], [40, 80], [40, 160], [20, 80]
+        ]
+      },
+      {
+        "replicate": 3,
+        "run_label": "wan8-param-study-n16-r200-b200-v1-rep3",
+        "fault_order": [5, 0],
+        "case_order_seed": 20260807,
+        "case_order": [
+          [40, 80], [40, 160], [20, 60], [40, 120], [20, 80], [20, 40]
+        ]
+      }
+    ]
+  },
+  "aggregation": {
+    "central_estimate": "arithmetic mean across the three independent runs",
+    "dispersion": "sample standard deviation (ddof=1)",
+    "plot_uncertainty": "mean +/- one sample standard deviation",
+    "order_control": "replicate 1 uses canonical order; replicates 2 and 3 use fixed seeded permutations; fault-mode order alternates; the 20/40-threshold extension is a separately recorded phase because the original 72 runs were already complete",
+    "correct_block_inclusion": "committed blocks / (rounds * (n - f)); a lower value is retained as protocol behavior rather than treated as an infrastructure failure",
+    "run_validity": "all correct nodes complete, report an identical positive committed-block count, and the parsed count does not exceed rounds * (n - f)",
+    "outlier_review": "flag one replicate when its TPS or latency differs from the three-run median by more than 20% while the other two replicates differ by at most 10%; inspect logs and resource telemetry before any rerun"
+  }
+}

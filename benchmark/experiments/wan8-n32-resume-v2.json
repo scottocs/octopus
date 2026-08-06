@@ -1,0 +1,182 @@
+{
+  "schema_version": 2,
+  "name": "wan8-n32-resume-v2",
+  "description": "Resume the n=32 WAN8 completion after strict 600-second watchdogs established protocol-specific duration requirements.",
+  "fixed": {
+    "tx_size": 250,
+    "round": 200,
+    "log_level": 3,
+    "use_threshold_crypto": true
+  },
+  "campaigns": [
+    {
+      "id": "n32-fmax-octopus",
+      "stage": "resume",
+      "replicate": 1,
+      "purpose": "Rerun changed Octopus at maximum silent faults; old runs show 600 seconds is sufficient.",
+      "requires": [],
+      "order_seed": 2026080601,
+      "groups": [
+        {
+          "id": "octopus-fmax",
+          "nodes": [32],
+          "protocols": ["octopus"],
+          "batch_sizes": [200, 400, 600, 800, 1000, 1200],
+          "faults": 10,
+          "faulty_nodes": [0, 1, 2, 3, 4, 5, 6, 7, 8, 12],
+          "duration_seconds": 600,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "n32-f0-dumbong-octopus-resume",
+      "stage": "resume",
+      "replicate": 1,
+      "purpose": "Finish Dumbo-NG f=0 except completed b800, then run Octopus f=0 with a 35-minute safety cap; risky Octopus b1200 is last.",
+      "requires": [],
+      "order_seed": 2026082112,
+      "groups": [
+        {
+          "id": "octopus-f0",
+          "nodes": [32],
+          "protocols": ["octopus"],
+          "batch_sizes": [200, 400, 600, 800, 1000, 1200],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 2100,
+          "runs": 1,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        },
+        {
+          "id": "dumbong-f0-remaining",
+          "nodes": [32],
+          "protocols": ["dumbong"],
+          "batch_sizes": [200, 400, 600, 1000, 1200],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 600,
+          "runs": 1
+        }
+      ]
+    },
+    {
+      "id": "n32-f0-rootbest-resume",
+      "stage": "resume",
+      "replicate": 1,
+      "purpose": "Finish root-only best-case batches not already completed; b1200 is last and every point has a 35-minute cap.",
+      "requires": [],
+      "order_seed": 2026080604,
+      "groups": [
+        {
+          "id": "octopus-rootbest-remaining",
+          "nodes": [32],
+          "protocols": ["octopus"],
+          "batch_sizes": [600, 800, 1000, 1200],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 2100,
+          "runs": 1,
+          "octopus_root_only_best_case": true,
+          "octopus_variants": [
+            {
+              "aba_row_threshold": 10,
+              "producer_space": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "n32-fmax-aleabft",
+      "stage": "resume",
+      "replicate": 1,
+      "purpose": "Run Alea-BFT at maximum silent faults with the measured 40-minute cap; b1200 is last.",
+      "requires": [],
+      "order_seed": 2026080601,
+      "groups": [
+        {
+          "id": "aleabft-fmax-low",
+          "nodes": [32],
+          "protocols": ["aleabft"],
+          "batch_sizes": [200, 400],
+          "faults": 10,
+          "faulty_nodes": [0, 1, 2, 3, 4, 5, 6, 7, 8, 12],
+          "duration_seconds": 3600,
+          "runs": 1
+        },
+        {
+          "id": "aleabft-fmax-mid",
+          "nodes": [32],
+          "protocols": ["aleabft"],
+          "batch_sizes": [600, 800],
+          "faults": 10,
+          "faulty_nodes": [0, 1, 2, 3, 4, 5, 6, 7, 8, 12],
+          "duration_seconds": 4800,
+          "runs": 1
+        },
+        {
+          "id": "aleabft-fmax-high",
+          "nodes": [32],
+          "protocols": ["aleabft"],
+          "batch_sizes": [1000, 1200],
+          "faults": 10,
+          "faulty_nodes": [0, 1, 2, 3, 4, 5, 6, 7, 8, 12],
+          "duration_seconds": 6000,
+          "runs": 1
+        }
+      ]
+    },
+    {
+      "id": "n32-f0-aleabft",
+      "stage": "resume",
+      "replicate": 1,
+      "purpose": "Run Alea-BFT with all 32 correct nodes using the measured 40-minute cap; b1200 is last.",
+      "requires": [],
+      "order_seed": 2026080601,
+      "groups": [
+        {
+          "id": "aleabft-f0-low",
+          "nodes": [32],
+          "protocols": ["aleabft"],
+          "batch_sizes": [200, 400],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 3600,
+          "runs": 1
+        },
+        {
+          "id": "aleabft-f0-mid",
+          "nodes": [32],
+          "protocols": ["aleabft"],
+          "batch_sizes": [600, 800],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 4800,
+          "runs": 1
+        },
+        {
+          "id": "aleabft-f0-high",
+          "nodes": [32],
+          "protocols": ["aleabft"],
+          "batch_sizes": [1000, 1200],
+          "faults": 0,
+          "faulty_nodes": [],
+          "duration_seconds": 6000,
+          "runs": 1
+        }
+      ]
+    }
+  ]
+}

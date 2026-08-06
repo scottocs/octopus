@@ -3,8 +3,10 @@ import hashlib
 import os
 import re
 import shutil
+import statistics
 import subprocess
 import time
+from collections import defaultdict
 
 import yaml
 
@@ -17,7 +19,17 @@ class DockerLocalBench:
     BASE_PORT = 9000
     IMAGE_NAME = 'octopus-local-bench:latest'
     NETWORK_NAME = 'octopus-local-bench'
-    IMAGE_READY = True
+    IMAGE_READY = False
+    WAN8_REGIONS = (
+        'us-east-1',
+        'us-west-1',
+        'eu-central-1',
+        'me-east-1',
+        'ap-northeast-1',
+        'cn-hongkong',
+        'ap-southeast-1',
+        'ap-southeast-5',
+    )
 
     def __init__(self, bench_parameters_dict, simulation_parameters=None):
         try:
@@ -39,6 +51,21 @@ class DockerLocalBench:
         self.resource_sample_interval = float(
             simulation_parameters.get('resource_sample_interval', 5)
         )
+        self.run_label = self._safe_name(simulation_parameters.get('run_label', ''))
+        self.topology_csvs = self._topology_paths(
+            simulation_parameters.get('topology_csvs', [])
+        )
+        self.intra_region_rtt_ms = float(
+            simulation_parameters.get('intra_region_rtt_ms', 1)
+        )
+        self.intra_region_jitter_ms = float(
+            simulation_parameters.get('intra_region_jitter_ms', 0.1)
+        )
+        self.topology_profile = (
+            self._load_topology_profile(self.topology_csvs)
+            if self.topology_csvs
+            else None
+        )
         self.config_name = ''
         self.last_completed_early = False
 
@@ -51,14 +78,200 @@ class DockerLocalBench:
         return value.strip('-').lower() or 'default'
 
     @staticmethod
+    def _topology_paths(value):
+        if not value:
+            return []
+        values = value if isinstance(value, (list, tuple)) else str(value).split(',')
+        return [
+            os.path.abspath(os.path.expanduser(str(path).strip()))
+            for path in values
+            if str(path).strip()
+        ]
+
+    def _load_topology_profile(self, paths):
+        samples = defaultdict(list)
+        expected_regions = set(self.WAN8_REGIONS)
+        required_fields = {
+            'source_node',
+            'source_region',
+            'destination_node',
+            'destination_region',
+            'rtt_avg_ms',
+            'rtt_mdev_ms',
+        }
+
+        try:
+            for path in paths:
+                with open(path, newline='', encoding='utf-8-sig') as f:
+                    reader = csv.DictReader(f)
+                    missing_fields = required_fields - set(reader.fieldnames or [])
+                    if missing_fields:
+                        raise ValueError(
+                            f'{path} is missing fields: {sorted(missing_fields)}'
+                        )
+                    for row in reader:
+                        source_region = row['source_region'].strip()
+                        destination_region = row['destination_region'].strip()
+                        if source_region not in expected_regions:
+                            raise ValueError(f'unknown source region: {source_region}')
+                        if destination_region not in expected_regions:
+                            raise ValueError(
+                                f'unknown destination region: {destination_region}'
+                            )
+                        if source_region == destination_region:
+                            continue
+
+                        source_slot = int(row['source_node']) % len(self.WAN8_REGIONS)
+                        destination_slot = (
+                            int(row['destination_node']) % len(self.WAN8_REGIONS)
+                        )
+                        if self.WAN8_REGIONS[source_slot] != source_region:
+                            raise ValueError(
+                                f'node/region mismatch for source node '
+                                f'{row["source_node"]}: {source_region}'
+                            )
+                        if self.WAN8_REGIONS[destination_slot] != destination_region:
+                            raise ValueError(
+                                f'node/region mismatch for destination node '
+                                f'{row["destination_node"]}: {destination_region}'
+                            )
+
+                        rtt_avg_ms = float(row['rtt_avg_ms'])
+                        rtt_mdev_ms = float(row['rtt_mdev_ms'])
+                        if rtt_avg_ms <= 0 or rtt_mdev_ms < 0:
+                            raise ValueError('RTT values must be positive')
+                        samples[(source_region, destination_region)].append(
+                            (rtt_avg_ms, rtt_mdev_ms)
+                        )
+        except (OSError, TypeError, ValueError) as e:
+            raise BenchError('Invalid WAN topology CSV', e)
+
+        expected_pairs = {
+            (source, destination)
+            for source in self.WAN8_REGIONS
+            for destination in self.WAN8_REGIONS
+            if source != destination
+        }
+        missing_pairs = sorted(expected_pairs - set(samples))
+        if missing_pairs:
+            raise BenchError(
+                'Invalid WAN topology CSV',
+                ValueError(f'missing directed region pairs: {missing_pairs}'),
+            )
+
+        links = {}
+        canonical = []
+        for pair in sorted(expected_pairs):
+            values = samples[pair]
+            rtt_values = [value[0] for value in values]
+            mdev_values = [value[1] for value in values]
+            rtt_mean_ms = statistics.fmean(rtt_values)
+            cross_sample_std_ms = (
+                statistics.pstdev(rtt_values) if len(rtt_values) > 1 else 0.0
+            )
+            mdev_rms_ms = (
+                statistics.fmean(value * value for value in mdev_values) ** 0.5
+            )
+            jitter_ms = (
+                cross_sample_std_ms ** 2 + mdev_rms_ms ** 2
+            ) ** 0.5 / 2
+            links[pair] = {
+                'samples': len(values),
+                'rtt_mean_ms': rtt_mean_ms,
+                'delay_ms': rtt_mean_ms / 2,
+                'jitter_ms': jitter_ms,
+            }
+            canonical.append(
+                f'{pair[0]},{pair[1]},{len(values)},'
+                f'{rtt_mean_ms:.9f},{jitter_ms:.9f}'
+            )
+
+        digest = hashlib.sha256('\n'.join(canonical).encode('utf-8')).hexdigest()
+        return {
+            'regions': self.WAN8_REGIONS,
+            'links': links,
+            'sha256': digest,
+            'sample_count': sum(len(values) for values in samples.values()),
+        }
+
+    def _topology_rows_for_node(self, node_id, nodes):
+        if not self.topology_profile:
+            return []
+        if nodes % len(self.WAN8_REGIONS):
+            raise BenchError(
+                'Invalid WAN topology mapping',
+                ValueError('node count must be divisible by eight'),
+            )
+
+        source_region = self.WAN8_REGIONS[node_id % len(self.WAN8_REGIONS)]
+        rows = []
+        for destination_id in range(nodes):
+            if destination_id == node_id:
+                continue
+            destination_region = self.WAN8_REGIONS[
+                destination_id % len(self.WAN8_REGIONS)
+            ]
+            if source_region == destination_region:
+                delay_ms = self.intra_region_rtt_ms / 2
+                jitter_ms = self.intra_region_jitter_ms
+            else:
+                link = self.topology_profile['links'][
+                    (source_region, destination_region)
+                ]
+                delay_ms = link['delay_ms']
+                jitter_ms = link['jitter_ms']
+            rows.append((f'node{destination_id}', delay_ms, jitter_ms))
+        return rows
+
+    def _write_topology_profiles(self, nodes, protocol, config_name):
+        if not self.topology_profile:
+            return
+        config_dir = PathMaker.config_path(protocol, config_name)
+        for node_id in range(nodes):
+            path = os.path.join(config_dir, f'netem-node{node_id}.tsv')
+            with open(path, 'w', newline='', encoding='utf-8') as f:
+                writer = csv.writer(f, delimiter='\t', lineterminator='\n')
+                for destination, delay_ms, jitter_ms in self._topology_rows_for_node(
+                    node_id, nodes
+                ):
+                    writer.writerow([
+                        destination,
+                        f'{delay_ms:.6f}',
+                        f'{jitter_ms:.6f}',
+                    ])
+
+        summary_path = os.path.join(config_dir, 'netem-topology-summary.csv')
+        with open(summary_path, 'w', newline='', encoding='utf-8') as f:
+            writer = csv.writer(f)
+            writer.writerow([
+                'source_region',
+                'destination_region',
+                'samples',
+                'rtt_mean_ms',
+                'one_way_delay_ms',
+                'one_way_jitter_ms',
+            ])
+            for pair, link in sorted(self.topology_profile['links'].items()):
+                writer.writerow([
+                    pair[0],
+                    pair[1],
+                    link['samples'],
+                    f'{link["rtt_mean_ms"]:.6f}',
+                    f'{link["delay_ms"]:.6f}',
+                    f'{link["jitter_ms"]:.6f}',
+                ])
+
+    @staticmethod
     def _run(cmd, **kwargs):
         return subprocess.run(cmd, check=True, text=True, **kwargs)
 
     def _simulation_suffix(self):
         parts = ['docker']
-        if self.delay_ms:
+        if self.topology_profile:
+            parts.append(f'wan8{self.topology_profile["sha256"][:10]}')
+        elif self.delay_ms:
             parts.append(f'd{self.delay_ms}ms')
-        if self.jitter_ms:
+        if not self.topology_profile and self.jitter_ms:
             parts.append(f'j{self.jitter_ms}ms')
         if self.bandwidth:
             parts.append(f'bw{self._safe_name(self.bandwidth)}')
@@ -68,6 +281,8 @@ class DockerLocalBench:
             parts.append(f'cpus{self._safe_name(self.cpus)}')
         if self.cpu_stress_load:
             parts.append(f'load{self.cpu_stress_load}')
+        if self.run_label and self.run_label != 'default':
+            parts.append(self.run_label)
         return '-'.join(parts)
 
     @property
@@ -183,6 +398,11 @@ class DockerLocalBench:
                 '-e', f'WAIT_SECONDS={self.wait_seconds}',
                 '-e', f'MAX_RUN_SECONDS={self.max_run_seconds}',
             ]
+            if self.topology_profile:
+                cmd += [
+                    '-e', f'NETEM_TOPOLOGY_FILE=/bench/config/netem-node{i}.tsv',
+                    '-e', 'NETEM_DELAY_DISTRIBUTION=normal',
+                ]
             if self.bandwidth:
                 cmd += ['-e', f'NETEM_BANDWIDTH={self.bandwidth}']
             if self.cpus:
@@ -367,11 +587,18 @@ class DockerLocalBench:
                 PathMaker.config_template_file(protocol, self.config_name),
                 PathMaker.config_path(protocol, self.config_name),
             )
+            self._write_topology_profiles(nodes, protocol, self.config_name)
 
+            network_description = (
+                f'WAN8={self.topology_profile["sha256"][:10]}, '
+                f'samples={self.topology_profile["sample_count"]}'
+                if self.topology_profile
+                else f'delay={self.delay_ms}ms, jitter={self.jitter_ms}ms'
+            )
             Print.info(
                 f'Running protocol: {protocol} '
-                f'({nodes} containers, delay={self.delay_ms}ms, '
-                f'jitter={self.jitter_ms}ms, bandwidth={self.bandwidth or "unlimited"}, '
+                f'({nodes} containers, {network_description}, '
+                f'bandwidth={self.bandwidth or "unlimited"}, '
                 f'loss={self.loss_pct}%, max_run={self.max_run_seconds}s)'
             )
 

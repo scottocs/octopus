@@ -18,30 +18,32 @@ import (
 
 // Config defines a type to describe the configuration.
 type Config struct {
-	Name                 string
-	MaxPool              int
-	ClusterIndex         map[string]int    // map from name to proposer index
-	ClusterAddr          map[string]string // map from name to address
-	ClusterPort          map[string]int    // map from name to port
-	ClusterAddrWithPorts map[string]uint8
-	RPCPort              map[string]int
-	RPCAddrWithPorts     map[string]uint8
-	PublicKeyMap         map[string]ed25519.PublicKey
-	PrivateKey           ed25519.PrivateKey
-	TsPublicKey          *share.PubPoly
-	TsPrivateKey         *share.PriShare
-	LogLevel             int
-	IsFaulty             bool
-	FaultyNumber         int   // configured silent faults for this experiment
-	FaultyNodes          []int // stable logical node IDs that never participate
-	BatchSize            int
-	Round                int
-	Protocol             string
-	UseThresholdCrypto   bool // whether to use threshold signatures (default: true)
-	TxSize               int  // transaction size in bytes (default: 200)
-	AbaRowThreshold      int  // octopus: number of consecutive rows before triggering ABA (default: 1)
-	ProducerSpace        int  // octopus: producer broadcast space window (default: abaRowThreshold + 50)
-	MVBATimeoutSeconds   int  // optional protocol fail-safe timeout in seconds (default: protocol-specific)
+	Name                    string
+	MaxPool                 int
+	ClusterIndex            map[string]int    // map from name to proposer index
+	ClusterAddr             map[string]string // map from name to address
+	ClusterPort             map[string]int    // map from name to port
+	ClusterAddrWithPorts    map[string]uint8
+	RPCPort                 map[string]int
+	RPCAddrWithPorts        map[string]uint8
+	PublicKeyMap            map[string]ed25519.PublicKey
+	PrivateKey              ed25519.PrivateKey
+	TsPublicKey             *share.PubPoly
+	TsPrivateKey            *share.PriShare
+	LogLevel                int
+	IsFaulty                bool
+	FaultyNumber            int   // configured silent faults for this experiment
+	FaultyNodes             []int // stable logical node IDs that never participate
+	BatchSize               int
+	Round                   int
+	Protocol                string
+	UseThresholdCrypto      bool // whether to use threshold signatures (default: true)
+	TxSize                  int  // transaction size in bytes (default: 200)
+	AbaRowThreshold         int  // octopus: number of consecutive rows before triggering ABA (default: 1)
+	ProducerSpace           int  // octopus: producer broadcast space window (default: abaRowThreshold + 50)
+	OctopusRootOnlyBestCase bool // octopus experiment: force eligible root ABAs to true and disable row ABAs
+	AleaQueueSize           int  // aleabft: maximum locally delivered, not-yet-committed proposals per proposer (default: 1)
+	MVBATimeoutSeconds      int  // optional protocol fail-safe timeout in seconds (default: protocol-specific)
 }
 
 // NewConfig creates a new variable of type Config for test
@@ -68,6 +70,7 @@ func New(name string, maxPool int, clusterIndex map[string]int, clusterAddr map[
 		Round:                round,
 		UseThresholdCrypto:   useThresholdCrypto,
 		TxSize:               txSize,
+		AleaQueueSize:        1,
 	}
 }
 
@@ -118,21 +121,23 @@ func LoadConfig(configPrefix, configName string, configPath ...string) (*Config,
 	}
 
 	conf := &Config{
-		Name:               viperConfig.GetString("name"),
-		MaxPool:            viperConfig.GetInt("max_pool"),
-		PrivateKey:         privKeyED,
-		TsPublicKey:        tsPubKey,
-		TsPrivateKey:       tsShareKey,
-		LogLevel:           viperConfig.GetInt("log_level"),
-		IsFaulty:           viperConfig.GetBool("is_faulty"),
-		FaultyNumber:       viperConfig.GetInt("faulty_number"),
-		FaultyNodes:        viperConfig.GetIntSlice("faulty_nodes"),
-		BatchSize:          viperConfig.GetInt("batch_size"),
-		Round:              viperConfig.GetInt("round"),
-		Protocol:           viperConfig.GetString("protocol"),
-		UseThresholdCrypto: viperConfig.GetBool("use_threshold_crypto"),
-		TxSize:             viperConfig.GetInt("tx_size"),
-		MVBATimeoutSeconds: viperConfig.GetInt("mvba_decision_timeout_seconds"),
+		Name:                    viperConfig.GetString("name"),
+		MaxPool:                 viperConfig.GetInt("max_pool"),
+		PrivateKey:              privKeyED,
+		TsPublicKey:             tsPubKey,
+		TsPrivateKey:            tsShareKey,
+		LogLevel:                viperConfig.GetInt("log_level"),
+		IsFaulty:                viperConfig.GetBool("is_faulty"),
+		FaultyNumber:            viperConfig.GetInt("faulty_number"),
+		FaultyNodes:             viperConfig.GetIntSlice("faulty_nodes"),
+		BatchSize:               viperConfig.GetInt("batch_size"),
+		Round:                   viperConfig.GetInt("round"),
+		Protocol:                viperConfig.GetString("protocol"),
+		UseThresholdCrypto:      viperConfig.GetBool("use_threshold_crypto"),
+		TxSize:                  viperConfig.GetInt("tx_size"),
+		OctopusRootOnlyBestCase: viperConfig.GetBool("octopus_root_only_best_case"),
+		AleaQueueSize:           viperConfig.GetInt("alea_queue_size"),
+		MVBATimeoutSeconds:      viperConfig.GetInt("mvba_decision_timeout_seconds"),
 	}
 
 	// Default to true if not specified
@@ -143,6 +148,9 @@ func LoadConfig(configPrefix, configName string, configPath ...string) (*Config,
 	// Default to 200 if not specified
 	if !viperConfig.IsSet("tx_size") {
 		conf.TxSize = 200
+	}
+	if conf.AleaQueueSize <= 0 {
+		conf.AleaQueueSize = 1
 	}
 
 	// Octopus-specific parameters

@@ -92,7 +92,8 @@ type Node struct {
 	statisticsFinish chan bool
 
 	// Control channels
-	broadcastDone       chan uint64     // signal when broadcast for an Epoch is done
+	measurementDone     chan struct{} // local measured payload window is complete
+	measurementDoneOnce sync.Once
 	mvbaReady           chan struct{}   // signal when ready to start next MVBA
 	currentMVBAEpoch    uint64          // current MVBA epoch
 	mvbaEpochStarted    map[uint64]bool // track which MVBA epochs have started
@@ -197,7 +198,7 @@ func NewNode(conf *config.Config) *Node {
 
 	n.stats = base.NewStatistics()
 	n.statisticsFinish = make(chan bool, 1)
-	n.broadcastDone = make(chan uint64)
+	n.measurementDone = make(chan struct{})
 	n.mvbaReady = make(chan struct{}, 1)
 	n.currentMVBAEpoch = 0
 	n.mvbaEpochStarted = make(map[uint64]bool, 100)
@@ -224,8 +225,7 @@ func (n *Node) Start() {
 	// Start agreement process (SMVBA for each epoch)
 	go n.AgreementProcess()
 
-	<-n.broadcastDone
-	n.waitUntilAllBlocksCommitted()
+	<-n.measurementDone
 	n.calculateAndLogStatistics()
 }
 
@@ -244,7 +244,6 @@ func (n *Node) BroadcastProcess() {
 	for Epoch := uint64(1); ; Epoch++ {
 		select {
 		case <-n.stopChan:
-			<-n.broadcastDone
 			return
 		default:
 		}
@@ -258,8 +257,7 @@ func (n *Node) BroadcastProcess() {
 		// commitBlock excludes them from all paper metrics.
 		if Epoch > uint64(n.rounds+1) &&
 			n.stats.HasReachedExpectedBlocks(n.rounds*n.ActiveNodeCount()) {
-			n.broadcastDone <- 1
-			return
+			n.signalMeasurementDone()
 		}
 
 		// Get previous threshold signature 鍗盻{s-1} if Epoch > 1
@@ -326,10 +324,6 @@ func (n *Node) AgreementProcess() {
 				return
 			}
 
-			if n.stats.HasReachedExpectedBlocks(n.rounds * n.ActiveNodeCount()) {
-				return
-			}
-
 			// Check if ready for next MVBA
 			n.checkAndSignalMVBAReady()
 
@@ -374,6 +368,12 @@ func (n *Node) waitForMVBAEpochAdvance(mvbaEpoch uint64) bool {
 			return true
 		}
 	}
+}
+
+func (n *Node) signalMeasurementDone() {
+	n.measurementDoneOnce.Do(func() {
+		close(n.measurementDone)
+	})
 }
 
 // waitUntilAllBlocksCommitted waits until all expected blocks are committed

@@ -34,3 +34,25 @@ def test_faulty_nodes_are_stable_and_part_of_config_name():
 def test_faulty_nodes_must_match_fault_count():
     with pytest.raises(ConfigError, match="length must equal"):
         BenchParameters(_case(faults=2, faulty_nodes=[0]))
+
+
+def test_alea_queue_size_is_positive_and_part_of_config_name():
+    parameters = BenchParameters(
+        _case(protocol="aleabft", alea_queue_size=8)
+    )
+
+    assert parameters.alea_queue_size == 8
+    assert parameters.config_name(8).endswith("-aq8")
+
+    with pytest.raises(ConfigError, match="alea_queue_size must be positive"):
+        BenchParameters(_case(protocol="aleabft", alea_queue_size=0))
+
+
+def test_octopus_root_only_best_case_is_explicit_and_named():
+    normal = BenchParameters(_case())
+    best = BenchParameters(_case(octopus_root_only_best_case=True))
+
+    assert normal.octopus_root_only_best_case is False
+    assert "rootbest" not in normal.config_name(8)
+    assert best.octopus_root_only_best_case is True
+    assert best.config_name(8).endswith("-rootbest")

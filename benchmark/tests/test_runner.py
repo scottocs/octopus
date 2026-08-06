@@ -35,6 +35,86 @@ def test_safe_extract_accepts_regular_files(tmp_path):
     assert (destination / "logs" / "node-0.log").read_text(encoding="utf-8") == "ok"
 
 
+def test_connect_host_falls_back_to_same_region_private_route(tmp_path, monkeypatch):
+    class FakeConnection:
+        def __init__(self, address="gateway", gateway=None, **kwargs):
+            self.address = address
+            self.gateway = gateway
+            self.closed = False
+
+        def open(self):
+            if self.address == "198.51.100.11":
+                raise OSError("controller route is unreachable")
+
+        def run(self, command, **kwargs):
+            return SimpleNamespace(stdout="/root")
+
+        def close(self):
+            self.closed = True
+
+    settings = SimpleNamespace(
+        runtime=SimpleNamespace(output_root=str(tmp_path), max_parallelism=8),
+        ssh=SimpleNamespace(user="root", connect_timeout_seconds=1),
+    )
+    gateway_host = CloudHost(
+        0, "region-0", "Region 0", "zone-0", "i-0",
+        "198.51.100.10", "198.51.100.10", "10.0.0.10",
+    )
+    target_host = CloudHost(
+        1, "region-0", "Region 0", "zone-0", "i-1",
+        "198.51.100.11", "198.51.100.11", "10.0.0.11",
+    )
+    runner = WanRunner(settings, "ssh-private-fallback", [gateway_host, target_host])
+    runner.connections[0] = FakeConnection()
+    monkeypatch.setattr("aliyun.runner.Connection", FakeConnection)
+
+    connection = runner._connect_host(target_host, object(), timeout_seconds=10)
+
+    assert connection.address == "10.0.0.11"
+    assert connection.gateway is runner.connections[0]
+    assert runner.connections[1] is connection
+    assert runner.remote_homes[1] == "/root"
+
+
+def test_connect_host_falls_back_to_authorized_cross_region_gateway(tmp_path, monkeypatch):
+    class FakeConnection:
+        def __init__(self, address="gateway", gateway=None, **kwargs):
+            self.address = address
+            self.gateway = gateway
+
+        def open(self):
+            if self.address == "198.51.100.11" and self.gateway is None:
+                raise OSError("controller route is unreachable")
+
+        def run(self, command, **kwargs):
+            return SimpleNamespace(stdout="/root")
+
+        def close(self):
+            pass
+
+    settings = SimpleNamespace(
+        runtime=SimpleNamespace(output_root=str(tmp_path), max_parallelism=8),
+        ssh=SimpleNamespace(user="root", connect_timeout_seconds=1),
+    )
+    gateway_host = CloudHost(
+        1, "region-a", "Region A", "zone-a", "i-1",
+        "198.51.100.10", "198.51.100.10", "10.0.0.10",
+    )
+    target_host = CloudHost(
+        3, "region-b", "Region B", "zone-b", "i-3",
+        "198.51.100.11", "198.51.100.11", "10.1.0.11",
+    )
+    runner = WanRunner(settings, "ssh-cross-region-fallback", [gateway_host, target_host])
+    runner.connections[1] = FakeConnection()
+    monkeypatch.setattr("aliyun.runner.Connection", FakeConnection)
+
+    connection = runner._connect_host(target_host, object(), timeout_seconds=10)
+
+    assert connection.address == target_host.ssh_ip
+    assert connection.gateway is runner.connections[1]
+    assert runner.connections[3] is connection
+
+
 @pytest.mark.parametrize(
     "member",
     [
@@ -131,6 +211,54 @@ def test_completion_poll_ignores_explicit_crash_nodes(tmp_path):
     assert not runner.connections[1].commands
 
 
+def test_completion_poll_retries_transient_parallel_failure(tmp_path, monkeypatch):
+    class FakeConnection:
+        def run(self, command, **kwargs):
+            return SimpleNamespace(ok=True, stdout="exited\n", stderr="")
+
+    settings = SimpleNamespace(
+        runtime=SimpleNamespace(output_root=str(tmp_path), max_parallelism=8),
+        ssh=SimpleNamespace(),
+    )
+    host = CloudHost(
+        0,
+        "region-0",
+        "Region 0",
+        "zone-0",
+        "i-0",
+        "198.51.100.10",
+        "198.51.100.10",
+    )
+    runner = WanRunner(settings, "completion-poll-retry", [host])
+    runner.connections = {0: FakeConnection()}
+    runner.remote_homes = {0: "/home/node0"}
+    call_count = 0
+
+    def transient_reconnect(host, operation, attempts=3):
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            raise RunnerError("transient SSH failure")
+        return operation(runner.connections[host.node_id])
+
+    runner._with_reconnect = transient_reconnect
+    monkeypatch.setattr("aliyun.runner.time.sleep", lambda _: None)
+    case = SimpleNamespace(
+        parameters=SimpleNamespace(protocol="octopus", faulty_nodes=[]),
+        config_name="n8-test",
+    )
+
+    trigger = runner._wait_for_nodes(
+        case,
+        0,
+        start_at=time.time() - 3,
+        deadline=time.time() + 10,
+    )
+
+    assert trigger == "all-correct-nodes-exited"
+    assert call_count == 2
+
+
 def test_clock_gate_accepts_common_controller_offset():
     checks = [
         {
@@ -164,6 +292,55 @@ def test_clock_gate_rejects_cloud_node_skew():
 
     with pytest.raises(RunnerError, match="clock skew"):
         WanRunner._validate_clock_checks(checks)
+
+
+def test_clock_verification_retries_until_relative_skew_settles(monkeypatch):
+    settings = SimpleNamespace(
+        runtime=SimpleNamespace(output_root="unused", max_parallelism=8),
+        ssh=SimpleNamespace(),
+    )
+    runner = WanRunner(settings, "clock-retry", [])
+    samples = iter(
+        [
+            [
+                {
+                    "node_id": 0,
+                    "ntp_synchronized": True,
+                    "estimated_offset_seconds": 0.2,
+                },
+                {
+                    "node_id": 1,
+                    "ntp_synchronized": True,
+                    "estimated_offset_seconds": 0.8,
+                },
+            ],
+            [
+                {
+                    "node_id": 0,
+                    "ntp_synchronized": True,
+                    "estimated_offset_seconds": 0.31,
+                },
+                {
+                    "node_id": 1,
+                    "ntp_synchronized": True,
+                    "estimated_offset_seconds": 0.42,
+                },
+            ],
+        ]
+    )
+    attempts = []
+
+    def fake_parallel_map(*_args, **_kwargs):
+        attempts.append(1)
+        return next(samples)
+
+    monkeypatch.setattr("aliyun.runner.parallel_map", fake_parallel_map)
+    monkeypatch.setattr("aliyun.runner.time.sleep", lambda _: None)
+
+    checks = runner.verify_clock_sync(attempts=2, retry_interval_seconds=0)
+
+    assert len(attempts) == 2
+    assert checks[1]["estimated_offset_seconds"] == 0.42
 
 
 def test_idempotent_remote_operation_reconnects_once(tmp_path):
@@ -200,7 +377,7 @@ def test_idempotent_remote_operation_reconnects_once(tmp_path):
     assert runner._with_reconnect(host, lambda connection: connection.run()) == "ok"
 
 
-def test_run_cases_continues_after_download_validation_failure(tmp_path):
+def test_run_cases_aborts_after_download_validation_failure(tmp_path):
     settings = SimpleNamespace(
         runtime=SimpleNamespace(output_root=str(tmp_path), max_parallelism=8),
         ssh=SimpleNamespace(),
@@ -217,15 +394,26 @@ def test_run_cases_continues_after_download_validation_failure(tmp_path):
         layouts=[SimpleNamespace()],
     )
 
+    attempted = []
+
     def run_single(case, run_index, layout):
+        attempted.append(case)
         if case is invalid:
             raise RunValidationError("missing stats")
         return {"case": case, "run_index": run_index, "layout": layout}
 
     runner._run_single = run_single
 
-    completed = runner.run_cases([invalid, valid])
+    with pytest.raises(RunValidationError, match="missing stats"):
+        runner.run_cases([invalid, valid])
 
-    assert len(completed) == 1
-    assert completed[0]["case"] is valid
+    assert attempted == [invalid]
     assert len(runner.run_failures) == 1
+
+
+def test_dumbong_uses_longer_post_completion_network_grace():
+    dumbong = SimpleNamespace(parameters=SimpleNamespace(protocol="dumbong"))
+    octopus = SimpleNamespace(parameters=SimpleNamespace(protocol="octopus"))
+
+    assert WanRunner._shutdown_grace_seconds(dumbong) == 60
+    assert WanRunner._shutdown_grace_seconds(octopus) == 10

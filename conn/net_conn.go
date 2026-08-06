@@ -9,19 +9,79 @@ package conn
 
 import (
 	"bufio"
-	"github.com/hashicorp/go-msgpack/codec"
 	"net"
+	"sync"
+	"time"
+
+	"github.com/hashicorp/go-msgpack/codec"
 )
 
 // NetConn represents a connection established from one node to another.
 type NetConn struct {
-	target string
-	conn   net.Conn
-	w      *bufio.Writer
-	enc    *codec.Encoder
+	target       string
+	conn         net.Conn
+	w            *bufio.Writer
+	enc          *codec.Encoder
+	writeTimeout time.Duration
+
+	stateMu sync.Mutex
+	closed  bool
+	lease   chan struct{}
+	leased  bool
 }
 
 // Release closes the connection in a NetConn variable.
 func (n *NetConn) Release() error {
+	n.stateMu.Lock()
+	alreadyClosed := n.closed
+	n.closed = true
+	lease := n.takeLeaseLocked()
+	n.stateMu.Unlock()
+
+	if lease != nil {
+		<-lease
+	}
+	if alreadyClosed {
+		return nil
+	}
 	return n.conn.Close()
+}
+
+func (n *NetConn) assignLease(lease chan struct{}) bool {
+	if lease == nil {
+		return true
+	}
+	n.stateMu.Lock()
+	defer n.stateMu.Unlock()
+	if n.closed || n.leased {
+		return false
+	}
+	n.lease = lease
+	n.leased = true
+	return true
+}
+
+func (n *NetConn) returnLease() {
+	n.stateMu.Lock()
+	lease := n.takeLeaseLocked()
+	n.stateMu.Unlock()
+	if lease != nil {
+		<-lease
+	}
+}
+
+func (n *NetConn) takeLeaseLocked() chan struct{} {
+	if !n.leased {
+		return nil
+	}
+	lease := n.lease
+	n.lease = nil
+	n.leased = false
+	return lease
+}
+
+func (n *NetConn) isClosed() bool {
+	n.stateMu.Lock()
+	defer n.stateMu.Unlock()
+	return n.closed
 }

@@ -32,10 +32,13 @@ type Node struct {
 
 	abaInstances map[uint64]*aba.AsynchronousBinaryAgreement
 	abaListeners map[uint64]bool
+	abaReleased  map[uint64]bool
 	abaLock      sync.RWMutex
 
-	recoveryLock sync.RWMutex
-	recovery     map[string]FillerMsg
+	recoveryLock      sync.RWMutex
+	recovery          map[string]FillerMsg
+	recoveryFloor     map[uint64]uint64
+	recoveryRetention uint64
 
 	roundLock      sync.RWMutex
 	roundCtx       map[uint64]RoundContext
@@ -76,6 +79,7 @@ func NewNode(conf *config.Config) *Node {
 		conf.LogLevel,
 		"AleaBFT",
 	)
+	baseNode.ConfigureSilentFaults(conf.FaultyNumber, conf.FaultyNodes)
 	baseNode.ReflectedTypesMap = reflectedTypesMap
 
 	queueSize := conf.AleaQueueSize
@@ -99,12 +103,26 @@ func NewNode(conf *config.Config) *Node {
 		vcbcListeners:      make(map[uint64]bool),
 		abaInstances:       make(map[uint64]*aba.AsynchronousBinaryAgreement),
 		abaListeners:       make(map[uint64]bool),
+		abaReleased:        make(map[uint64]bool),
 		recovery:           make(map[string]FillerMsg),
+		recoveryFloor:      make(map[uint64]uint64, nodeNum),
+		recoveryRetention:  calculateRecoveryRetention(uint64(queueSize), uint64(conf.Round)),
 		roundCtx:           make(map[uint64]RoundContext),
 		roundDecisions:     make(map[uint64]chan bool),
 		stopCh:             make(chan struct{}),
 		broadcastWait:      make(chan struct{}),
 	}
+}
+
+func calculateRecoveryRetention(queueSize, rounds uint64) uint64 {
+	retention := 2 * queueSize
+	if retention < 64 {
+		retention = 64
+	}
+	if rounds > 0 && retention > rounds {
+		retention = rounds
+	}
+	return retention
 }
 
 func (n *Node) Start() {
@@ -121,8 +139,8 @@ func (n *Node) Start() {
 
 // RunLoop drives Alea agreement rounds over queue heads.
 func (n *Node) RunLoop() {
-	totalSlotsPerProposer := n.roundNumber + 1
-	agreementRounds := totalSlotsPerProposer * uint64(n.NodeNum)
+	totalSlotsPerProposer := n.roundNumber
+	agreementRounds := n.agreementRoundCount()
 
 	for round := uint64(0); round < agreementRounds; round++ {
 		proposerID := n.selectProposer(round)
@@ -136,9 +154,15 @@ func (n *Node) RunLoop() {
 		n.roundLock.Unlock()
 
 		n.Logger.Debug("Proposing to ABA", "round", round, "proposer", proposerID, "present", present)
-		n.getOrCreateABAInstance(round).Propose(round, round, present)
+		abaInst := n.getOrCreateABAInstance(round)
+		if abaInst == nil {
+			n.Logger.Error("ABA round was released before proposal", "round", round)
+			continue
+		}
+		abaInst.Propose(round, round, present)
 
 		decidedOne := n.waitRoundDecision(round)
+		n.releaseRound(round)
 		if !decidedOne {
 			n.Logger.Debug("ABA decided 0", "round", round)
 			continue
@@ -164,8 +188,10 @@ func (n *Node) RunLoop() {
 		n.Logger.Info("AC-DELIVER", "round", round, "proposer", proposerID, "slot", slot, "dataSN", dataSN)
 
 		// Dequeue this proposer's head block in order, then globally deduplicate
+		n.rememberDeliveredRecovery(proposerID, slot, value)
 		n.queues.MarkHeadRemoved(proposerID)
 		n.queues.DequeueEverywhere(value)
+		n.pruneRecovery(proposerID, n.queues.HeadSlot(proposerID))
 		n.stats.SetFinalCommitTime(dataSN, time.Now().UnixNano())
 
 		// Notify BroadcastLoop that space is available on this proposer's queue
@@ -214,19 +240,6 @@ func (n *Node) enqueueMissingBlockPlaceholder(proposerID, slot uint64) ([]byte, 
 		return nil, false
 	}
 
-	key := n.recoveryKey(proposerID, slot)
-	n.recoveryLock.Lock()
-	if n.recovery == nil {
-		n.recovery = make(map[string]FillerMsg)
-	}
-	n.recovery[key] = FillerMsg{
-		Sender:     n.Name,
-		ProposerID: proposerID,
-		Slot:       slot,
-		Value:      value,
-	}
-	n.recoveryLock.Unlock()
-
 	n.Logger.Debug("created block placeholder to simulate successful FILL-GAP",
 		"proposer", proposerID, "slot", slot)
 	return value, true
@@ -236,7 +249,7 @@ func (n *Node) enqueueMissingBlockPlaceholder(proposerID, slot uint64) ([]byte, 
 // It blocks when this node's queue depth reaches the configured queue size.
 func (n *Node) BroadcastLoop() {
 	n.Logger.Info("BroadcastLoop started", "node", n.Name, "rounds", n.roundNumber)
-	for slot := uint64(0); slot <= n.roundNumber; slot++ {
+	for slot := uint64(0); slot < n.roundNumber; slot++ {
 		// Check if this node's queue is full - block only this proposer
 		for n.queues.GetPendingSize(n.Index) >= n.queueSize {
 			n.Logger.Debug("BroadcastLoop waiting for queue space", "proposerID", n.Index, "pending", n.queues.GetPendingSize(n.Index), "max", n.queueSize)
@@ -261,6 +274,10 @@ func (n *Node) BroadcastLoop() {
 		}
 	}
 	n.Logger.Info("BroadcastLoop finished", "node", n.Name)
+}
+
+func (n *Node) agreementRoundCount() uint64 {
+	return n.roundNumber * uint64(n.NodeNum)
 }
 
 func (n *Node) selectProposer(round uint64) uint64 {
@@ -353,6 +370,9 @@ func (n *Node) getOrCreateVCBCInstance(slot uint64) *cbc.ConsistentBroadcaster {
 func (n *Node) getOrCreateABAInstance(round uint64) *aba.AsynchronousBinaryAgreement {
 	n.abaLock.Lock()
 	defer n.abaLock.Unlock()
+	if n.abaReleased[round] {
+		return nil
+	}
 	if inst, ok := n.abaInstances[round]; ok {
 		return inst
 	}
@@ -388,18 +408,21 @@ func (n *Node) getOrCreateABAInstance(round uint64) *aba.AsynchronousBinaryAgree
 // startVCBCListener receives VCBC outcomes and feeds queue/recovery state.
 func (n *Node) startVCBCListener(cbcInst *cbc.ConsistentBroadcaster) {
 	for d := range cbcInst.ReturnDataChan() {
-		n.onVCBCDelivered(d)
+		n.onVCBCDelivered(cbcInst, d)
 	}
 }
 
 func (n *Node) startABAListener(abaInst *aba.AsynchronousBinaryAgreement) {
-	for decision := range abaInst.ReturnDecisionChan() {
+	// An Alea ABA object represents exactly one agreement round. Exit after its
+	// single decision instead of leaking one blocked listener goroutine per
+	// completed round.
+	if decision, ok := <-abaInst.ReturnDecisionChan(); ok {
 		n.onABADecided(decision)
 	}
 }
 
 // onVCBCDelivered updates queue and recovery cache after a local VCBC delivery.
-func (n *Node) onVCBCDelivered(decision cbc.Decision) {
+func (n *Node) onVCBCDelivered(cbcInst *cbc.ConsistentBroadcaster, decision cbc.Decision) {
 	block := &base.Block{}
 	if err := utils.Decode(decision.Data, block); err != nil {
 		n.Logger.Error("failed to decode VCBC decision", "error", err)
@@ -410,20 +433,16 @@ func (n *Node) onVCBCDelivered(decision cbc.Decision) {
 		// Ignore duplicate/out-of-window enqueue; keep recovery cache update.
 	}
 
-	key := n.recoveryKey(block.ProposerID, block.Epoch)
-	n.recoveryLock.Lock()
-	n.recovery[key] = FillerMsg{
-		Sender:     n.Name,
-		ProposerID: block.ProposerID,
-		Slot:       block.Epoch,
-		Value:      decision.Data,
-		FinalSig:   decision.FinalSig,
-	}
-	n.recoveryLock.Unlock()
+	n.rememberRecoveryProof(block.ProposerID, block.Epoch, decision.FinalSig)
 
 	dataSN := block.Epoch*uint64(n.NodeNum) + block.ProposerID
 	n.stats.SetBroadcastStartTime(dataSN, block.Timestamp)
 	n.stats.SetBroadcastEndTime(dataSN, time.Now().UnixNano())
+
+	// Queue/recovery state now owns everything needed by Alea and FILL-GAP.
+	// Discard the CBC echo/value caches for this DataSN while retaining CBC's
+	// small released tombstone to reject delayed duplicates.
+	cbcInst.Release(decision.DataSN)
 }
 
 func (n *Node) onABADecided(decision aba.Decision) {
@@ -434,6 +453,76 @@ func (n *Node) onABADecided(decision aba.Decision) {
 	case ch <- decision.Value:
 	default:
 	}
+}
+
+// releaseRound drops all state that is no longer needed after RunLoop consumes
+// an ABA decision. A node-level tombstone rejects late messages without
+// retaining one complete ABA object and logger per completed round.
+func (n *Node) releaseRound(round uint64) {
+	n.abaLock.Lock()
+	inst := n.abaInstances[round]
+	if inst != nil {
+		inst.ReleaseInstance(round, round)
+	}
+	delete(n.abaInstances, round)
+	delete(n.abaListeners, round)
+	if n.abaReleased == nil {
+		n.abaReleased = make(map[uint64]bool)
+	}
+	n.abaReleased[round] = true
+	n.abaLock.Unlock()
+
+	n.roundLock.Lock()
+	delete(n.roundCtx, round)
+	delete(n.roundDecisions, round)
+	n.roundLock.Unlock()
+}
+
+func (n *Node) rememberRecoveryProof(proposerID, slot uint64, finalSig []byte) {
+	key := n.recoveryKey(proposerID, slot)
+	n.recoveryLock.Lock()
+	if n.recovery == nil {
+		n.recovery = make(map[string]FillerMsg)
+	}
+	filler := n.recovery[key]
+	filler.Sender = n.Name
+	filler.ProposerID = proposerID
+	filler.Slot = slot
+	filler.FinalSig = cloneBytes(finalSig)
+	n.recovery[key] = filler
+	n.recoveryLock.Unlock()
+}
+
+func (n *Node) rememberDeliveredRecovery(proposerID, slot uint64, value []byte) {
+	key := n.recoveryKey(proposerID, slot)
+	n.recoveryLock.Lock()
+	if n.recovery == nil {
+		n.recovery = make(map[string]FillerMsg)
+	}
+	filler := n.recovery[key]
+	filler.Sender = n.Name
+	filler.ProposerID = proposerID
+	filler.Slot = slot
+	filler.Value = cloneBytes(value)
+	n.recovery[key] = filler
+	n.recoveryLock.Unlock()
+}
+
+func (n *Node) pruneRecovery(proposerID, head uint64) {
+	if n.recoveryRetention == 0 || head <= n.recoveryRetention {
+		return
+	}
+	cutoff := head - n.recoveryRetention
+	n.recoveryLock.Lock()
+	if n.recoveryFloor == nil {
+		n.recoveryFloor = make(map[uint64]uint64)
+	}
+	floor := n.recoveryFloor[proposerID]
+	for slot := floor; slot < cutoff; slot++ {
+		delete(n.recovery, n.recoveryKey(proposerID, slot))
+	}
+	n.recoveryFloor[proposerID] = cutoff
+	n.recoveryLock.Unlock()
 }
 
 func (n *Node) recoveryKey(proposerID uint64, slot uint64) string {

@@ -63,6 +63,26 @@ def test_aliyun_cases_reject_faults_beyond_bft_bound():
         _aliyun_cases(nodes="8", faults="3")
 
 
+def test_root_only_best_case_requires_fault_free_octopus():
+    cases = _aliyun_cases(
+        nodes="8",
+        protocols="octopus",
+        faults="0",
+        duration="60",
+        root_only_best_case="true",
+    )
+    assert cases[0]["octopus_root_only_best_case"] is True
+
+    with pytest.raises(ValueError, match="requires protocols=octopus and faults=0"):
+        _aliyun_cases(
+            nodes="8",
+            protocols="octopus",
+            faults="2",
+            duration="60",
+            root_only_best_case="true",
+        )
+
+
 def test_billable_action_requires_explicit_confirmation():
     with pytest.raises(RuntimeError, match="confirm=true"):
         _confirm("false", "test action")

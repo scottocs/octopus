@@ -112,6 +112,102 @@ func TestFinishFastPathRequiresMatchingQuorum(t *testing.T) {
 	}
 }
 
+func newPendingMessageTestABA(t *testing.T, name string) *AsynchronousBinaryAgreement {
+	t.Helper()
+	_, privateKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return NewABA(
+		"node0", name+"-node0", "",
+		map[string]string{}, map[string]int{}, nil, abaMsgTypes,
+		1, 4, 3, 0, privateKey, nil, nil, false,
+	)
+}
+
+func TestEarlyAUXMessagesAreReplayedAfterBinValueArrives(t *testing.T) {
+	a := newPendingMessageTestABA(t, "pending-aux-test")
+	id := ABAInstanceID{Start: 20, End: 23}
+
+	for sender := 0; sender < 3; sender++ {
+		a.HandleAUXMsg(&AUXMsg{
+			Abaname: "pending-aux-test-node" + strconv.Itoa(sender),
+			Sender:  "node" + strconv.Itoa(sender),
+			Start:   id.Start,
+			End:     id.End,
+			Round:   0,
+			Value:   true,
+		})
+	}
+	if got := len(a.pendingAUX[id][0]); got != 3 {
+		t.Fatalf("pending AUX messages = %d, want 3", got)
+	}
+	if got := len(a.auxFromSender[id][0]); got != 0 {
+		t.Fatalf("early AUX messages counted before bin delivery: %d", got)
+	}
+
+	for sender := 0; sender < 3; sender++ {
+		a.HandleBVALMsg(&BVALMsg{
+			Abaname: "pending-aux-test-node" + strconv.Itoa(sender),
+			Sender:  "node" + strconv.Itoa(sender),
+			Start:   id.Start,
+			End:     id.End,
+			Round:   0,
+			Value:   true,
+		})
+	}
+
+	if got := len(a.pendingAUX[id][0]); got != 0 {
+		t.Fatalf("pending AUX messages after bin delivery = %d, want 0", got)
+	}
+	if got := len(a.auxFromSender[id][0]); got != 3 {
+		t.Fatalf("replayed AUX senders = %d, want 3", got)
+	}
+	if !a.confSent[id][0] {
+		t.Fatal("AUX quorum did not advance to CONF after replay")
+	}
+}
+
+func TestEarlyCONFMessagesAreReplayedAfterBinValueArrives(t *testing.T) {
+	a := newPendingMessageTestABA(t, "pending-conf-test")
+	id := ABAInstanceID{Start: 24, End: 27}
+
+	for sender := 0; sender < 3; sender++ {
+		a.HandleCONFMsg(&CONFMsg{
+			Abaname: "pending-conf-test-node" + strconv.Itoa(sender),
+			Sender:  "node" + strconv.Itoa(sender),
+			Start:   id.Start,
+			End:     id.End,
+			Round:   0,
+			Values:  []bool{true},
+		})
+	}
+	if got := len(a.pendingCONF[id][0]); got != 3 {
+		t.Fatalf("pending CONF messages = %d, want 3", got)
+	}
+	if got := len(a.confFromSender[id][0]); got != 0 {
+		t.Fatalf("early CONF messages counted before bin delivery: %d", got)
+	}
+
+	for sender := 0; sender < 3; sender++ {
+		a.HandleBVALMsg(&BVALMsg{
+			Abaname: "pending-conf-test-node" + strconv.Itoa(sender),
+			Sender:  "node" + strconv.Itoa(sender),
+			Start:   id.Start,
+			End:     id.End,
+			Round:   0,
+			Value:   true,
+		})
+	}
+
+	if got := len(a.pendingCONF[id][0]); got != 0 {
+		t.Fatalf("pending CONF messages after bin delivery = %d, want 0", got)
+	}
+	if got := len(a.confFromSender[id][0]); got != 3 {
+		t.Fatalf("replayed CONF senders = %d, want 3", got)
+	}
+}
+
 // ABA message type tags
 const (
 	abaBVALTag uint8 = iota
@@ -432,9 +528,11 @@ func TestABAReleaseDropsStateAndRejectsLateMessages(t *testing.T) {
 	a.auxFromSender[id][2]["node0"] = true
 	a.auxValues[id][2][true] = true
 	a.auxSent[id][2] = true
+	a.pendingAUX[id][2]["node1"] = AUXMsg{Sender: "node1", Value: true}
 	a.confFromSender[id][2]["node0"] = true
 	a.confValues[id][2][true] = true
 	a.confSent[id][2] = true
+	a.pendingCONF[id][2]["node1"] = CONFMsg{Sender: "node1", Values: []bool{true}}
 	a.coinBit[id][2] = 1
 	a.coinReady[id][2] = true
 	a.lock.Unlock()
@@ -452,8 +550,8 @@ func TestABAReleaseDropsStateAndRejectsLateMessages(t *testing.T) {
 			len(a.initFrom) != 0 || len(a.initValues) != 0 || len(a.initSent) != 0 ||
 			len(a.finishFrom) != 0 || len(a.finishSent) != 0 || len(a.finishValue) != 0 || len(a.fastDecided) != 0 ||
 			len(a.bvalFrom) != 0 || len(a.bvalSent) != 0 || len(a.binValues) != 0 ||
-			len(a.auxFromSender) != 0 || len(a.auxValues) != 0 || len(a.auxSent) != 0 ||
-			len(a.confFromSender) != 0 || len(a.confValues) != 0 || len(a.confSent) != 0 ||
+			len(a.auxFromSender) != 0 || len(a.auxValues) != 0 || len(a.auxSent) != 0 || len(a.pendingAUX) != 0 ||
+			len(a.confFromSender) != 0 || len(a.confValues) != 0 || len(a.confSent) != 0 || len(a.pendingCONF) != 0 ||
 			len(a.coinContainer) != 0 || len(a.coinBit) != 0 || len(a.coinReady) != 0 {
 			t.Fatal("per-instance ABA state survived or was recreated after release")
 		}

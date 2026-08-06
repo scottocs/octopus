@@ -20,6 +20,12 @@ func TestPriorityQueueSlotSingleWriteAndHeadAdvance(t *testing.T) {
 	if !q.MarkHeadRemoved() {
 		t.Fatalf("head remove should succeed")
 	}
+	if _, retained := q.slots[0]; retained {
+		t.Fatalf("delivered head slot should release its payload and tombstone")
+	}
+	if q.Enqueue(0, []byte("late")) {
+		t.Fatalf("late payload for a delivered slot must be rejected")
+	}
 	_, slot, ok = q.Peek()
 	if ok || slot != 1 {
 		t.Fatalf("head should advance to next slot without value, got ok=%v slot=%d", ok, slot)
@@ -31,6 +37,24 @@ func TestPriorityQueueSlotSingleWriteAndHeadAdvance(t *testing.T) {
 	v, slot, ok = q.Peek()
 	if !ok || slot != 1 || string(v) != "c" {
 		t.Fatalf("unexpected second head peek: ok=%v slot=%d val=%q", ok, slot, string(v))
+	}
+}
+
+func TestPriorityQueueReleasesFutureDeduplicatedPayload(t *testing.T) {
+	q := NewPriorityQueue(1)
+	value := make([]byte, 1024*1024)
+	if !q.Enqueue(2, value) {
+		t.Fatal("enqueue future slot")
+	}
+	if removed := q.RemoveValue(value); removed != 1 {
+		t.Fatalf("removed=%d, want 1", removed)
+	}
+	entry := q.slots[2]
+	if entry == nil || entry.Value != nil || entry.Present || !entry.Used {
+		t.Fatalf("future tombstone retained payload or lost single-write state: %+v", entry)
+	}
+	if q.Enqueue(2, []byte("late")) {
+		t.Fatal("deduplicated future slot must remain single-write")
 	}
 }
 

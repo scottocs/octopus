@@ -18,15 +18,18 @@ import (
 )
 
 var waitTime = 10 * time.Second
+var shutdownGraceTime = 10 * time.Second
 var maxRunTime time.Duration
 
 func main() {
 	configFile := flag.String("config", "config.yaml", "path to the node configuration file")
 	statsDir := flag.String("stats-dir", "./stats", "directory for statistics output files")
 	waitSeconds := flag.Int("wait-seconds", 10, "seconds to wait before and after establishing peer connections")
+	shutdownGraceSeconds := flag.Int("shutdown-grace-seconds", 10, "seconds to keep protocol networking alive after local completion")
 	maxRunSeconds := flag.Int("max-run-seconds", 0, "export current statistics and exit after this many seconds; 0 disables the timer")
 	flag.Parse()
 	waitTime = time.Duration(*waitSeconds) * time.Second
+	shutdownGraceTime = time.Duration(*shutdownGraceSeconds) * time.Second
 	maxRunTime = time.Duration(*maxRunSeconds) * time.Second
 
 	// Derive config name and path from the config file path
@@ -68,6 +71,9 @@ func main() {
 func runOctopus(conf *config.Config, statsDir string) {
 	node := octopus.NewNode(conf, uint64(conf.ProducerSpace))
 	node.SetAbaRowThreshold(conf.AbaRowThreshold)
+	if conf.OctopusRootOnlyBestCase {
+		fmt.Println("Octopus root-only best-case mode enabled")
+	}
 	exporter := newStatsExporter(func() *base.Statistics { return node.Stats() }, conf.BatchSize, conf.Name, statsDir)
 
 	if conf.IsFaulty {
@@ -98,7 +104,7 @@ func runOctopus(conf *config.Config, statsDir string) {
 
 	exporter.export("protocol completed")
 	fmt.Println("Octopus protocol completed.")
-	time.Sleep(waitTime) // wait for other nodes to finish before exiting
+	time.Sleep(shutdownGraceTime) // keep serving lagging nodes before exiting
 }
 
 func runSDumbo(conf *config.Config, statsDir string) {
@@ -128,7 +134,7 @@ func runSDumbo(conf *config.Config, statsDir string) {
 
 	exporter.export("protocol completed")
 	fmt.Println("sDumbo protocol completed.")
-	time.Sleep(waitTime) // wait for other nodes to finish before exiting
+	time.Sleep(shutdownGraceTime) // keep serving lagging nodes before exiting
 }
 
 func runDumboNG(conf *config.Config, statsDir string) {
@@ -157,7 +163,7 @@ func runDumboNG(conf *config.Config, statsDir string) {
 
 	exporter.export("protocol completed")
 	fmt.Println("Dumbo-NG protocol completed.")
-	time.Sleep(waitTime) // wait for other nodes to finish before exiting
+	time.Sleep(shutdownGraceTime) // keep serving lagging nodes before exiting
 }
 
 func runAleaBFT(conf *config.Config, statsDir string) {
@@ -176,7 +182,7 @@ func runAleaBFT(conf *config.Config, statsDir string) {
 	}
 
 	fmt.Println("Waiting for peer connections...")
-	time.Sleep(waitTime)
+	time.Sleep(shutdownGraceTime)
 	go node.EstablishP2PConns()
 	time.Sleep(waitTime)
 

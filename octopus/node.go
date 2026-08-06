@@ -13,11 +13,14 @@ import (
 	"github.com/scottocs/octopus/config"
 )
 
+const rootOnlyMaxActiveConnsPerTarget = 4
+
 type Node struct {
 	*base.BaseNode // Embedded base node with common fields
 
 	useThresholdCrypto bool // whether to use threshold crypto
 	abaRowThreshold    int  // number of consecutive columns covered by one root ABA batch
+	rootOnlyBestCase   bool // experiment mode: force eligible root ABAs true and disable row ABAs
 
 	ledger                     *Ledger
 	pendingBlocks              map[uint64]map[uint64]*Block // map from block height k to proposer i to block
@@ -28,6 +31,7 @@ type Node struct {
 	producerBroadcastCurHeight uint64                       // the current height up to which producer will broadcast blocks
 	producerBroadcastLimit     uint64                       // exclusive height admitted by ordered delivery
 	payloadRetention           uint64                       // recent committed columns retained for PULL
+	pullRecoveries             map[uint64]bool              // active PULL retry loops keyed by dataSN
 
 	roundNumber uint64 // the number of rounds the protocol will run
 
@@ -45,10 +49,11 @@ type Node struct {
 
 	// ABA containers keyed by the first dataSN of a root batch or row segment.
 	// Each container may host multiple [start,end] refinement instances.
-	abaInstances map[uint64]*aba.AsynchronousBinaryAgreement
-	abaLock      sync.RWMutex
-	abaListeners map[uint64]bool // track if listener is started
-	abaStarted   map[uint64]bool // track blocks whose root batch ABA has been started
+	abaInstances    map[uint64]*aba.AsynchronousBinaryAgreement
+	abaLock         sync.RWMutex
+	abaListeners    map[uint64]bool            // track if listener is started
+	abaStarted      map[uint64]bool            // track blocks whose root batch ABA has been started
+	agreementRanges map[aba.ABAInstanceID]bool // timing initialized once per ABA range
 }
 
 func NewNode(conf *config.Config, producerSpace uint64) *Node {
@@ -84,6 +89,10 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 		BaseNode:           baseNode,
 		useThresholdCrypto: conf.UseThresholdCrypto,
 		abaRowThreshold:    conf.AbaRowThreshold,
+		rootOnlyBestCase:   conf.OctopusRootOnlyBestCase,
+	}
+	if n.rootOnlyBestCase {
+		n.MaxActiveConnsPerTarget = rootOnlyMaxActiveConnsPerTarget
 	}
 	if n.abaRowThreshold <= 0 {
 		n.abaRowThreshold = 1
@@ -104,6 +113,7 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 	if n.payloadRetention == 0 {
 		n.payloadRetention = 1
 	}
+	n.pullRecoveries = make(map[uint64]bool)
 
 	n.nextHeight = make(chan uint64, 1)
 
@@ -116,6 +126,7 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 	n.abaInstances = make(map[uint64]*aba.AsynchronousBinaryAgreement)
 	n.abaListeners = make(map[uint64]bool)
 	n.abaStarted = make(map[uint64]bool)
+	n.agreementRanges = make(map[aba.ABAInstanceID]bool)
 
 	return &n
 }
@@ -285,7 +296,24 @@ func (n *Node) receiveBlock(height uint64, block *Block) {
 	// Store/update block (octopus needs unconditional update to save RQC and status)
 	n.pendingBlocks[height][proposerID] = block
 	dataSN := height*uint64(n.NodeNum) + proposerID
+	// CBC delivery records this timestamp before calling receiveBlock, while a
+	// PULL recovery reaches receiveBlock directly. Re-applying the proposer's
+	// immutable timestamp here keeps both paths statistically equivalent and
+	// prevents recovered payloads from being committed without a complete
+	// broadcast-to-commit sample.
+	if block.Timestamp > 0 {
+		n.stats.SetBroadcastStartTime(dataSN, block.Timestamp)
+	}
 	n.stats.SetBroadcastEndTime(dataSN, time.Now().UnixNano())
+
+	// An ABA true decision may arrive before this node has the certified
+	// payload. Preserve ordered delivery until CBC or PULL supplies the real
+	// block, then atomically promote the unresolved slot and release its prefix.
+	if n.resolvedBlocks[dataSN] == UnresolvedRQC && hasRQCPayload(block) {
+		block.BlockStatus = ResolvedRQC
+		n.resolvedBlocks[dataSN] = ResolvedRQC
+		n.advanceViewLocked()
+	}
 
 	//n.Logger.Debug("received block", "height", height, "proposer", block.Proposer, "proposerID", proposerID)
 }
@@ -323,8 +351,8 @@ func (n *Node) commitBlockLocked(height uint64, block *Block) {
 	}
 
 	// Paper metrics count only real payload blocks proposed by provisioned
-	// correct nodes. DQC blocks and synthetic pull placeholders contain no
-	// transactions and must not be credited with a full batch.
+	// correct nodes. DQC blocks contain no transactions and must not be credited
+	// with a full batch.
 	if block.Timestamp > 0 &&
 		len(block.Transactions) > 0 &&
 		block.BlockStatus == ResolvedRQC &&

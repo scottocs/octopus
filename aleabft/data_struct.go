@@ -41,6 +41,11 @@ func (q *PriorityQueue) Head() uint64 {
 
 // Enqueue inserts value into slot if slot has not been used before.
 func (q *PriorityQueue) Enqueue(slot uint64, value []byte) bool {
+	// Slots below the queue head were already delivered. Reject late network
+	// duplicates without retaining their original payload as a tombstone.
+	if slot < q.head {
+		return false
+	}
 	entry, ok := q.slots[slot]
 	if !ok {
 		q.slots[slot] = &SlotEntry{Value: cloneBytes(value), Present: true, Used: true}
@@ -70,6 +75,7 @@ func (q *PriorityQueue) MarkHeadRemoved() bool {
 	if !ok || !entry.Present {
 		return false
 	}
+	entry.Value = nil
 	entry.Present = false
 	q.advanceHead()
 	return true
@@ -81,6 +87,7 @@ func (q *PriorityQueue) RemoveValue(value []byte) int {
 	removed := 0
 	for _, entry := range q.slots {
 		if entry.Present && bytes.Equal(entry.Value, value) {
+			entry.Value = nil
 			entry.Present = false
 			removed++
 		}
@@ -95,6 +102,7 @@ func (q *PriorityQueue) advanceHead() {
 		if !ok || entry.Present {
 			return
 		}
+		delete(q.slots, q.head)
 		q.head++
 	}
 }

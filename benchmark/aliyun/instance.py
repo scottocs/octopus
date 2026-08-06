@@ -319,11 +319,18 @@ class AliyunInstanceManager:
             ).ssh_ip
             for region_id in target_regions
         )
+        admin_sources = [
+            host.ssh_ip
+            for host in sorted(hosts, key=lambda item: item.node_id)[:2]
+        ]
 
         def configure(region_id):
             api = self._api(region_id)
             p2p_method = api.authorize_p2p if authorize else api.revoke_p2p
             probe_method = api.authorize_probe if authorize else api.revoke_probe
+            admin_method = (
+                api.authorize_admin_ssh if authorize else api.revoke_admin_ssh
+            )
             for source_ip in p2p_sources:
                 p2p_method(
                     security_groups[region_id],
@@ -337,10 +344,17 @@ class AliyunInstanceManager:
                     source_ip,
                     campaign_id,
                 )
+            for source_ip in admin_sources:
+                admin_method(
+                    security_groups[region_id],
+                    source_ip,
+                    campaign_id,
+                )
             return {
                 "region_id": region_id,
                 "p2p_sources": len(p2p_sources),
                 "probe_sources": len(probe_sources),
+                "admin_sources": len(admin_sources),
             }
 
         return parallel_map(

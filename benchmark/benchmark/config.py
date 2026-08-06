@@ -41,6 +41,8 @@ class GoConfigGenerator:
             'tx_size': bp.tx_size,
             'aba_row_threshold': bp.aba_row_threshold,
             'producer_space': bp.producer_space,
+            'octopus_root_only_best_case': bp.octopus_root_only_best_case,
+            'alea_queue_size': bp.alea_queue_size,
         }
         if bp.mvba_decision_timeout_seconds > 0:
             template['mvba_decision_timeout_seconds'] = bp.mvba_decision_timeout_seconds
@@ -100,6 +102,10 @@ class BenchParameters:
             self.log_level = int(json.get('log_level', 1))
             self.aba_row_threshold = int(json.get('aba_row_threshold', 1))
             self.producer_space = int(json.get('producer_space', self.aba_row_threshold + 50))
+            self.octopus_root_only_best_case = _to_bool(
+                json.get('octopus_root_only_best_case', False), default=False
+            )
+            self.alea_queue_size = int(json.get('alea_queue_size', 1))
             self.use_threshold_crypto = _to_bool(json.get('use_threshold_crypto', True), default=True)
             self.mvba_decision_timeout_seconds = int(json.get('mvba_decision_timeout_seconds', 0))
         except KeyError as e:
@@ -111,6 +117,8 @@ class BenchParameters:
             raise ConfigError('There should be more nodes than faults')
         if self.duration <= 0 or self.runs <= 0 or self.round <= 0:
             raise ConfigError('duration, runs, and round must be positive')
+        if self.alea_queue_size <= 0:
+            raise ConfigError('alea_queue_size must be positive')
         node_count = max(self.nodes)
         if raw_faulty_nodes is None:
             self.faulty_nodes = list(range(self.faults))
@@ -135,6 +143,10 @@ class BenchParameters:
         )
         if self.protocol == 'octopus':
             name += f'-aba{self.aba_row_threshold}-ps{self.producer_space}'
+            if self.octopus_root_only_best_case:
+                name += '-rootbest'
+        if self.protocol == 'aleabft':
+            name += f'-aq{self.alea_queue_size}'
         if self.faulty_nodes:
             name += '-fn' + '_'.join(str(index) for index in self.faulty_nodes)
         return name

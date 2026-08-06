@@ -46,31 +46,45 @@ func (n *Node) HandleMsgLoop() {
 			}
 		case ABA_BVALTag:
 			if m, ok := msgWithSig.Msg.(aba.BVALMsg); ok {
-				go n.getOrCreateABAInstance(m.Start).HandleBVALMsg(&m)
+				if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
+					go inst.HandleBVALMsg(&m)
+				}
 			}
 		case ABA_AUXTag:
 			if m, ok := msgWithSig.Msg.(aba.AUXMsg); ok {
-				go n.getOrCreateABAInstance(m.Start).HandleAUXMsg(&m)
+				if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
+					go inst.HandleAUXMsg(&m)
+				}
 			}
 		case ABA_CONFTag:
 			if m, ok := msgWithSig.Msg.(aba.CONFMsg); ok {
-				go n.getOrCreateABAInstance(m.Start).HandleCONFMsg(&m)
+				if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
+					go inst.HandleCONFMsg(&m)
+				}
 			}
 		case ABA_COINSHARETag:
 			if m, ok := msgWithSig.Msg.(aba.COINSHAREMsg); ok {
-				go n.getOrCreateABAInstance(m.Start).HandleCOINShare(&m)
+				if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
+					go inst.HandleCOINShare(&m)
+				}
 			}
 		case ABA_DECIDETag:
 			if m, ok := msgWithSig.Msg.(aba.DECIDEMsg); ok {
-				go n.getOrCreateABAInstance(m.Start).HandleDECIDE(&m)
+				if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
+					go inst.HandleDECIDE(&m)
+				}
 			}
 		case ABA_INITTag:
 			if m, ok := msgWithSig.Msg.(aba.INITMsg); ok {
-				go n.getOrCreateABAInstance(m.Start).HandleINITMsg(&m)
+				if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
+					go inst.HandleINITMsg(&m)
+				}
 			}
 		case ABA_FINISHTag:
 			if m, ok := msgWithSig.Msg.(aba.FINISHMsg); ok {
-				go n.getOrCreateABAInstance(m.Start).HandleFINISHMsg(&m)
+				if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
+					go inst.HandleFINISHMsg(&m)
+				}
 			}
 		default:
 		}
@@ -151,6 +165,15 @@ func (n *Node) onFillGap(msg FillGapMsg) {
 	if !ok {
 		return
 	}
+	if len(filler.Value) == 0 && headSlot == msg.Slot {
+		value, slot, present := n.queues.PeekHead(msg.ProposerID)
+		if present && slot == msg.Slot {
+			filler.Value = value
+		}
+	}
+	if len(filler.Value) == 0 {
+		return
+	}
 	if filler.Sender == "" {
 		filler.Sender = n.Name
 	}
@@ -174,16 +197,12 @@ func (n *Node) onFiller(m FillerMsg) {
 	// For now, the FinalSig is from VCBC delivery which was already verified.
 	// Additional validation could be added if needed.
 
-	key := n.recoveryKey(m.ProposerID, m.Slot)
-	n.recoveryLock.Lock()
-	n.recovery[key] = m
-	n.recoveryLock.Unlock()
-
 	// Enqueue the recovered value into the priority queue.
 	if !n.queues.Enqueue(m.ProposerID, m.Slot, m.Value) {
 		// Slot already processed or out of window; skip silently.
 		return
 	}
+	n.rememberRecoveryProof(m.ProposerID, m.Slot, m.FinalSig)
 
 	n.Logger.Debug("recovered slot value via FILLER", "proposer", m.ProposerID, "slot", m.Slot)
 }
