@@ -26,6 +26,7 @@ class SshSettings:
     key_name: str
     key_path: str
     controller_cidr: str
+    port: int = 22
     connect_timeout_seconds: int = 30
 
 
@@ -92,6 +93,7 @@ class AliyunSettings:
                 key_name=str(ssh_raw["key_name"]),
                 key_path=os.path.expandvars(os.path.expanduser(str(ssh_raw["key_path"]))),
                 controller_cidr=str(ssh_raw["controller_cidr"]),
+                port=int(ssh_raw.get("port", 22)),
                 connect_timeout_seconds=int(ssh_raw.get("connect_timeout_seconds", 30)),
             )
             regions = tuple(
@@ -163,6 +165,10 @@ class AliyunSettings:
             raise SettingsError("project_tag must be a simple non-empty identifier")
         if not 1 <= self.p2p_port <= 65535:
             raise SettingsError("p2p_port must be between 1 and 65535")
+        if not 1 <= self.ssh.port <= 65535:
+            raise SettingsError("ssh.port must be between 1 and 65535")
+        if self.ssh.port == self.p2p_port:
+            raise SettingsError("ssh.port and p2p_port must be different")
         if not self.regions:
             raise SettingsError("at least one region is required")
         ids = [region.id for region in self.regions]

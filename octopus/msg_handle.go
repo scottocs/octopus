@@ -1,6 +1,9 @@
 package octopus
 
 import (
+	"bytes"
+	"errors"
+	"sort"
 	"time"
 
 	"github.com/scottocs/octopus/broadcast_primitive/aba"
@@ -23,6 +26,26 @@ func hasRQCPayload(block *Block) bool {
 		return false
 	}
 	return block.BlockStatus == ResolvedRQC || block.BlockStatus == UnresolvedRQC
+}
+
+func hasRQCCertificate(block *Block) bool {
+	if block == nil || len(block.RQC) == 0 {
+		return false
+	}
+	return block.BlockStatus == ResolvedRQC || block.BlockStatus == UnresolvedRQC
+}
+
+// canonicalProposalData reconstructs the exact block representation originally
+// covered by CBC. RQC/DQC metadata is appended only after certification.
+func canonicalProposalData(block *Block) ([]byte, error) {
+	if block == nil {
+		return nil, errors.New("nil block")
+	}
+	proposal := *block
+	proposal.BlockStatus = Unknown
+	proposal.RQC = nil
+	proposal.DQC = nil
+	return encodeProposal(&proposal)
 }
 
 func (n *Node) HandleMsgLoop() {
@@ -57,21 +80,26 @@ func (n *Node) HandleMsgLoop() {
 						return false
 					}
 					block := &Block{}
-					if err := utils.Decode(m.Data, block); err != nil {
+					if err := decodeProposal(m.Data, block); err != nil {
 						n.Logger.Error("failed to decode block from VALMsg data", "error", err)
 						return false
 					}
-					// Must acquire lock when modifying pendingBlocks to prevent data race
-					n.Lock.Lock()
-					if statusMap := n.ledger.BlockStatus[block.Epoch]; statusMap != nil && (statusMap[block.ProposerID] == ResolvedRQC || statusMap[block.ProposerID] == ResolvedDQC) {
-						n.Lock.Unlock()
+					proposerID, knownProposer := n.ClusterIndex[block.Proposer]
+					if !knownProposer || block.Epoch != height ||
+						uint64(n.NodeNum)*block.Epoch+block.ProposerID != m.DataSN ||
+						block.Proposer != m.Proposer || proposerID != block.ProposerID {
+						n.Logger.Error("VALMsg block identity does not match its CBC envelope",
+							"DataSN", m.DataSN, "proposer", m.Proposer)
 						return false
 					}
-					if _, ok := n.pendingBlocks[block.Epoch]; !ok {
-						n.pendingBlocks[block.Epoch] = make(map[uint64]*Block)
+					// Do not expose an unverified VAL payload to Ready or PULL. The CBC
+					// data channel installs it only after it matches a valid FINAL digest.
+					n.Lock.RLock()
+					if statusMap := n.ledger.BlockStatus[block.Epoch]; statusMap != nil && (statusMap[block.ProposerID] == ResolvedRQC || statusMap[block.ProposerID] == ResolvedDQC) {
+						n.Lock.RUnlock()
+						return false
 					}
-					n.pendingBlocks[block.Epoch][block.ProposerID] = block
-					n.Lock.Unlock()
+					n.Lock.RUnlock()
 					return true
 				}
 				handle = func() { go cbcInst.HandleCBCValMsg(n.PrivateKey, &m) }
@@ -98,7 +126,7 @@ func (n *Node) HandleMsgLoop() {
 				// Calculate block height from DataSN
 				height := m.DataSN / uint64(n.NodeNum)
 				cbcInst := n.getOrCreateCBCInstance(height)
-				handle = func() { go cbcInst.HandleCBCFinalMsg(&m) }
+				handle = func() { go cbcInst.HandleCBCFinalMsg(n.PrivateKey, &m) }
 			}
 		case ABA_BVALTag:
 			if m, ok := msgWithSig.Msg.(aba.BVALMsg); ok {
@@ -256,15 +284,66 @@ func (n *Node) recordAgreementStartForRange(start, end uint64) {
 	}
 }
 
+func (n *Node) onCBCCertified(cert cbc.Certificate) {
+	proposerID, ok := n.ClusterIndex[cert.Proposer]
+	if !ok || cert.DataSN%uint64(n.NodeNum) != proposerID {
+		n.Logger.Error("CBC certificate has an invalid proposer identity",
+			"DataSN", cert.DataSN, "proposer", cert.Proposer)
+		return
+	}
+	epoch := cert.DataSN / uint64(n.NodeNum)
+
+	n.Lock.Lock()
+	if n.rqcDigests == nil {
+		n.rqcDigests = make(map[uint64][]byte)
+	}
+	if previous := n.rqcDigests[cert.DataSN]; len(previous) > 0 && !bytes.Equal(previous, cert.DataHash) {
+		n.Lock.Unlock()
+		n.Logger.Error("conflicting CBC certificate digest", "DataSN", cert.DataSN)
+		return
+	}
+	n.rqcDigests[cert.DataSN] = append([]byte(nil), cert.DataHash...)
+	if n.pendingBlocks[epoch] == nil {
+		n.pendingBlocks[epoch] = make(map[uint64]*Block)
+	}
+	block := n.pendingBlocks[epoch][proposerID]
+	if block == nil {
+		block = &Block{
+			Proposer:    cert.Proposer,
+			ProposerID:  proposerID,
+			Epoch:       epoch,
+			BlockStatus: UnresolvedRQC,
+		}
+		n.pendingBlocks[epoch][proposerID] = block
+	}
+	block.RQC = append([]byte(nil), cert.FinalSig...)
+	block.BlockStatus = UnresolvedRQC
+	requests := n.collectABATriggerRequestsLocked(epoch)
+	n.Lock.Unlock()
+
+	n.stats.SetBroadcastEndTimeIfAbsent(cert.DataSN, time.Now().UnixNano())
+	for _, req := range requests {
+		abaInst := n.getOrCreateABAInstance(req.instanceHeight)
+		abaInst.Propose(req.start, req.end, req.value)
+	}
+}
+
 func (n *Node) onCBCDelivered(decision cbc.Decision) {
 	block := &Block{}
-	err := utils.Decode(decision.Data, block)
-	block.RQC = decision.FinalSig
-	block.BlockStatus = UnresolvedRQC
-	if err != nil {
+	if err := decodeProposal(decision.Data, block); err != nil {
 		n.Logger.Error("failed to decode block from CBC delivered data", "error", err)
 		return
 	}
+	if !bytes.Equal(utils.GenMsgHashSum(decision.Data), decision.DataHash) {
+		n.Logger.Error("CBC delivered payload does not match its certificate", "DataSN", decision.DataSN)
+		return
+	}
+	if uint64(n.NodeNum)*block.Epoch+block.ProposerID != decision.DataSN {
+		n.Logger.Error("CBC delivered payload has an invalid DataSN", "DataSN", decision.DataSN)
+		return
+	}
+	block.RQC = append([]byte(nil), decision.FinalSig...)
+	block.BlockStatus = UnresolvedRQC
 
 	// Calculate dataSN
 	dataSN := uint64(n.NodeNum)*block.Epoch + block.ProposerID
@@ -272,18 +351,15 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 	// Record broadcast start time using block's timestamp
 	n.stats.SetBroadcastStartTime(dataSN, block.Timestamp)
 
-	// Store block in pending blocks
-	n.receiveBlock(block.Epoch, block)
-
-	// Check if this CBC delivery enables an ABA batch trigger.
 	n.Lock.Lock()
-	requests := n.collectABATriggerRequestsLocked(block.Epoch)
+	if n.rqcDigests == nil {
+		n.rqcDigests = make(map[uint64][]byte)
+	}
+	n.rqcDigests[dataSN] = append([]byte(nil), decision.DataHash...)
 	n.Lock.Unlock()
 
-	for _, req := range requests {
-		abaInst := n.getOrCreateABAInstance(req.instanceHeight)
-		abaInst.Propose(req.start, req.end, req.value)
-	}
+	// Store the verified payload. Certificate delivery separately drives Ready.
+	n.receiveBlock(block.Epoch, block)
 }
 
 // collectABATriggerRequestsLocked raises BatchReady for a root batch. A batch spans
@@ -346,6 +422,11 @@ func (n *Node) scheduleRootABAForEpochRangeLocked(startEpoch, endEpoch uint64, v
 	if n.abaStarted[firstDataSN] {
 		return nil
 	}
+	if value {
+		n.diagnostics.rootInputTrue.Add(1)
+	} else {
+		n.diagnostics.rootInputFalse.Add(1)
+	}
 
 	agreementStartTime := time.Now().UnixNano()
 	for epoch := startEpoch; epoch <= endEpoch; epoch++ {
@@ -394,7 +475,7 @@ func (n *Node) countReceivedRQCLocked(blockHeight uint64) int {
 		return receivedCount
 	}
 	for i := 0; i < n.NodeNum; i++ {
-		if block, ok := blocks[uint64(i)]; ok && hasRQCPayload(block) {
+		if block, ok := blocks[uint64(i)]; ok && hasRQCCertificate(block) {
 			receivedCount++
 		}
 	}
@@ -426,6 +507,7 @@ func (n *Node) onABADecided(decision aba.Decision) {
 			n.markBlockAsDQC(decision.Start)
 			n.Logger.Info("ABA decided false for block", "dataSN", decision.Start)
 		case n.isRootBatchRange(decision.Start, decision.End):
+			n.diagnostics.rootDecisionFalse.Add(1)
 			if n.rootOnlyBestCase {
 				n.Logger.Error("root-only best-case invariant violated: root ABA decided false",
 					"start", decision.Start, "end", decision.End)
@@ -486,6 +568,7 @@ func (n *Node) onABADecided(decision aba.Decision) {
 	}
 	n.advanceViewLocked()
 	n.Lock.Unlock()
+	n.diagnostics.missingAfterTrue.Add(uint64(len(missing)))
 
 	for _, ref := range missing {
 		go n.pullMissingBlocks(ref.epoch, ref.proposerID, ref.proposerID)
@@ -548,6 +631,7 @@ func (n *Node) rowRequestsForRootBatch(start, end uint64) []abaStartRequest {
 			value:          n.isAllRQCInRowRange(rowStart, rowEnd),
 		})
 	}
+	n.diagnostics.rowABAStarts.Add(uint64(len(requests)))
 	return requests
 }
 
@@ -564,7 +648,7 @@ func (n *Node) refineRowSegmentRequests(start, end uint64) []abaStartRequest {
 	leftEnd := start + (leftCount-1)*nodeNum
 	rightStart := leftEnd + nodeNum
 
-	return []abaStartRequest{
+	requests := []abaStartRequest{
 		{
 			instanceHeight: start,
 			start:          start,
@@ -578,6 +662,8 @@ func (n *Node) refineRowSegmentRequests(start, end uint64) []abaStartRequest {
 			value:          n.isAllRQCInRowRange(rightStart, end),
 		},
 	}
+	n.diagnostics.refinementABAStarts.Add(uint64(len(requests)))
+	return requests
 }
 
 func (n *Node) isAllRQCInRowRange(start, end uint64) bool {
@@ -594,7 +680,7 @@ func (n *Node) isAllRQCInRowRange(start, end uint64) bool {
 		proposerID := dataSN % nodeNum
 		blocks := n.pendingBlocks[epoch]
 		block := blocks[proposerID]
-		if !hasRQCPayload(block) {
+		if !hasRQCCertificate(block) {
 			return false
 		}
 	}
@@ -603,6 +689,7 @@ func (n *Node) isAllRQCInRowRange(start, end uint64) bool {
 
 // markBlockAsDQC marks a single block as DQC when ABA decides 0 for a single block
 func (n *Node) markBlockAsDQC(dataSN uint64) {
+	n.diagnostics.dqcBlocks.Add(1)
 	epoch := dataSN / uint64(n.NodeNum)
 	proposerID := dataSN % uint64(n.NodeNum)
 
@@ -746,7 +833,84 @@ func (n *Node) pruneLedgerPayloadsLocked() {
 	}
 }
 
-const pullRetryInterval = time.Second
+const (
+	pullInitialDelay  = 250 * time.Millisecond
+	pullRetryInterval = time.Second
+)
+
+// pullRecoveryCandidates ranks peers by their likelihood of retaining a
+// proposal. The original proposer is authoritative and therefore first. A peer
+// that recently recovered another height from the same proposer is next; the
+// remaining active peers are deterministically rotated by dataSN so concurrent
+// recoveries do not all hit the same fallback node.
+func (n *Node) pullRecoveryCandidates(dataSN, proposerID uint64) []string {
+	n.Lock.RLock()
+	preferred := n.pullPreferredPeers[proposerID]
+	n.Lock.RUnlock()
+
+	byIndex := make([]string, 0, len(n.ClusterAddr))
+	for name := range n.ClusterAddr {
+		if name != n.Name {
+			byIndex = append(byIndex, name)
+		}
+	}
+	sort.Slice(byIndex, func(i, j int) bool {
+		return n.ClusterIndex[byIndex[i]] < n.ClusterIndex[byIndex[j]]
+	})
+	if len(byIndex) == 0 {
+		return nil
+	}
+
+	ordered := make([]string, 0, len(byIndex))
+	seen := make(map[string]bool, len(byIndex))
+	appendIfActive := func(name string) {
+		if name == "" || name == n.Name || seen[name] {
+			return
+		}
+		if _, active := n.ClusterAddr[name]; !active {
+			return
+		}
+		seen[name] = true
+		ordered = append(ordered, name)
+	}
+
+	for name, index := range n.ClusterIndex {
+		if uint64(index) == proposerID {
+			appendIfActive(name)
+			break
+		}
+	}
+	appendIfActive(preferred)
+
+	offset := int(dataSN % uint64(len(byIndex)))
+	for step := range byIndex {
+		appendIfActive(byIndex[(offset+step)%len(byIndex)])
+	}
+	return ordered
+}
+
+func (n *Node) pullRecoveryFanout(attempt, candidates int) int {
+	if candidates <= 0 {
+		return 0
+	}
+	width := 1
+	for step := 1; step < attempt && width < candidates; step++ {
+		width *= 2
+	}
+	// An RQC has at least n-f holders, so f+1 distinct candidates guarantee
+	// intersection even if the proposer and the first fallbacks are unavailable.
+	capWidth := n.GetFaultyNum() + 1
+	if capWidth < 1 {
+		capWidth = 1
+	}
+	if width > capWidth {
+		width = capWidth
+	}
+	if width > candidates {
+		width = candidates
+	}
+	return width
+}
 
 // pullMissingBlocks starts one deduplicated recovery loop for every missing
 // block. A single request is not sufficient: the first recipient may receive
@@ -792,6 +956,8 @@ func (n *Node) startPullRecovery(epoch, proposerID uint64) {
 }
 
 func (n *Node) runPullRecovery(dataSN, epoch, proposerID uint64) {
+	initialTimer := time.NewTimer(pullInitialDelay)
+	<-initialTimer.C
 	ticker := time.NewTicker(pullRetryInterval)
 	defer ticker.Stop()
 	defer func() {
@@ -801,6 +967,7 @@ func (n *Node) runPullRecovery(dataSN, epoch, proposerID uint64) {
 	}()
 
 	attempts := 0
+	candidates := n.pullRecoveryCandidates(dataSN, proposerID)
 	n.Logger.Debug("started PULL recovery",
 		"dataSN", dataSN, "epoch", epoch, "proposerID", proposerID)
 	for {
@@ -815,12 +982,17 @@ func (n *Node) runPullRecovery(dataSN, epoch, proposerID uint64) {
 		}
 
 		attempts++
+		n.diagnostics.pullAttempts.Add(1)
+		fanout := n.pullRecoveryFanout(attempts, len(candidates))
 		n.Logger.Debug("pulling missing block",
-			"height_k", epoch, "height_i", proposerID, "attempt", attempts)
-		if err := n.broadcastPullRequest(epoch, proposerID); err != nil {
-			n.Logger.Error("failed to broadcast pull request",
-				"height_k", epoch, "height_i", proposerID,
-				"attempt", attempts, "error", err)
+			"height_k", epoch, "height_i", proposerID, "attempt", attempts,
+			"fanout", fanout)
+		for _, target := range candidates[:fanout] {
+			if err := n.sendPullRequest(epoch, proposerID, target); err != nil {
+				n.Logger.Warn("failed to send pull request",
+					"height_k", epoch, "height_i", proposerID,
+					"attempt", attempts, "target", target, "error", err)
+			}
 		}
 
 		<-ticker.C
@@ -850,10 +1022,15 @@ func (n *Node) handlePullRequest(msg *PullRequestMsg) {
 				if !hasRQCPayload(block) {
 					break
 				}
-				blockData, err := utils.Encode(block)
+				blockData, err := canonicalProposalData(block)
 				if err != nil {
 					n.Logger.Error("failed to encode block for pull response", "error", err)
 					return
+				}
+				dataSN := uint64(n.NodeNum)*k + i
+				dataHash := n.rqcDigests[dataSN]
+				if len(dataHash) == 0 {
+					dataHash = utils.GenMsgHashSum(blockData)
 				}
 				response := PullResponseMsg{
 					Sender:       n.Name,
@@ -861,6 +1038,7 @@ func (n *Node) handlePullRequest(msg *PullRequestMsg) {
 					Epoch:        k,
 					ResponseType: PullResponseRQC,
 					BlockData:    blockData,
+					DataHash:     append([]byte(nil), dataHash...),
 					RQC:          block.RQC,
 				}
 				go n.sendPullResponse(&response, msg.Sender)
@@ -884,10 +1062,15 @@ func (n *Node) handlePullRequest(msg *PullRequestMsg) {
 		if block, ok := blocks[i]; ok && block != nil {
 			if hasRQCPayload(block) {
 				// Have block with RQC - respond with (RQC, B)
-				blockData, err := utils.Encode(block)
+				blockData, err := canonicalProposalData(block)
 				if err != nil {
 					n.Logger.Error("failed to encode block for pull response", "error", err)
 					return
+				}
+				dataSN := uint64(n.NodeNum)*k + i
+				dataHash := n.rqcDigests[dataSN]
+				if len(dataHash) == 0 {
+					dataHash = utils.GenMsgHashSum(blockData)
 				}
 				response := PullResponseMsg{
 					Sender:       n.Name,
@@ -895,6 +1078,7 @@ func (n *Node) handlePullRequest(msg *PullRequestMsg) {
 					Epoch:        k,
 					ResponseType: PullResponseRQC,
 					BlockData:    blockData,
+					DataHash:     append([]byte(nil), dataHash...),
 					RQC:          block.RQC,
 				}
 				go n.sendPullResponse(&response, msg.Sender)
@@ -953,19 +1137,54 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 	}
 
 	if msg.ResponseType == PullResponseRQC && msg.BlockData != nil {
+		if len(msg.DataHash) == 0 || !bytes.Equal(utils.GenMsgHashSum(msg.BlockData), msg.DataHash) {
+			n.Logger.Error("pull response payload does not match its certified digest",
+				"height_k", k, "height_i", i, "from", msg.Sender)
+			return
+		}
 		// Received RQC response with block data
 		block := &Block{}
-		if err := utils.Decode(msg.BlockData, block); err != nil {
+		if err := decodeProposal(msg.BlockData, block); err != nil {
 			n.Logger.Error("failed to decode block from pull response", "error", err)
 			return
 		}
-		if block.Epoch != k || block.ProposerID != i || len(block.Transactions) == 0 {
+		proposerID, knownProposer := n.ClusterIndex[block.Proposer]
+		if !knownProposer || proposerID != i || block.Epoch != k || block.ProposerID != i || len(block.Transactions) == 0 {
 			n.Logger.Error("invalid block in pull response",
 				"height_k", k, "height_i", i, "from", msg.Sender)
 			return
 		}
+		n.Lock.RLock()
+		knownDigest := n.rqcDigests[dataSN]
+		n.Lock.RUnlock()
+		if len(knownDigest) > 0 && !bytes.Equal(knownDigest, msg.DataHash) {
+			n.Logger.Error("pull response conflicts with the locally certified digest",
+				"height_k", k, "height_i", i, "from", msg.Sender)
+			return
+		}
+		if n.useThresholdCrypto {
+			cbcInst := n.getOrCreateCBCInstance(k)
+			if err := cbcInst.VerifyCertificate(block.Proposer, dataSN, msg.DataHash, msg.RQC); err != nil {
+				n.Logger.Error("invalid RQC in pull response",
+					"height_k", k, "height_i", i, "from", msg.Sender, "error", err)
+				return
+			}
+		}
+		n.Lock.Lock()
+		if n.pullPreferredPeers == nil {
+			n.pullPreferredPeers = make(map[uint64]string)
+		}
+		n.pullPreferredPeers[i] = msg.Sender
+		n.Lock.Unlock()
 		block.RQC = msg.RQC
 		block.BlockStatus = UnresolvedRQC
+		n.Lock.Lock()
+		if n.rqcDigests == nil {
+			n.rqcDigests = make(map[uint64][]byte)
+		}
+		n.rqcDigests[dataSN] = append([]byte(nil), msg.DataHash...)
+		n.Lock.Unlock()
+		n.stats.SetBroadcastEndTimeIfAbsent(dataSN, time.Now().UnixNano())
 
 		n.receiveBlock(k, block)
 		n.Logger.Debug("received block via pull", "height_k", k, "height_i", i, "from", msg.Sender)

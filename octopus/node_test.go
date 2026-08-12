@@ -116,15 +116,21 @@ func cleanupOctopus(nodes []*Node) {
 }
 
 func newRowConsensusTestNode(nodeNum, rowThreshold int) *Node {
+	clusterIndex := make(map[string]uint64, nodeNum)
+	for i := 0; i < nodeNum; i++ {
+		clusterIndex[fmt.Sprintf("node%d", i)] = uint64(i)
+	}
 	return &Node{
 		BaseNode: &base.BaseNode{
-			NodeNum:   nodeNum,
-			QuorumNum: nodeNum - (nodeNum-1)/3,
-			Logger:    hclog.NewNullLogger(),
+			NodeNum:      nodeNum,
+			QuorumNum:    nodeNum - (nodeNum-1)/3,
+			ClusterIndex: clusterIndex,
+			Logger:       hclog.NewNullLogger(),
 		},
 		abaRowThreshold:  rowThreshold,
 		ledger:           base.NewCommonLedger(),
 		pendingBlocks:    make(map[uint64]map[uint64]*Block),
+		rqcDigests:       make(map[uint64][]byte),
 		resolvedBlocks:   make(map[uint64]uint8),
 		producerSpace:    uint64(rowThreshold + 1),
 		payloadRetention: uint64(rowThreshold + 1),
@@ -143,8 +149,29 @@ func addTestRQC(node *Node, epoch, proposerID uint64) {
 		ProposerID:   proposerID,
 		Epoch:        epoch,
 		BlockStatus:  UnresolvedRQC,
+		RQC:          []byte{1},
 		Timestamp:    1,
 		Transactions: [][]byte{{1}},
+	}
+}
+
+func TestReadyUsesCertificateWithoutTreatingMissingPayloadAsCommitted(t *testing.T) {
+	node := newRowConsensusTestNode(4, 1)
+	for proposerID := uint64(0); proposerID < 4; proposerID++ {
+		addTestRQC(node, 0, proposerID)
+		node.pendingBlocks[0][proposerID].Transactions = nil
+	}
+	if !node.isAllRQCReceivedInEpochRangeLocked(0, 0) {
+		t.Fatal("verified RQC certificates without payload did not satisfy Ready")
+	}
+
+	for proposerID := uint64(0); proposerID < 4; proposerID++ {
+		if hasRQCPayload(node.pendingBlocks[0][proposerID]) {
+			t.Fatalf("certificate-only slot %d was treated as having payload", proposerID)
+		}
+		if _, committed := node.ledger.BlockStatus[0][proposerID]; committed {
+			t.Fatalf("certificate-only slot %d was committed without payload", proposerID)
+		}
 	}
 }
 
@@ -424,9 +451,8 @@ func TestTrueABADecisionWaitsForPulledPayload(t *testing.T) {
 		Epoch:        0,
 		Timestamp:    1,
 		Transactions: [][]byte{{1}},
-		RQC:          []byte{1},
 	}
-	encoded, err := utils.Encode(pulled)
+	encoded, err := encodeProposal(pulled)
 	if err != nil {
 		t.Fatalf("encode pulled block: %v", err)
 	}
@@ -437,7 +463,8 @@ func TestTrueABADecisionWaitsForPulledPayload(t *testing.T) {
 		Epoch:        0,
 		ResponseType: PullResponseRQC,
 		BlockData:    encoded,
-		RQC:          pulled.RQC,
+		DataHash:     utils.GenMsgHashSum(encoded),
+		RQC:          []byte{1},
 	})
 
 	if node.consumerView != 4 {
@@ -475,9 +502,8 @@ func TestEmptyRQCTombstoneCannotReplacePulledPayload(t *testing.T) {
 		Epoch:        0,
 		Timestamp:    1,
 		Transactions: [][]byte{{1}},
-		RQC:          []byte{1},
 	}
-	encoded, err := utils.Encode(pulled)
+	encoded, err := encodeProposal(pulled)
 	if err != nil {
 		t.Fatalf("encode pulled block: %v", err)
 	}
@@ -487,7 +513,8 @@ func TestEmptyRQCTombstoneCannotReplacePulledPayload(t *testing.T) {
 		Epoch:        0,
 		ResponseType: PullResponseRQC,
 		BlockData:    encoded,
-		RQC:          pulled.RQC,
+		DataHash:     utils.GenMsgHashSum(encoded),
+		RQC:          []byte{1},
 	})
 	if node.consumerView != 4 {
 		t.Fatalf("view = %d after real payload arrives, want 4", node.consumerView)
@@ -495,7 +522,7 @@ func TestEmptyRQCTombstoneCannotReplacePulledPayload(t *testing.T) {
 }
 
 func TestPullRecoveryRetriesUntilPayloadBecomesAvailable(t *testing.T) {
-	cluster := setupOctopusNodes(3, 4, 0, 1, 1, true, 32, 1, 3)
+	cluster := setupOctopusNodes(3, 4, 0, 1, 1, false, 32, 1, 3)
 	defer cleanupOctopus(cluster)
 	for _, node := range cluster {
 		go node.HandleMsgLoop()
@@ -542,6 +569,41 @@ func TestPullRecoveryRetriesUntilPayloadBecomesAvailable(t *testing.T) {
 	defer requester.Lock.RUnlock()
 	t.Fatalf("PULL retry did not recover delayed payload: view=%d status=%d active=%t",
 		requester.consumerView, requester.ledger.BlockStatus[0][0], requester.pullRecoveries[0])
+}
+
+func TestPullRecoveryCandidatesPreferProposerAndSuccessfulPeer(t *testing.T) {
+	node := newRowConsensusTestNode(8, 0)
+	node.Name = "node7"
+	node.ClusterAddr = make(map[string]string, node.NodeNum)
+	for name := range node.ClusterIndex {
+		node.ClusterAddr[name] = "127.0.0.1"
+	}
+	node.pullPreferredPeers = map[uint64]string{2: "node5"}
+
+	candidates := node.pullRecoveryCandidates(18, 2)
+	if len(candidates) != 7 {
+		t.Fatalf("candidate count = %d, want 7: %v", len(candidates), candidates)
+	}
+	if candidates[0] != "node2" || candidates[1] != "node5" {
+		t.Fatalf("candidate priority = %v, want proposer node2 then preferred node5", candidates)
+	}
+	seen := make(map[string]bool)
+	for _, candidate := range candidates {
+		if candidate == node.Name || seen[candidate] {
+			t.Fatalf("invalid candidate ordering: %v", candidates)
+		}
+		seen[candidate] = true
+	}
+}
+
+func TestPullRecoveryFanoutExpandsAndCapsAtFPlusOne(t *testing.T) {
+	node := newRowConsensusTestNode(8, 0)
+	wants := []int{1, 2, 3, 3, 3}
+	for attempt, want := range wants {
+		if got := node.pullRecoveryFanout(attempt+1, 7); got != want {
+			t.Fatalf("attempt %d fanout = %d, want %d", attempt+1, got, want)
+		}
+	}
 }
 
 func TestRemoteRootABAParticipationRecordsAgreementStart(t *testing.T) {

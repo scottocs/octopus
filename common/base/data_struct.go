@@ -127,6 +127,16 @@ func (s *Statistics) SetBroadcastEndTime(dataSN uint64, timestamp int64) {
 	s.BroadcastEndTimes[dataSN] = timestamp
 }
 
+// SetBroadcastEndTimeIfAbsent records the first locally verified broadcast
+// certificate. A later payload arrival must not move this phase boundary.
+func (s *Statistics) SetBroadcastEndTimeIfAbsent(dataSN uint64, timestamp int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.BroadcastEndTimes[dataSN]; !exists {
+		s.BroadcastEndTimes[dataSN] = timestamp
+	}
+}
+
 // SetAgreementStartTime sets the agreement start time for a block (only if not already set)
 func (s *Statistics) SetAgreementStartTime(dataSN uint64, timestamp int64) {
 	s.mu.Lock()

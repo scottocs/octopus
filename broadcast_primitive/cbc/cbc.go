@@ -1,11 +1,13 @@
 package cbc
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"errors"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/hashicorp/go-hclog"
 	"github.com/scottocs/octopus/broadcast_primitive/utils"
@@ -35,7 +37,26 @@ type CbcMsgType map[string]uint8
 type Decision struct {
 	DataSN   uint64
 	Data     []byte
+	DataHash []byte
 	FinalSig []byte
+}
+
+// Certificate is emitted as soon as a FINAL threshold signature is verified.
+// It intentionally does not require the proposal payload to be locally present.
+type Certificate struct {
+	DataSN   uint64
+	Proposer string
+	DataHash []byte
+	FinalSig []byte
+}
+
+// Diagnostics contains observation-only CBC counters. These values do not
+// participate in protocol decisions and are safe to export at benchmark end.
+type Diagnostics struct {
+	FinalBeforeValueCount    uint64
+	FinalBeforeValueWaitTime time.Duration
+	VALSendFailures          uint64
+	FINALSendFailures        uint64
 }
 
 type ConsistentBroadcaster struct {
@@ -66,15 +87,23 @@ type ConsistentBroadcaster struct {
 	echoFromSender map[uint64]map[string]map[string]bool // DataSN -> Proposer -> sender -> seen
 	valCache       map[uint64]map[string][]byte          // DataSN -> Proposer -> data
 	finalSent      map[uint64]map[string]bool            // proposer-only: whether FINAL was sent
+	certified      map[uint64]map[string]bool            // whether a valid FINAL certificate was emitted
 	delivered      map[uint64]map[string]bool            // whether delivered already
 	pendingFinal   map[uint64]map[string]*FINALMsg       // DataSN -> Proposer -> FINAL message (arrived before VAL)
+	pendingFinalAt map[uint64]map[string]time.Time       // first arrival time for a FINAL waiting on VAL
 	released       map[uint64]bool                       // delivered DataSNs whose message caches were discarded
+	diagnostics    Diagnostics
 
-	logger hclog.Logger
-	dataCh chan Decision
+	logger        hclog.Logger
+	dataCh        chan Decision
+	certificateCh chan Certificate
 }
 
 func (c *ConsistentBroadcaster) ReturnDataChan() chan Decision { return c.dataCh }
+
+// ReturnCertificateChan exposes verified FINAL certificates independently of
+// payload delivery. Consumers that only need complete values may ignore it.
+func (c *ConsistentBroadcaster) ReturnCertificateChan() chan Certificate { return c.certificateCh }
 
 // NewCBCer constructs a CBC instance.
 func NewCBCer(name, cbcName, addrWithPort string,
@@ -108,15 +137,18 @@ func NewCBCer(name, cbcName, addrWithPort string,
 		echoFromSender:     make(map[uint64]map[string]map[string]bool),
 		valCache:           make(map[uint64]map[string][]byte),
 		finalSent:          make(map[uint64]map[string]bool),
+		certified:          make(map[uint64]map[string]bool),
 		delivered:          make(map[uint64]map[string]bool),
 		pendingFinal:       make(map[uint64]map[string]*FINALMsg),
+		pendingFinalAt:     make(map[uint64]map[string]time.Time),
 		released:           make(map[uint64]bool),
 		logger: hclog.New(&hclog.LoggerOptions{
 			Name:   cbcName,
 			Output: hclog.DefaultOutput,
 			Level:  hclog.Level(logLevel),
 		}),
-		dataCh: make(chan Decision, n),
+		dataCh:        make(chan Decision, n),
+		certificateCh: make(chan Certificate, n),
 	}
 }
 
@@ -130,8 +162,17 @@ func (c *ConsistentBroadcaster) Release(dataSN uint64) {
 	delete(c.echoFromSender, dataSN)
 	delete(c.valCache, dataSN)
 	delete(c.finalSent, dataSN)
+	delete(c.certified, dataSN)
 	delete(c.delivered, dataSN)
 	delete(c.pendingFinal, dataSN)
+	delete(c.pendingFinalAt, dataSN)
+}
+
+// DiagnosticsSnapshot returns a consistent copy of observation-only counters.
+func (c *ConsistentBroadcaster) DiagnosticsSnapshot() Diagnostics {
+	c.lock.Lock()
+	defer c.lock.Unlock()
+	return c.diagnostics
 }
 
 // IsReleased reports whether a DataSN has already been delivered and pruned.
@@ -158,11 +199,17 @@ func (c *ConsistentBroadcaster) ensureMaps(sn uint64, proposer string) {
 	if _, ok := c.finalSent[sn]; !ok {
 		c.finalSent[sn] = make(map[string]bool)
 	}
+	if _, ok := c.certified[sn]; !ok {
+		c.certified[sn] = make(map[string]bool)
+	}
 	if _, ok := c.delivered[sn]; !ok {
 		c.delivered[sn] = make(map[string]bool)
 	}
 	if _, ok := c.pendingFinal[sn]; !ok {
 		c.pendingFinal[sn] = make(map[string]*FINALMsg)
+	}
+	if _, ok := c.pendingFinalAt[sn]; !ok {
+		c.pendingFinalAt[sn] = make(map[string]time.Time)
 	}
 }
 
@@ -173,13 +220,43 @@ func (c *ConsistentBroadcaster) quorum() int {
 }
 
 func (c *ConsistentBroadcaster) echoDigestBytes(proposer string, sn uint64, data []byte) ([]byte, error) {
+	return c.echoDigestFromHash(proposer, sn, utils.GenMsgHashSum(data))
+}
+
+func (c *ConsistentBroadcaster) echoDigestFromHash(proposer string, sn uint64, dataHash []byte) ([]byte, error) {
 	digest := EchoDigest{
 		Tag:      "ECHO",
 		Proposer: proposer,
 		DataSN:   sn,
-		DataHash: utils.GenMsgHashSum(data),
+		DataHash: dataHash,
 	}
 	return utils.EncodeBytes(digest)
+}
+
+// VerifyCertificate verifies that finalSig certifies dataHash for the given
+// proposer and DataSN. In simulation mode the cryptographic check is skipped.
+func (c *ConsistentBroadcaster) VerifyCertificate(proposer string, sn uint64, dataHash, finalSig []byte) error {
+	if len(dataHash) == 0 {
+		return errors.New("CBC certificate is missing its data hash")
+	}
+	if !c.useThresholdCrypto {
+		return nil
+	}
+	if len(finalSig) == 0 {
+		return errors.New("CBC certificate is missing its threshold signature")
+	}
+	digestBytes, err := c.echoDigestFromHash(proposer, sn, dataHash)
+	if err != nil {
+		return err
+	}
+	ok, err := sign.VerifyTS(c.tsPub, digestBytes, finalSig)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("invalid CBC threshold signature")
+	}
+	return nil
 }
 
 // BroadcastVALMsg: proposer sends (VAL, data) to all.
@@ -196,23 +273,8 @@ func (c *ConsistentBroadcaster) BroadcastVALMsg(priKey ed25519.PrivateKey, dataS
 		return err
 	}
 	sig := sign.SignEd25519(priKey, payload)
-	for name, addr := range c.clusterAddr {
-		_ = name // iteration order; not used here beyond building address
-		port := c.clusterPort[name]
-		target := addr + ":" + strconv.Itoa(port)
-		netConn, err := c.connPool.GetConn(target)
-		if err != nil {
-			continue
-		}
-		if err := conn.SendMsg(netConn, msgType, val, sig); err != nil {
-			_ = c.connPool.ReturnConn(netConn)
-			continue
-		}
-		if err := c.connPool.ReturnConn(netConn); err != nil {
-			continue
-		}
-	}
-	// cache own VAL in case FINAL assembly needs it
+	// Cache before sending. ECHOs can return while the sequential VAL fan-out is
+	// still in progress; the quorum-crossing ECHO must always see proposer data.
 	c.lock.Lock()
 	if c.released[dataSN] {
 		c.lock.Unlock()
@@ -221,6 +283,28 @@ func (c *ConsistentBroadcaster) BroadcastVALMsg(priKey ed25519.PrivateKey, dataS
 	c.ensureMaps(dataSN, c.name)
 	c.valCache[dataSN][c.name] = data
 	c.lock.Unlock()
+	for name, addr := range c.clusterAddr {
+		_ = name // iteration order; not used here beyond building address
+		port := c.clusterPort[name]
+		target := addr + ":" + strconv.Itoa(port)
+		netConn, err := c.connPool.GetConn(target)
+		if err != nil {
+			c.lock.Lock()
+			c.diagnostics.VALSendFailures++
+			c.lock.Unlock()
+			continue
+		}
+		if err := conn.SendMsg(netConn, msgType, val, sig); err != nil {
+			c.lock.Lock()
+			c.diagnostics.VALSendFailures++
+			c.lock.Unlock()
+			_ = c.connPool.ReturnConn(netConn)
+			continue
+		}
+		if err := c.connPool.ReturnConn(netConn); err != nil {
+			continue
+		}
+	}
 	return nil
 }
 
@@ -243,16 +327,23 @@ func (c *ConsistentBroadcaster) HandleCBCValMsg(priKey ed25519.PrivateKey, msg *
 	c.valCache[msg.DataSN][msg.Proposer] = msg.Data
 	// Check if there's a pending FINAL message for this data
 	pendingFinalMsg := c.pendingFinal[msg.DataSN][msg.Proposer]
+	pendingSince := c.pendingFinalAt[msg.DataSN][msg.Proposer]
 	if pendingFinalMsg != nil {
 		// Remove from pending
 		delete(c.pendingFinal[msg.DataSN], msg.Proposer)
+		delete(c.pendingFinalAt[msg.DataSN], msg.Proposer)
 	}
 	c.lock.Unlock()
+	if !pendingSince.IsZero() {
+		c.lock.Lock()
+		c.diagnostics.FinalBeforeValueWaitTime += time.Since(pendingSince)
+		c.lock.Unlock()
+	}
 
 	// If there was a pending FINAL message, process it now that we have the VAL data
 	if pendingFinalMsg != nil {
 		c.logger.Debug("processing pending FINAL after VAL received", "DataSN", msg.DataSN, "proposer", msg.Proposer)
-		go c.HandleCBCFinalMsg(pendingFinalMsg)
+		go c.HandleCBCFinalMsg(priKey, pendingFinalMsg)
 	}
 
 	// compute digest to sign
@@ -398,11 +489,28 @@ func (c *ConsistentBroadcaster) HandleCBCEchoMsg(priKey ed25519.PrivateKey, msg 
 }
 
 func (c *ConsistentBroadcaster) broadcastFINAL(priKey ed25519.PrivateKey, dataSN uint64, proposer string, data []byte, finalSig []byte) error {
+	return c.broadcastFINALCertificate(priKey, dataSN, proposer, utils.GenMsgHashSum(data), finalSig)
+}
+
+func (c *ConsistentBroadcaster) broadcastFINALCertificate(
+	priKey ed25519.PrivateKey,
+	dataSN uint64,
+	proposer string,
+	dataHash []byte,
+	finalSig []byte,
+) error {
 	msgType, ok := c.msgTypes["FINAL"]
 	if !ok {
 		return errors.New("type of 'FINAL' is not defined")
 	}
-	fin := FINALMsg{Cbcname: c.cbcName, Sender: c.name, Proposer: proposer, DataSN: dataSN, FinalSig: finalSig}
+	fin := FINALMsg{
+		Cbcname:  c.cbcName,
+		Sender:   c.name,
+		Proposer: proposer,
+		DataSN:   dataSN,
+		DataHash: append([]byte(nil), dataHash...),
+		FinalSig: finalSig,
+	}
 	payload, err := utils.EncodeBytes(fin)
 	if err != nil {
 		return err
@@ -413,10 +521,16 @@ func (c *ConsistentBroadcaster) broadcastFINAL(priKey ed25519.PrivateKey, dataSN
 		target := addr + ":" + strconv.Itoa(port)
 		netConn, err := c.connPool.GetConn(target)
 		if err != nil {
+			c.lock.Lock()
+			c.diagnostics.FINALSendFailures++
+			c.lock.Unlock()
 			continue
 		}
 		//c.logger.Debug(c.name, "sent FINAL to", name, "DataSN", dataSN)
 		if err := conn.SendMsg(netConn, msgType, fin, sig); err != nil {
+			c.lock.Lock()
+			c.diagnostics.FINALSendFailures++
+			c.lock.Unlock()
 			_ = c.connPool.ReturnConn(netConn)
 			continue
 		}
@@ -435,47 +549,71 @@ func (c *ConsistentBroadcaster) broadcastFINAL(priKey ed25519.PrivateKey, dataSN
 	return nil
 }
 
-// HandleCBCFinalMsg: upon receiving FINAL with a valid aggregated TS signature, deliver data.
-func (c *ConsistentBroadcaster) HandleCBCFinalMsg(msg *FINALMsg) error {
+// HandleCBCFinalMsg verifies and emits the FINAL certificate immediately. Full
+// payload delivery remains deferred until a matching VAL is locally available.
+func (c *ConsistentBroadcaster) HandleCBCFinalMsg(priKey ed25519.PrivateKey, msg *FINALMsg) error {
 	// Verify message belongs to this instance (compare prefix without node identifier)
 	msgNodeIdx := strings.LastIndex(msg.Cbcname, "-node")
 	myNodeIdx := strings.LastIndex(c.cbcName, "-node")
 	if msgNodeIdx == -1 || myNodeIdx == -1 || msg.Cbcname[:msgNodeIdx] != c.cbcName[:myNodeIdx] {
 		return nil // Silently ignore messages for other instances
 	}
+	if err := c.VerifyCertificate(msg.Proposer, msg.DataSN, msg.DataHash, msg.FinalSig); err != nil {
+		c.logger.Error("failed to verify FINAL threshold signature", "error", err)
+		return err
+	}
 
-	// Check if we have the VAL data first
 	c.lock.Lock()
 	if c.released[msg.DataSN] {
 		c.lock.Unlock()
 		return nil
 	}
 	c.ensureMaps(msg.DataSN, msg.Proposer)
+	emitCertificate := !c.certified[msg.DataSN][msg.Proposer]
+	if emitCertificate {
+		c.certified[msg.DataSN][msg.Proposer] = true
+	}
 	valData := c.valCache[msg.DataSN][msg.Proposer]
 	if valData == nil {
-		// VAL hasn't arrived yet, cache this FINAL message
 		c.logger.Debug("caching FINAL message until VAL arrives", "DataSN", msg.DataSN, "proposer", msg.Proposer)
+		if c.pendingFinal[msg.DataSN][msg.Proposer] == nil {
+			c.diagnostics.FinalBeforeValueCount++
+			c.pendingFinalAt[msg.DataSN][msg.Proposer] = time.Now()
+		}
 		c.pendingFinal[msg.DataSN][msg.Proposer] = msg
 		c.lock.Unlock()
+		if emitCertificate {
+			if msg.Sender != c.name {
+				if err := c.broadcastFINALCertificate(priKey, msg.DataSN, msg.Proposer, msg.DataHash, msg.FinalSig); err != nil {
+					c.logger.Error("failed to relay FINAL certificate", "error", err)
+				}
+			}
+			c.certificateCh <- Certificate{
+				DataSN:   msg.DataSN,
+				Proposer: msg.Proposer,
+				DataHash: append([]byte(nil), msg.DataHash...),
+				FinalSig: append([]byte(nil), msg.FinalSig...),
+			}
+		}
 		return nil
 	}
 	c.lock.Unlock()
-
-	// Compute digest for threshold signature verification
-	digestBytes, err := c.echoDigestBytes(msg.Proposer, msg.DataSN, valData)
-	if err != nil {
-		return err
-	}
-
-	// verify TS signature over the same digest
-	if c.useThresholdCrypto && msg.FinalSig != nil && digestBytes != nil {
-		ok, verr := sign.VerifyTS(c.tsPub, digestBytes, msg.FinalSig)
-		if verr != nil || !ok {
-			c.logger.Error("failed to verify FINAL threshold signature", "error", verr)
-			return errors.New("invalid FINAL threshold signature")
+	if emitCertificate {
+		if msg.Sender != c.name {
+			if err := c.broadcastFINALCertificate(priKey, msg.DataSN, msg.Proposer, msg.DataHash, msg.FinalSig); err != nil {
+				c.logger.Error("failed to relay FINAL certificate", "error", err)
+			}
+		}
+		c.certificateCh <- Certificate{
+			DataSN:   msg.DataSN,
+			Proposer: msg.Proposer,
+			DataHash: append([]byte(nil), msg.DataHash...),
+			FinalSig: append([]byte(nil), msg.FinalSig...),
 		}
 	}
-	// In simulation mode, skip verification
+	if !bytes.Equal(utils.GenMsgHashSum(valData), msg.DataHash) {
+		return errors.New("CBC VAL payload does not match the certified data hash")
+	}
 
 	c.lock.Lock()
 	if c.released[msg.DataSN] {
@@ -493,7 +631,12 @@ func (c *ConsistentBroadcaster) HandleCBCFinalMsg(msg *FINALMsg) error {
 	deliverData := c.valCache[msg.DataSN][msg.Proposer]
 	c.lock.Unlock()
 	// deliver
-	c.dataCh <- Decision{DataSN: msg.DataSN, Data: deliverData, FinalSig: msg.FinalSig}
+	c.dataCh <- Decision{
+		DataSN:   msg.DataSN,
+		Data:     deliverData,
+		DataHash: append([]byte(nil), msg.DataHash...),
+		FinalSig: append([]byte(nil), msg.FinalSig...),
+	}
 
 	c.logger.Debug("delivered data for", "DataSN", msg.DataSN, "proposer", msg.Proposer)
 

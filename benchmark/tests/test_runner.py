@@ -40,6 +40,7 @@ def test_connect_host_falls_back_to_same_region_private_route(tmp_path, monkeypa
         def __init__(self, address="gateway", gateway=None, **kwargs):
             self.address = address
             self.gateway = gateway
+            self.port = kwargs.get("port")
             self.closed = False
 
         def open(self):
@@ -54,7 +55,7 @@ def test_connect_host_falls_back_to_same_region_private_route(tmp_path, monkeypa
 
     settings = SimpleNamespace(
         runtime=SimpleNamespace(output_root=str(tmp_path), max_parallelism=8),
-        ssh=SimpleNamespace(user="root", connect_timeout_seconds=1),
+        ssh=SimpleNamespace(user="root", port=443, connect_timeout_seconds=1),
     )
     gateway_host = CloudHost(
         0, "region-0", "Region 0", "zone-0", "i-0",
@@ -71,6 +72,7 @@ def test_connect_host_falls_back_to_same_region_private_route(tmp_path, monkeypa
     connection = runner._connect_host(target_host, object(), timeout_seconds=10)
 
     assert connection.address == "10.0.0.11"
+    assert connection.port == 443
     assert connection.gateway is runner.connections[0]
     assert runner.connections[1] is connection
     assert runner.remote_homes[1] == "/root"
@@ -81,6 +83,7 @@ def test_connect_host_falls_back_to_authorized_cross_region_gateway(tmp_path, mo
         def __init__(self, address="gateway", gateway=None, **kwargs):
             self.address = address
             self.gateway = gateway
+            self.port = kwargs.get("port")
 
         def open(self):
             if self.address == "198.51.100.11" and self.gateway is None:
@@ -94,7 +97,7 @@ def test_connect_host_falls_back_to_authorized_cross_region_gateway(tmp_path, mo
 
     settings = SimpleNamespace(
         runtime=SimpleNamespace(output_root=str(tmp_path), max_parallelism=8),
-        ssh=SimpleNamespace(user="root", connect_timeout_seconds=1),
+        ssh=SimpleNamespace(user="root", port=443, connect_timeout_seconds=1),
     )
     gateway_host = CloudHost(
         1, "region-a", "Region A", "zone-a", "i-1",
@@ -111,6 +114,7 @@ def test_connect_host_falls_back_to_authorized_cross_region_gateway(tmp_path, mo
     connection = runner._connect_host(target_host, object(), timeout_seconds=10)
 
     assert connection.address == target_host.ssh_ip
+    assert connection.port == 443
     assert connection.gateway is runner.connections[1]
     assert runner.connections[3] is connection
 

@@ -42,7 +42,7 @@ func (n *Node) HandleMsgLoop() {
 		case VCBCFinalTag:
 			if m, ok := msgWithSig.Msg.(cbc.FINALMsg); ok {
 				slot := m.DataSN / uint64(n.NodeNum)
-				go n.getOrCreateVCBCInstance(slot).HandleCBCFinalMsg(&m)
+				go n.getOrCreateVCBCInstance(slot).HandleCBCFinalMsg(n.PrivateKey, &m)
 			}
 		case ABA_BVALTag:
 			if m, ok := msgWithSig.Msg.(aba.BVALMsg); ok {

@@ -88,7 +88,7 @@ func (h *cbcTestHarness) startDispatcher(nodeIdx int) {
 		},
 		cbcFINALTag: func(m interface{}) {
 			if msg, ok := m.(FINALMsg); ok {
-				_ = cbcer.HandleCBCFinalMsg(&msg)
+				_ = cbcer.HandleCBCFinalMsg(pri, &msg)
 			}
 		},
 	}
@@ -292,6 +292,7 @@ func TestCBCReleaseDropsStateAndRejectsLateMessages(t *testing.T) {
 	c.echoFromSender[dataSN]["node0"]["node1"] = true
 	c.valCache[dataSN]["node0"] = []byte("payload")
 	c.finalSent[dataSN]["node0"] = true
+	c.certified[dataSN]["node0"] = true
 	c.delivered[dataSN]["node0"] = true
 	c.pendingFinal[dataSN]["node0"] = &FINALMsg{DataSN: dataSN}
 	c.lock.Unlock()
@@ -314,6 +315,9 @@ func TestCBCReleaseDropsStateAndRejectsLateMessages(t *testing.T) {
 	if _, ok := c.finalSent[dataSN]; ok {
 		t.Fatal("FINAL state survived release")
 	}
+	if _, ok := c.certified[dataSN]; ok {
+		t.Fatal("certificate state survived release")
+	}
 	if _, ok := c.delivered[dataSN]; ok {
 		t.Fatal("delivery state survived release")
 	}
@@ -326,8 +330,15 @@ func TestCBCReleaseDropsStateAndRejectsLateMessages(t *testing.T) {
 	if err := c.HandleCBCValMsg(nil, lateVAL); err != nil {
 		t.Fatalf("late VAL returned error: %v", err)
 	}
-	lateFINAL := &FINALMsg{Cbcname: c.cbcName, Proposer: "node0", DataSN: dataSN}
-	if err := c.HandleCBCFinalMsg(lateFINAL); err != nil {
+	lateFINAL := &FINALMsg{
+		Cbcname:  c.cbcName,
+		Sender:   "node0",
+		Proposer: "node0",
+		DataSN:   dataSN,
+		DataHash: utils.GenMsgHashSum([]byte("late")),
+		FinalSig: []byte("dummy"),
+	}
+	if err := c.HandleCBCFinalMsg(nil, lateFINAL); err != nil {
 		t.Fatalf("late FINAL returned error: %v", err)
 	}
 
@@ -338,5 +349,54 @@ func TestCBCReleaseDropsStateAndRejectsLateMessages(t *testing.T) {
 	}
 	if _, ok := c.pendingFinal[dataSN]; ok {
 		t.Fatal("late FINAL recreated released state")
+	}
+}
+
+func TestCBCFinalEmitsCertificateBeforeMatchingPayload(t *testing.T) {
+	const dataSN = uint64(9)
+	payload := []byte("certified payload")
+	c := NewCBCer(
+		"node1", "Octopus-r2-cbc-node1", "", nil, nil, nil, nil, nil,
+		1, 4, 3, 3, nil, nil, false,
+	)
+	final := &FINALMsg{
+		Cbcname:  c.cbcName,
+		Sender:   "node0",
+		Proposer: "node0",
+		DataSN:   dataSN,
+		DataHash: utils.GenMsgHashSum(payload),
+		FinalSig: []byte("dummy"),
+	}
+	if err := c.HandleCBCFinalMsg(nil, final); err != nil {
+		t.Fatalf("handle FINAL before VAL: %v", err)
+	}
+	select {
+	case cert := <-c.ReturnCertificateChan():
+		if cert.DataSN != dataSN || !bytes.Equal(cert.DataHash, final.DataHash) {
+			t.Fatalf("unexpected certificate: %+v", cert)
+		}
+	default:
+		t.Fatal("certificate was not emitted before the payload")
+	}
+	select {
+	case <-c.ReturnDataChan():
+		t.Fatal("payload was delivered before VAL arrived")
+	default:
+	}
+
+	c.lock.Lock()
+	c.ensureMaps(dataSN, "node0")
+	c.valCache[dataSN]["node0"] = payload
+	c.lock.Unlock()
+	if err := c.HandleCBCFinalMsg(nil, final); err != nil {
+		t.Fatalf("handle FINAL after VAL: %v", err)
+	}
+	select {
+	case decision := <-c.ReturnDataChan():
+		if !bytes.Equal(decision.Data, payload) {
+			t.Fatalf("delivered payload = %q, want %q", decision.Data, payload)
+		}
+	default:
+		t.Fatal("matching payload was not delivered")
 	}
 }

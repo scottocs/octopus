@@ -1,5 +1,10 @@
+import base64
 import json
 from datetime import datetime, timezone
+
+
+CONTROL_PLANE_CONNECT_TIMEOUT_MS = 30_000
+CONTROL_PLANE_READ_TIMEOUT_MS = 60_000
 
 
 class AliyunSdkError(RuntimeError):
@@ -47,8 +52,8 @@ class RegionalEcsApi:
                 credential=credential,
                 region_id=region_id,
                 endpoint=f"ecs.{region_id}.aliyuncs.com",
-                connect_timeout=10_000,
-                read_timeout=30_000,
+                connect_timeout=CONTROL_PLANE_CONNECT_TIMEOUT_MS,
+                read_timeout=CONTROL_PLANE_READ_TIMEOUT_MS,
             )
             client = EcsClient(config)
         self.client = client
@@ -130,7 +135,16 @@ class RegionalEcsApi:
                     return status.lower() not in {"soldout", "unavailable"}, status
         return False, "instance type not listed in requested zone"
 
-    def run_instances(self, region, settings, ssh_key_name, campaign_id, tags, amount=1):
+    def run_instances(
+        self,
+        region,
+        settings,
+        ssh_key_name,
+        campaign_id,
+        tags,
+        amount=1,
+        ssh_port=22,
+    ):
         models = self._models()
         image_id = self.resolve_image(
             region.image_id, settings.image_name_pattern, settings.type
@@ -169,6 +183,20 @@ class RegionalEcsApi:
             tag=request_tags,
             http_tokens="required",
         )
+        if int(ssh_port) != 22:
+            user_data = f"""#!/bin/sh
+set -eu
+install -d -m 0755 /etc/ssh/sshd_config.d
+cat > /etc/ssh/sshd_config.d/99-octopus-benchmark-port.conf <<'EOF'
+Port 22
+Port {int(ssh_port)}
+EOF
+/usr/sbin/sshd -t
+systemctl restart ssh.service || systemctl restart sshd.service
+"""
+            kwargs["user_data"] = base64.b64encode(
+                user_data.encode("utf-8")
+            ).decode("ascii")
         if settings.spot_strategy and settings.spot_strategy != "NoSpot":
             kwargs["spot_strategy"] = settings.spot_strategy
             kwargs["spot_duration"] = settings.spot_duration
@@ -277,16 +305,20 @@ class RegionalEcsApi:
             "-1/-1", campaign_id, "probe"
         )
 
-    def authorize_admin_ssh(self, security_group_id, source_ip, campaign_id):
+    def authorize_admin_ssh(
+        self, security_group_id, source_ip, campaign_id, ssh_port=22
+    ):
         self._change_peer_rule(
             "authorize", security_group_id, source_ip, "tcp",
-            "22/22", campaign_id, "admin-ssh"
+            f"{int(ssh_port)}/{int(ssh_port)}", campaign_id, "admin-ssh"
         )
 
-    def revoke_admin_ssh(self, security_group_id, source_ip, campaign_id):
+    def revoke_admin_ssh(
+        self, security_group_id, source_ip, campaign_id, ssh_port=22
+    ):
         self._change_peer_rule(
             "revoke", security_group_id, source_ip, "tcp",
-            "22/22", campaign_id, "admin-ssh"
+            f"{int(ssh_port)}/{int(ssh_port)}", campaign_id, "admin-ssh"
         )
 
     def _change_peer_rule(

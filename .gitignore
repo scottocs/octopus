@@ -37,6 +37,8 @@ go.work.sum
 /*.png
 benchmark/*.yaml
 /benchmark/settings.aliyun.json
+/benchmark/aliyun.txt
+/benchmark/AccessKey.csv
 /benchmark/stats
 octopus-node
 /benchmark/results

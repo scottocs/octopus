@@ -13,8 +13,12 @@ class FakeRegionalApi:
         self.deleted = []
         self.authorized = []
         self.revoked = []
+        self.ssh_ports = []
 
-    def run_instances(self, region, settings, ssh_key_name, campaign_id, tags, amount):
+    def run_instances(
+        self, region, settings, ssh_key_name, campaign_id, tags, amount, ssh_port
+    ):
+        self.ssh_ports.append(ssh_port)
         if self.region_id == "region-a":
             time.sleep(0.03)
         self.instances = [f"i-{self.region_id}-{index}" for index in range(amount)]
@@ -55,11 +59,15 @@ class FakeRegionalApi:
     def revoke_probe(self, security_group_id, source_ip, campaign_id):
         self.revoked.append(("probe", security_group_id, source_ip, campaign_id))
 
-    def authorize_admin_ssh(self, security_group_id, source_ip, campaign_id):
-        self.authorized.append(("admin-ssh", security_group_id, source_ip, campaign_id))
+    def authorize_admin_ssh(self, security_group_id, source_ip, campaign_id, ssh_port):
+        self.authorized.append(
+            ("admin-ssh", security_group_id, source_ip, campaign_id, ssh_port)
+        )
 
-    def revoke_admin_ssh(self, security_group_id, source_ip, campaign_id):
-        self.revoked.append(("admin-ssh", security_group_id, source_ip, campaign_id))
+    def revoke_admin_ssh(self, security_group_id, source_ip, campaign_id, ssh_port):
+        self.revoked.append(
+            ("admin-ssh", security_group_id, source_ip, campaign_id, ssh_port)
+        )
 
 
 def _settings(tmp_path):
@@ -70,6 +78,7 @@ def _settings(tmp_path):
             "key_name": "key",
             "key_path": str(key),
             "controller_cidr": "203.0.113.1/32",
+            "port": 443,
         },
         "instance": {
             "type": "ecs.c7.large",
@@ -103,6 +112,14 @@ def test_parallel_creation_keeps_configured_region_order(tmp_path):
     assert [item["region_id"] for item in creation] == ["region-a", "region-b"]
     assert len(apis["region-a"].authorized) == 6
     assert len(apis["region-b"].authorized) == 6
+    assert apis["region-a"].ssh_ports == [443]
+    assert apis["region-b"].ssh_ports == [443]
+    assert all(
+        item[-1] == 443
+        for api in apis.values()
+        for item in api.authorized
+        if item[0] == "admin-ssh"
+    )
 
 
 def test_sparse_creation_preserves_logical_node_ids(tmp_path):

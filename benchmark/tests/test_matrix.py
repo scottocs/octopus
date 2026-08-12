@@ -8,6 +8,8 @@ MATRIX = "experiments/wan8-scale-v2.json"
 N32_COMPLETION_MATRIX = "experiments/wan8-n32-completion-v1.json"
 N32_RESUME_MATRIX = "experiments/wan8-n32-resume-v2.json"
 N32_REMAINING_R50_MATRIX = "experiments/wan8-n32-remaining-r50-v1.json"
+READY_DIAGNOSTIC_MATRIX = "experiments/wan8-octopus-ready-diagnostic-r100-v1.json"
+READY_FIX_MATRIX = "experiments/wan8-octopus-ready-fix-r100-v1.json"
 
 
 def test_scale_matrix_has_expected_scope_and_budget_envelope():
@@ -179,3 +181,43 @@ def test_n32_remaining_r50_matrix_contains_only_the_16_missing_points():
     assert {
         case["batch_size"] for case in alea if case["faults"] == 10
     } == {200, 400, 600, 800, 1000, 1200}
+
+
+def test_ready_diagnostic_matrix_uses_round_100_and_scoped_parameter_variants():
+    matrix = ExperimentMatrix.load(READY_DIAGNOSTIC_MATRIX)
+    n8, n16 = matrix.campaigns
+
+    assert {case["round"] for campaign in matrix.campaigns for case in campaign.cases} == {100}
+    assert n8.node_count == 8
+    assert n16.node_count == 16
+    assert {
+        (case["aba_row_threshold"], case["producer_space"])
+        for case in n8.cases
+        if case["protocol"] == "octopus" and not case["octopus_root_only_best_case"]
+    } == {(5, 15), (10, 20), (10, 30)}
+    assert {
+        (case["aba_row_threshold"], case["producer_space"])
+        for case in n16.cases
+        if case["protocol"] == "octopus" and not case["octopus_root_only_best_case"]
+    } == {(10, 20), (10, 30)}
+
+
+def test_ready_fix_matrix_keeps_10_30_and_covers_both_fault_modes():
+    matrix = ExperimentMatrix.load(READY_FIX_MATRIX)
+    assert [campaign.node_count for campaign in matrix.campaigns] == [8, 8, 16, 16]
+    assert {case["round"] for campaign in matrix.campaigns for case in campaign.cases} == {100}
+    assert {
+        (case["aba_row_threshold"], case["producer_space"])
+        for campaign in matrix.campaigns
+        for case in campaign.cases
+    } == {(10, 30)}
+    assert {
+        (campaign.node_count, case["faults"], tuple(case["faulty_nodes"]))
+        for campaign in matrix.campaigns
+        for case in campaign.cases
+    } == {
+        (8, 0, ()),
+        (8, 2, (0, 4)),
+        (16, 0, ()),
+        (16, 5, (0, 1, 2, 4, 6)),
+    }

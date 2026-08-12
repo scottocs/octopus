@@ -161,7 +161,16 @@ class WanRunner:
                 connection = Connection(
                     address,
                     user=self.settings.ssh.user,
-                    connect_kwargs={"pkey": key},
+                    port=self.settings.ssh.port,
+                    connect_kwargs={
+                        "pkey": key,
+                        # Paramiko's socket timeout does not bound the SSH
+                        # banner or authentication phases.  A reachable but
+                        # unhealthy public endpoint must time out so the WAN
+                        # runner can fall back to an authorized ECS gateway.
+                        "banner_timeout": self.settings.ssh.connect_timeout_seconds,
+                        "auth_timeout": self.settings.ssh.connect_timeout_seconds,
+                    },
                     connect_timeout=self.settings.ssh.connect_timeout_seconds,
                     gateway=gateway,
                 )

@@ -26,7 +26,7 @@ type EchoDigest struct {
 	Tag      string // "ECHO"
 	Proposer string
 	DataSN   uint64
-	DataHash     []byte
+	DataHash []byte
 }
 
 // (ECHO, m, σ)
@@ -44,5 +44,6 @@ type FINALMsg struct {
 	Sender   string
 	Proposer string
 	DataSN   uint64
+	DataHash []byte // hash covered by FinalSig; permits certificate verification before VAL
 	FinalSig []byte // aggregated TS signature over EchoDigest
 }

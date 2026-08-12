@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/scottocs/octopus/broadcast_primitive/aba"
@@ -15,6 +16,17 @@ import (
 
 const rootOnlyMaxActiveConnsPerTarget = 4
 
+type octopusDiagnostics struct {
+	rootInputTrue       atomic.Uint64
+	rootInputFalse      atomic.Uint64
+	rootDecisionFalse   atomic.Uint64
+	rowABAStarts        atomic.Uint64
+	refinementABAStarts atomic.Uint64
+	dqcBlocks           atomic.Uint64
+	missingAfterTrue    atomic.Uint64
+	pullAttempts        atomic.Uint64
+}
+
 type Node struct {
 	*base.BaseNode // Embedded base node with common fields
 
@@ -24,6 +36,7 @@ type Node struct {
 
 	ledger                     *Ledger
 	pendingBlocks              map[uint64]map[uint64]*Block // map from block height k to proposer i to block
+	rqcDigests                 map[uint64][]byte            // verified CBC payload hash by dataSN
 	resolvedBlocks             map[uint64]uint8             // decided status by dataSN, pending ordered delivery
 	consumerView               uint64                       // length of the consecutively delivered dataSN prefix
 	blockSend                  map[uint64]map[uint64]bool   // mark whether have sent pending block at height k from proposer i
@@ -32,6 +45,8 @@ type Node struct {
 	producerBroadcastLimit     uint64                       // exclusive height admitted by ordered delivery
 	payloadRetention           uint64                       // recent committed columns retained for PULL
 	pullRecoveries             map[uint64]bool              // active PULL retry loops keyed by dataSN
+	pullPreferredPeers         map[uint64]string            // last successful responder by proposer ID
+	bulkPacer                  *bulkEgressPacer             // Octopus-only VAL egress pacing
 
 	roundNumber uint64 // the number of rounds the protocol will run
 
@@ -54,6 +69,7 @@ type Node struct {
 	abaListeners    map[uint64]bool            // track if listener is started
 	abaStarted      map[uint64]bool            // track blocks whose root batch ABA has been started
 	agreementRanges map[aba.ABAInstanceID]bool // timing initialized once per ABA range
+	diagnostics     octopusDiagnostics
 }
 
 func NewNode(conf *config.Config, producerSpace uint64) *Node {
@@ -101,6 +117,7 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 	// Initialize protocol-specific fields
 	n.ledger = base.NewCommonLedger()
 	n.pendingBlocks = make(map[uint64]map[uint64]*Block)
+	n.rqcDigests = make(map[uint64][]byte)
 	n.resolvedBlocks = make(map[uint64]uint8)
 	n.consumerView = 0
 	n.blockSend = make(map[uint64]map[uint64]bool)
@@ -114,6 +131,8 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 		n.payloadRetention = 1
 	}
 	n.pullRecoveries = make(map[uint64]bool)
+	n.pullPreferredPeers = make(map[uint64]string)
+	n.bulkPacer = newBulkEgressPacer(octopusBulkEgressMbps, n.octopusPacerPhase())
 
 	n.nextHeight = make(chan uint64, 1)
 
@@ -259,6 +278,31 @@ func (n *Node) calculateAndLogStatistics() {
 	}
 	n.Logger.Info(fmt.Sprintf("ABA Instance count: %d", n.abaInstanceNum))
 	n.Logger.Info(fmt.Sprintf("DQC rate: %.2f%% (%d/%d)", dqcRate, dqcNum, resolvedNum))
+
+	var cbcDiagnostics cbc.Diagnostics
+	n.cbcLock.RLock()
+	for _, inst := range n.cbcInstances {
+		snapshot := inst.DiagnosticsSnapshot()
+		cbcDiagnostics.FinalBeforeValueCount += snapshot.FinalBeforeValueCount
+		cbcDiagnostics.FinalBeforeValueWaitTime += snapshot.FinalBeforeValueWaitTime
+		cbcDiagnostics.VALSendFailures += snapshot.VALSendFailures
+		cbcDiagnostics.FINALSendFailures += snapshot.FINALSendFailures
+	}
+	n.cbcLock.RUnlock()
+	n.Logger.Info("Octopus diagnostics",
+		"rootInputTrue", n.diagnostics.rootInputTrue.Load(),
+		"rootInputFalse", n.diagnostics.rootInputFalse.Load(),
+		"rootDecisionFalse", n.diagnostics.rootDecisionFalse.Load(),
+		"rowABAStarts", n.diagnostics.rowABAStarts.Load(),
+		"refinementABAStarts", n.diagnostics.refinementABAStarts.Load(),
+		"dqcBlocks", n.diagnostics.dqcBlocks.Load(),
+		"missingAfterTrue", n.diagnostics.missingAfterTrue.Load(),
+		"pullAttempts", n.diagnostics.pullAttempts.Load(),
+		"cbcFinalBeforeVAL", cbcDiagnostics.FinalBeforeValueCount,
+		"cbcFinalBeforeVALWaitMs", float64(cbcDiagnostics.FinalBeforeValueWaitTime)/float64(time.Millisecond),
+		"cbcVALSendFailures", cbcDiagnostics.VALSendFailures,
+		"cbcFINALSendFailures", cbcDiagnostics.FINALSendFailures,
+	)
 }
 
 // NewBlock creates a new block for the given height and proposer index
@@ -304,7 +348,7 @@ func (n *Node) receiveBlock(height uint64, block *Block) {
 	if block.Timestamp > 0 {
 		n.stats.SetBroadcastStartTime(dataSN, block.Timestamp)
 	}
-	n.stats.SetBroadcastEndTime(dataSN, time.Now().UnixNano())
+	n.stats.SetBroadcastEndTimeIfAbsent(dataSN, time.Now().UnixNano())
 
 	// An ABA true decision may arrive before this node has the certified
 	// payload. Preserve ordered delivery until CBC or PULL supplies the real
@@ -458,9 +502,26 @@ func (n *Node) getOrCreateABAInstance(abaKey uint64) *aba.AsynchronousBinaryAgre
 // startCBCListener starts listening to CBC output for a specific block height
 func (n *Node) startCBCListener(height uint64, cbcInst *cbc.ConsistentBroadcaster) {
 	cbcDataCh := cbcInst.ReturnDataChan()
-	for data := range cbcDataCh {
-		cbcInst.Release(data.DataSN)
-		n.onCBCDelivered(data)
+	cbcCertificateCh := cbcInst.ReturnCertificateChan()
+	for {
+		select {
+		case cert, ok := <-cbcCertificateCh:
+			if !ok {
+				cbcCertificateCh = nil
+				continue
+			}
+			n.onCBCCertified(cert)
+		case data, ok := <-cbcDataCh:
+			if !ok {
+				cbcDataCh = nil
+				continue
+			}
+			n.onCBCDelivered(data)
+			cbcInst.Release(data.DataSN)
+		}
+		if cbcDataCh == nil && cbcCertificateCh == nil {
+			return
+		}
 	}
 }
 

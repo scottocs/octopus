@@ -1,3 +1,4 @@
+import base64
 from types import SimpleNamespace
 
 from aliyun.client import RegionalEcsApi
@@ -96,6 +97,33 @@ def test_run_instances_uses_postpaid_100_mbps_and_auto_release():
     assert fake.run_request.internet_max_bandwidth_out == 100
     assert fake.run_request.system_disk.size == "20"
     assert fake.run_request.auto_release_time == release_time
+    assert fake.run_request.user_data is None
+
+
+def test_run_instances_bootstraps_nonstandard_ssh_port():
+    fake = FakeEcsClient()
+    api = RegionalEcsApi("us-east-1", client=fake)
+    region = RegionSettings(
+        id="us-east-1",
+        name="Virginia",
+        zone_id="us-east-1a",
+        v_switch_id="vsw-test",
+        security_group_id="sg-test",
+    )
+
+    api.run_instances(
+        region,
+        _instance_settings(),
+        "octopus-key",
+        "campaign-443",
+        {"Project": "octopus", "Campaign": "campaign-443"},
+        ssh_port=443,
+    )
+
+    user_data = base64.b64decode(fake.run_request.user_data).decode("utf-8")
+    assert user_data.startswith("#!/bin/sh\n")
+    assert "Port 22\nPort 443\n" in user_data
+    assert "/usr/sbin/sshd -t" in user_data
 
 
 def test_peer_rules_cover_tcp_and_icmp():
@@ -108,6 +136,15 @@ def test_peer_rules_cover_tcp_and_icmp():
         ("icmp", "-1/-1"),
     ]
     assert all(request.source_cidr_ip == "198.51.100.9/32" for _, request in fake.rules)
+
+
+def test_admin_ssh_rule_uses_requested_port():
+    fake = FakeEcsClient()
+    api = RegionalEcsApi("us-east-1", client=fake)
+
+    api.authorize_admin_ssh("sg-test", "198.51.100.9", "campaign-1", 443)
+
+    assert fake.rules[0][1].port_range == "443/443"
 
 
 def test_revoke_treats_rule_not_exist_as_idempotent_success():

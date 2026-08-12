@@ -160,6 +160,8 @@ class ExperimentMatrix:
         campaign_id = str(item.get("id") or "").strip()
         if not campaign_id:
             raise MatrixError("campaign id is required")
+        stage = str(item.get("stage") or campaign_id)
+        diagnostic_stage = stage.startswith("diagnostic")
         order_seed = int(item.get("order_seed", 0))
         cases = []
         seen_names = set()
@@ -194,7 +196,7 @@ class ExperimentMatrix:
             for variant in variants:
                 threshold = int(variant.get("aba_row_threshold", 0))
                 producer_space = int(variant.get("producer_space", 0))
-                if threshold != 10 or producer_space != 30:
+                if not diagnostic_stage and (threshold != 10 or producer_space != 30):
                     raise MatrixError(
                         "paper matrix fixes Octopus aba_row_threshold=10 and producer_space=30"
                     )
@@ -278,7 +280,7 @@ class ExperimentMatrix:
         random.Random(order_seed).shuffle(cases)
         return MatrixCampaign(
             id=campaign_id,
-            stage=str(item.get("stage") or campaign_id),
+            stage=stage,
             replicate=int(item.get("replicate", 0)),
             purpose=str(item.get("purpose") or ""),
             requires=tuple(str(value) for value in item.get("requires") or []),

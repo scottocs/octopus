@@ -124,6 +124,7 @@ class AliyunInstanceManager:
                 campaign_id=campaign_id,
                 tags=self._tags(campaign_id),
                 amount=len(node_ids),
+                ssh_port=self.settings.ssh.port,
             )
             record = {
                 "instance_ids": sorted(ids),
@@ -349,6 +350,7 @@ class AliyunInstanceManager:
                     security_groups[region_id],
                     source_ip,
                     campaign_id,
+                    self.settings.ssh.port,
                 )
             return {
                 "region_id": region_id,

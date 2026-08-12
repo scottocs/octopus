@@ -1,6 +1,10 @@
 import json
 
-from aliyun.foundation import AliyunFoundationManager, FoundationResult
+from aliyun.foundation import (
+    AliyunFoundationManager,
+    FoundationResult,
+    RegionalFoundationApi,
+)
 from aliyun.settings import AliyunSettings, WAN8_REGIONS
 
 
@@ -24,6 +28,26 @@ class FakeFoundationApi:
         )
 
 
+def test_foundation_ssh_rule_uses_requested_port():
+    class FakeEcsClient:
+        def __init__(self):
+            self.request = None
+
+        def authorize_security_group(self, request):
+            self.request = request
+
+    fake = FakeEcsClient()
+    api = RegionalFoundationApi(
+        "us-east-1", ecs_client=fake, vpc_client=object()
+    )
+
+    api._ensure_ssh_rule("sg-test", "203.0.113.10/32", 443)
+
+    assert fake.request.port_range == "443/443"
+    assert fake.request.description == "octopus:foundation:ssh:443"
+    assert "443" in fake.request.client_token
+
+
 def test_bootstrap_runs_all_regions_and_updates_settings(tmp_path):
     FakeFoundationApi.calls = []
     private_key = tmp_path / "id_ed25519"
@@ -41,6 +65,7 @@ def test_bootstrap_runs_all_regions_and_updates_settings(tmp_path):
             "key_name": "octopus-bench",
             "key_path": str(private_key),
             "controller_cidr": "203.0.113.10/32",
+            "port": 443,
         },
         "instance": {
             "type": "ecs.c7.large",
@@ -73,4 +98,5 @@ def test_bootstrap_runs_all_regions_and_updates_settings(tmp_path):
     calls = {region_id: kwargs for region_id, _, kwargs in FakeFoundationApi.calls}
     assert calls["us-east-1"]["vpc_cidr"] == "10.80.0.0/16"
     assert calls["ap-southeast-5"]["vpc_cidr"] == "10.87.0.0/16"
+    assert all(kwargs["ssh_port"] == 443 for kwargs in calls.values())
     AliyunSettings.load(filename, require_complete=True)

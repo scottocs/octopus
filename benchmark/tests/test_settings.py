@@ -14,6 +14,7 @@ def _settings(key_path):
             "key_name": "octopus-bench",
             "key_path": str(key_path),
             "controller_cidr": "203.0.113.10/32",
+            "port": 443,
         },
         "instance": {
             "type": "ecs.c7.large",
@@ -48,6 +49,7 @@ def test_load_complete_wan8_settings(tmp_path):
     assert [region.id for region in settings.regions] == [item[0] for item in WAN8_REGIONS]
     assert settings.instance.internet_max_bandwidth_out_mbps == 100
     assert settings.instance.charge_type == "PostPaid"
+    assert settings.ssh.port == 443
 
 
 def test_rejects_100_megabytes_per_second_configuration(tmp_path):
@@ -59,6 +61,30 @@ def test_rejects_100_megabytes_per_second_configuration(tmp_path):
     filename.write_text(json.dumps(raw), encoding="utf-8")
 
     with pytest.raises(SettingsError, match="exactly 100 Mbps"):
+        AliyunSettings.load(filename)
+
+
+def test_rejects_invalid_ssh_port(tmp_path):
+    key = tmp_path / "id_rsa"
+    key.write_text("test-only", encoding="utf-8")
+    raw = _settings(key)
+    raw["ssh"]["port"] = 0
+    filename = tmp_path / "settings.json"
+    filename.write_text(json.dumps(raw), encoding="utf-8")
+
+    with pytest.raises(SettingsError, match="ssh.port"):
+        AliyunSettings.load(filename)
+
+
+def test_rejects_ssh_port_conflicting_with_p2p_port(tmp_path):
+    key = tmp_path / "id_rsa"
+    key.write_text("test-only", encoding="utf-8")
+    raw = _settings(key)
+    raw["ssh"]["port"] = raw["p2p_port"]
+    filename = tmp_path / "settings.json"
+    filename.write_text(json.dumps(raw), encoding="utf-8")
+
+    with pytest.raises(SettingsError, match="must be different"):
         AliyunSettings.load(filename)
 
 

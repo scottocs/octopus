@@ -38,6 +38,7 @@ type PullResponseMsg struct {
 	Epoch        uint64 // block height k (epoch)
 	ResponseType uint8  // RQC or DQC
 	BlockData    []byte // encoded Block (nil if DQC)
+	DataHash     []byte // hash of the original CBC proposal payload
 	RQC          []byte // RQC signature (if ResponseType is RQC)
 }
 

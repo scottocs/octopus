@@ -1,3 +1,5 @@
+import csv
+import io
 import json
 import os
 import re
@@ -24,17 +26,33 @@ def load_access_key_file(filename):
     try:
         document = json.loads(raw)
     except json.JSONDecodeError:
-        for line in raw.splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            match = re.match(
-                r"^([A-Za-z0-9 _-]+?)(?:\s*[:=]\s*|\s+)(\S+)\s*$",
-                line,
-            )
-            if not match:
-                raise CredentialFileError("unsupported credentials file format")
-            values[_normalized_key(match.group(1))] = match.group(2)
+        reader = csv.DictReader(io.StringIO(raw))
+        fieldnames = reader.fieldnames or []
+        normalized_fields = {_normalized_key(name) for name in fieldnames}
+        if {"accesskeyid", "accesskeysecret"}.issubset(normalized_fields):
+            rows = list(reader)
+            if len(rows) != 1:
+                raise CredentialFileError(
+                    "credentials CSV must contain exactly one access key"
+                )
+            values = {
+                _normalized_key(key): str(value)
+                for key, value in rows[0].items()
+                if key is not None and value is not None
+            }
+        else:
+            values = {}
+            for line in raw.splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                match = re.match(
+                    r"^([A-Za-z0-9 _-]+?)(?:\s*[:=]\s*|\s+)(\S+)\s*$",
+                    line,
+                )
+                if not match:
+                    raise CredentialFileError("unsupported credentials file format")
+                values[_normalized_key(match.group(1))] = match.group(2)
     else:
         if not isinstance(document, dict):
             raise CredentialFileError("credentials JSON must be an object")

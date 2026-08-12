@@ -4,7 +4,13 @@ import tempfile
 import time
 from dataclasses import dataclass
 
-from .client import AliyunSdkError, RegionalEcsApi, _error_text
+from .client import (
+    CONTROL_PLANE_CONNECT_TIMEOUT_MS,
+    CONTROL_PLANE_READ_TIMEOUT_MS,
+    AliyunSdkError,
+    RegionalEcsApi,
+    _error_text,
+)
 from .credentials import load_access_key_file
 from .parallel import parallel_map
 
@@ -68,8 +74,8 @@ class RegionalFoundationApi:
                         credential=credential,
                         region_id=region_id,
                         endpoint=f"ecs.{region_id}.aliyuncs.com",
-                        connect_timeout=10_000,
-                        read_timeout=30_000,
+                        connect_timeout=CONTROL_PLANE_CONNECT_TIMEOUT_MS,
+                        read_timeout=CONTROL_PLANE_READ_TIMEOUT_MS,
                     )
                 )
             if vpc_client is None:
@@ -78,8 +84,8 @@ class RegionalFoundationApi:
                         credential=credential,
                         region_id=region_id,
                         endpoint=f"vpc.{region_id}.aliyuncs.com",
-                        connect_timeout=10_000,
-                        read_timeout=30_000,
+                        connect_timeout=CONTROL_PLANE_CONNECT_TIMEOUT_MS,
+                        read_timeout=CONTROL_PLANE_READ_TIMEOUT_MS,
                     )
                 )
         self.ecs_client = ecs_client
@@ -105,6 +111,7 @@ class RegionalFoundationApi:
         key_pair_name,
         public_key_body,
         controller_cidr,
+        ssh_port,
         vpc_cidr,
         v_switch_cidr,
     ):
@@ -118,7 +125,7 @@ class RegionalFoundationApi:
         security_group_id = self._ensure_security_group(
             f"{prefix}-sg", vpc_id, tags
         )
-        self._ensure_ssh_rule(security_group_id, controller_cidr)
+        self._ensure_ssh_rule(security_group_id, controller_cidr, ssh_port)
         self._ensure_key_pair(key_pair_name, public_key_body, tags)
         return FoundationResult(
             region_id=self.region_id,
@@ -334,18 +341,18 @@ class RegionalFoundationApi:
         except Exception as error:
             raise AliyunSdkError(_error_text(error)) from error
 
-    def _ensure_ssh_rule(self, security_group_id, controller_cidr):
+    def _ensure_ssh_rule(self, security_group_id, controller_cidr, ssh_port):
         models = self._ecs_models()
         request = models.AuthorizeSecurityGroupRequest(
             region_id=self.region_id,
             security_group_id=security_group_id,
             source_cidr_ip=controller_cidr,
             ip_protocol="tcp",
-            port_range="22/22",
+            port_range=f"{int(ssh_port)}/{int(ssh_port)}",
             policy="accept",
             priority="1",
-            description="octopus:foundation:ssh",
-            client_token=f"octopus-foundation-ssh-{self.region_id}",
+            description=f"octopus:foundation:ssh:{int(ssh_port)}",
+            client_token=f"octopus-foundation-ssh-{int(ssh_port)}-{self.region_id}",
         )
         try:
             self.ecs_client.authorize_security_group(request)
@@ -425,6 +432,7 @@ class AliyunFoundationManager:
                 key_pair_name=self.settings.ssh.key_name,
                 public_key_body=public_key,
                 controller_cidr=self.settings.ssh.controller_cidr,
+                ssh_port=self.settings.ssh.port,
                 vpc_cidr=f"10.{second_octet}.0.0/16",
                 v_switch_cidr=f"10.{second_octet}.0.0/24",
             )

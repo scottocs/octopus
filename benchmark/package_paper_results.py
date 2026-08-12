@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Build four local, git-ignored paper-result packages from validated runs.
+"""Build compact paper-result packages and separate run-log bundles.
 
 The packager copies only runs referenced by the final figures and their explicit
 replicate source files. Original benchmark/download trees are never moved or
-deleted. Each cloud package contains the plotted 42-point seven-curve matrix,
-all underlying runs, per-run resource summaries, campaign provenance, and the
-figure. The local package contains all 108 runs used by the n=16 parameter
-study.
+deleted. Result packages contain summaries, figures, and provenance; detailed
+run artifacts are written under a sibling ``run-logs`` root.
 """
 
 from __future__ import annotations
@@ -27,10 +25,21 @@ from statistics import mean
 EXPECTED_BATCHES = (200, 400, 600, 800, 1000, 1200)
 PROTOCOLS = ("octopus", "dumbong", "aleabft")
 PACK_NAMES = (
-    "octopus-n16-local",
+    "octopus-local",
+    "octopus-parameter",
     "all-n8-aliyun",
     "all-n16-aliyun",
     "all-n32-aliyun",
+)
+WAN_PARAMETER_CAMPAIGNS = (
+    "pa8f0r1d",
+    "pa8f2r1b",
+    "pa16f0r1b",
+    "pa16f5r1",
+    "pa32f0lr1b",
+    "pa32f10lr1",
+    "pa32f0hr1",
+    "pa32f10hr1",
 )
 
 BLOCK_RE = re.compile(r"Avg committed blocks:\s*([\d,]+)")
@@ -117,7 +126,9 @@ def copy_campaign_provenance(campaign_root: Path, package: Path) -> None:
             copy_file(source, destination / name)
 
 
-def copy_cloud_run(source: RunSource, package: Path) -> dict[str, object]:
+def copy_cloud_run(
+    source: RunSource, package: Path, run_log_package: Path
+) -> dict[str, object]:
     summary = source.summary.resolve()
     if summary.name != "summary.txt" or summary.parent.name != "results":
         raise ValueError(f"Unexpected summary path: {summary}")
@@ -132,14 +143,10 @@ def copy_cloud_run(source: RunSource, package: Path) -> dict[str, object]:
     if manifest.get("status") != "complete":
         raise ValueError(f"Run is not complete: {manifest_file}")
     parameters = manifest["parameters"]
-    destination = (
-        package
-        / "runs"
-        / campaign_root.name
-        / protocol_root.name
-        / config_root.name
-        / run_root.name
+    relative_run = Path(
+        campaign_root.name, protocol_root.name, config_root.name, run_root.name
     )
+    destination = run_log_package / relative_run
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(run_root, destination, copy_function=shutil.copy2)
     copy_campaign_provenance(campaign_root, package)
@@ -169,7 +176,9 @@ def copy_cloud_run(source: RunSource, package: Path) -> dict[str, object]:
         "binary_sha256": str(manifest.get("binary_sha256", "")),
         "source_campaign": campaign_root.name,
         "source_run": str(run_root),
-        "packaged_run": str(destination.relative_to(package)).replace("\\", "/"),
+        "packaged_run": Path(
+            "..", "..", "run-logs", package.name, relative_run
+        ).as_posix(),
         **resources,
     }
 
@@ -264,8 +273,8 @@ Octopus root-only best-case curve.
 - `octopus-*-replicates.csv`: retained three-run Octopus inputs when present.
 - Octopus three-run points use the arithmetic mean of the three retained runs;
   sample standard deviations are in the corresponding means CSV.
-- `runs/`: exact run manifest, node YAML, every node log, statistics, results,
-  per-node resource CSV, and resource plots.
+- `../../run-logs/all-n{nodes}-aliyun`: exact run manifest, node YAML, every node
+  log, statistics, results, per-node resource CSV, and resource plots.
 - `provenance/campaigns/`: campaign manifest and pre/post WAN topology probes.
 - `provenance/experiment-definitions/`: matrix or source-selector definitions.
 
@@ -281,6 +290,7 @@ def package_cloud(
     plot_dir: Path,
     curve_csv: Path,
     definitions: list[Path],
+    run_log_package: Path,
 ) -> dict[str, int]:
     curve_rows_all = read_csv(curve_csv)
     validate_curve_rows(curve_rows_all, nodes)
@@ -295,7 +305,9 @@ def package_cloud(
     root_raw = read_csv(root_raw_file) if nodes in {8, 16} else []
     sources = select_cloud_sources(nodes, curve_rows, f0_raw, root_raw)
 
-    run_rows = [copy_cloud_run(source, package) for source in sources]
+    run_rows = [
+        copy_cloud_run(source, package, run_log_package) for source in sources
+    ]
     run_rows.sort(
         key=lambda row: (
             str(row["protocol"]),
@@ -361,7 +373,9 @@ def package_cloud(
     return {"curve_points": len(curve_rows), "runs": len(run_rows)}
 
 
-def package_local(benchmark_root: Path, package: Path) -> dict[str, int]:
+def package_local(
+    benchmark_root: Path, package: Path, run_log_package: Path
+) -> dict[str, int]:
     study = benchmark_root / "plots" / "octopus-n16-parameter-study-v1"
     raw_rows = read_csv(study / "raw-runs.csv")
     if len(raw_rows) != 108 or any(row["valid"].lower() != "true" for row in raw_rows):
@@ -382,7 +396,7 @@ def package_local(benchmark_root: Path, package: Path) -> dict[str, int]:
         if source.name in seen:
             raise ValueError(f"Duplicate local run directory name: {source.name}")
         seen.add(source.name)
-        destination = package / "runs" / source.name
+        destination = run_log_package / source.name
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(source, destination, copy_function=shutil.copy2)
         source_rows.append(
@@ -392,7 +406,9 @@ def package_local(benchmark_root: Path, package: Path) -> dict[str, int]:
                 "aba_row_threshold": int(row["aba_row_threshold"]),
                 "producer_space": int(row["producer_space"]),
                 "source_run": str(source),
-                "packaged_run": str(destination.relative_to(package)).replace("\\", "/"),
+                "packaged_run": Path(
+                    "..", "..", "run-logs", package.name, source.name
+                ).as_posix(),
             }
         )
     write_csv(
@@ -401,6 +417,57 @@ def package_local(benchmark_root: Path, package: Path) -> dict[str, int]:
         list(source_rows[0]),
     )
     return {"parameter_points": 36, "runs": len(raw_rows)}
+
+
+def package_wan_parameter(benchmark_root: Path, package: Path) -> dict[str, int]:
+    """Package the validated 72-point WAN screen without embedding run logs."""
+    study = benchmark_root / "plots" / "aliyun-octopus-parameter-ablation-v1"
+    file_map = {
+        "raw-runs.csv": "summary.csv",
+        "per-fault-selection.csv": "per-fault-selection.csv",
+        "robust-selection.csv": "robust-selection.csv",
+        "pareto-front.csv": "pareto-front.csv",
+        "throughput-heatmaps.pdf": "throughput-heatmaps.pdf",
+        "throughput-heatmaps.png": "throughput-heatmaps.png",
+        "latency-heatmaps.pdf": "latency-heatmaps.pdf",
+        "latency-heatmaps.png": "latency-heatmaps.png",
+        "README.md": "README.md",
+    }
+    for source_name, destination_name in file_map.items():
+        copy_file(study / source_name, package / destination_name)
+    readme = package / "README.md"
+    readme_text = readme.read_text(encoding="utf-8")
+    readme_text = readme_text.replace(
+        "Validated 72 unique points; minimum completion ratio: 94.19%.\n",
+        "Validated 72 unique points; minimum completion ratio: 94.19%.\n\n"
+        "This compact package excludes detailed per-node run logs; source "
+        "campaigns remain under `benchmark/download/aliyun/`.\n",
+    ).replace("`raw-runs.csv`", "`summary.csv`")
+    readme.write_text(readme_text, encoding="utf-8")
+
+    definition_dir = package / "provenance" / "experiment-definitions"
+    for name in (
+        "wan8-octopus-parameter-ablation-n8-n16-r100-v1.json",
+        "wan8-octopus-parameter-ablation-n32-r50-v1.json",
+        "wan8-octopus-parameter-ablation-plan-v1.md",
+    ):
+        copy_file(benchmark_root / "experiments" / name, definition_dir / name)
+    settings = benchmark_root / "settings.aliyun.example.json"
+    if settings.is_file():
+        copy_file(settings, definition_dir / settings.name)
+
+    for campaign_id in WAN_PARAMETER_CAMPAIGNS:
+        campaign = benchmark_root / "download" / "aliyun" / campaign_id
+        destination = package / "provenance" / "campaigns" / campaign_id
+        for name in ("campaign.json", "topology-pre.csv", "topology-post.csv"):
+            source = campaign / name
+            if source.is_file():
+                copy_file(source, destination / name)
+    return {
+        "parameter_points": 72,
+        "campaigns": len(WAN_PARAMETER_CAMPAIGNS),
+        "packaged_run_logs": 0,
+    }
 
 
 def sha256_file(path: Path) -> str:
@@ -454,6 +521,11 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--benchmark-root", type=Path, default=benchmark_root)
     parser.add_argument("--output-root", type=Path, default=benchmark_root / "results")
+    parser.add_argument(
+        "--run-log-root",
+        type=Path,
+        help="Separate run-log root (default: sibling run-logs directory).",
+    )
     return parser.parse_args()
 
 
@@ -461,17 +533,34 @@ def main() -> None:
     args = parse_args()
     benchmark_root = args.benchmark_root.resolve()
     output_root = args.output_root.resolve()
+    run_log_root = (
+        args.run_log_root.resolve()
+        if args.run_log_root
+        else (output_root.parent / "run-logs").resolve()
+    )
     if output_root.exists():
         raise FileExistsError(
             f"Refusing to overwrite existing result root: {output_root}"
+        )
+    if run_log_root.exists():
+        raise FileExistsError(
+            f"Refusing to overwrite existing run-log root: {run_log_root}"
         )
     output_root.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(
         tempfile.mkdtemp(prefix="paper-results-", dir=str(output_root.parent))
     )
+    log_staging = Path(
+        tempfile.mkdtemp(prefix="paper-run-logs-", dir=str(output_root.parent))
+    )
     try:
         local_counts = package_local(
-            benchmark_root, staging / "octopus-n16-local"
+            benchmark_root,
+            staging / "octopus-local",
+            log_staging / "octopus-local",
+        )
+        parameter_counts = package_wan_parameter(
+            benchmark_root, staging / "octopus-parameter"
         )
         shared_plot = benchmark_root / "plots" / "aliyun-latency-tps-seven-curves"
         n32_plot = benchmark_root / "plots" / "aliyun-latency-tps-seven-curves-n32"
@@ -505,7 +594,10 @@ def main() -> None:
                 ],
             },
         }
-        all_counts = {"octopus-n16-local": local_counts}
+        all_counts = {
+            "octopus-local": local_counts,
+            "octopus-parameter": parameter_counts,
+        }
         for nodes, spec in cloud_specs.items():
             all_counts[spec["package"]] = package_cloud(
                 benchmark_root,
@@ -514,15 +606,26 @@ def main() -> None:
                 spec["plot"],
                 spec["curve"],
                 spec["definitions"],
+                log_staging / spec["package"],
             )
         for name in PACK_NAMES:
             finalize_package(staging / name, all_counts[name])
+            if "runs" in all_counts[name]:
+                finalize_package(
+                    log_staging / name,
+                    {"runs": all_counts[name]["runs"]},
+                )
         staging.rename(output_root)
+        log_staging.rename(run_log_root)
     except BaseException:
-        print(f"Packaging failed; staging retained for inspection: {staging}")
+        print(
+            "Packaging failed; staging retained for inspection: "
+            f"{staging}, {log_staging}"
+        )
         raise
     print(json.dumps(all_counts, indent=2))
     print(f"Created {output_root}")
+    print(f"Created {run_log_root}")
 
 
 if __name__ == "__main__":
