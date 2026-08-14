@@ -120,3 +120,12 @@ def test_uniform_delay_mode_remains_available():
 
     assert bench.topology_profile is None
     assert bench.simulation_suffix.startswith('docker-d50ms-j25ms-bw100mbit')
+
+
+def test_resource_limits_are_part_of_reproducible_suffix():
+    bench = DockerLocalBench(
+        _bench_parameters(),
+        {'bandwidth': '100mbit', 'cpus': '1', 'memory': '4g'},
+    )
+
+    assert 'bw100mbit-cpus1-mem4g' in bench.simulation_suffix

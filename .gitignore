@@ -36,12 +36,12 @@ go.work.sum
 /*.csv
 /*.png
 benchmark/*.yaml
+/benchmark/experiments/*.json
 /benchmark/settings.aliyun.json
 /benchmark/aliyun.txt
 /benchmark/AccessKey.csv
 /benchmark/stats
 octopus-node
-/benchmark/results
 /benchmark/download
 /sdumbo/stats
 /dumbong/stats

@@ -576,14 +576,21 @@ def _resolved_source_plan(
     benchmark_root: Path,
     source_overrides: dict[str, Path],
 ) -> dict[str, object]:
+    def portable(path: Path) -> str:
+        resolved = _campaign_path(path, benchmark_root)
+        try:
+            return resolved.relative_to(benchmark_root).as_posix()
+        except ValueError:
+            return resolved.as_posix()
+
     resolved = copy.deepcopy(plan)
     resolved["resolved_source_overrides"] = {
-        source_id: str(_campaign_path(path, benchmark_root))
+        source_id: portable(path)
         for source_id, path in sorted(source_overrides.items())
     }
     for replicate in resolved.get("replicates", []):
         for source in replicate.get("sources", []):
-            source["campaign_dir"] = str(
+            source["campaign_dir"] = portable(
                 _source_campaign_path(source, benchmark_root, source_overrides)
             )
     return resolved

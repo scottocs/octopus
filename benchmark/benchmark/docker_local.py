@@ -43,6 +43,7 @@ class DockerLocalBench:
         self.bandwidth = str(simulation_parameters.get('bandwidth', '')).strip()
         self.loss_pct = str(simulation_parameters.get('loss_pct', '0')).strip()
         self.cpus = str(simulation_parameters.get('cpus', '')).strip()
+        self.memory = str(simulation_parameters.get('memory', '')).strip()
         self.cpu_stress_load = int(float(simulation_parameters.get('cpu_stress_load', 0)))
         self.cpu_stress_workers = int(simulation_parameters.get('cpu_stress_workers', 1))
         self.wait_seconds = int(simulation_parameters.get('wait_seconds', 3))
@@ -279,6 +280,8 @@ class DockerLocalBench:
             parts.append(f'loss{self._safe_name(self.loss_pct)}')
         if self.cpus:
             parts.append(f'cpus{self._safe_name(self.cpus)}')
+        if self.memory:
+            parts.append(f'mem{self._safe_name(self.memory)}')
         if self.cpu_stress_load:
             parts.append(f'load{self.cpu_stress_load}')
         if self.run_label and self.run_label != 'default':
@@ -338,17 +341,60 @@ class DockerLocalBench:
         )
 
         Print.info('Building Docker image...')
-        self._run(
-            [
-                'docker', 'build',
-                '--quiet',
-                '-f', os.path.join('benchmark', 'docker', 'Dockerfile.local'),
-                '-t', self.IMAGE_NAME,
-                '.',
-            ],
-            cwd=PathMaker.project_root(),
-            stdout=subprocess.DEVNULL,
-        )
+        try:
+            self._run(
+                [
+                    'docker', 'build',
+                    '--quiet',
+                    '-f', os.path.join('benchmark', 'docker', 'Dockerfile.local'),
+                    '-t', self.IMAGE_NAME,
+                    '.',
+                ],
+                cwd=PathMaker.project_root(),
+                stdout=subprocess.DEVNULL,
+            )
+        except subprocess.CalledProcessError:
+            inspect = subprocess.run(
+                ['docker', 'image', 'inspect', self.IMAGE_NAME],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+            if inspect.returncode != 0:
+                raise
+
+            Print.warn(
+                'Docker base image is unavailable; refreshing the cached local '
+                'benchmark image with the newly built node binary.'
+            )
+            staging = 'octopus-local-image-refresh'
+            subprocess.run(
+                ['docker', 'rm', '-f', staging],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+            try:
+                self._run(
+                    ['docker', 'create', '--name', staging, self.IMAGE_NAME],
+                    stdout=subprocess.DEVNULL,
+                )
+                self._run([
+                    'docker', 'cp',
+                    os.path.join(PathMaker.project_root(), 'octopus-node'),
+                    f'{staging}:/usr/local/bin/octopus-node',
+                ])
+                self._run(
+                    ['docker', 'commit', staging, self.IMAGE_NAME],
+                    stdout=subprocess.DEVNULL,
+                )
+            finally:
+                subprocess.run(
+                    ['docker', 'rm', '-f', staging],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
         DockerLocalBench.IMAGE_READY = True
 
     def _ensure_network(self):
@@ -407,6 +453,8 @@ class DockerLocalBench:
                 cmd += ['-e', f'NETEM_BANDWIDTH={self.bandwidth}']
             if self.cpus:
                 cmd += ['--cpus', self.cpus]
+            if self.memory:
+                cmd += ['--memory', self.memory]
             cmd += [self.IMAGE_NAME]
             self._run(cmd, stdout=subprocess.DEVNULL)
 
@@ -599,6 +647,8 @@ class DockerLocalBench:
                 f'Running protocol: {protocol} '
                 f'({nodes} containers, {network_description}, '
                 f'bandwidth={self.bandwidth or "unlimited"}, '
+                f'cpus={self.cpus or "unlimited"}, '
+                f'memory={self.memory or "unlimited"}, '
                 f'loss={self.loss_pct}%, max_run={self.max_run_seconds}s)'
             )
 

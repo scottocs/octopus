@@ -265,8 +265,11 @@ def main() -> None:
     plot_throughput(data, args.output)
     print(f"Saved plot: {args.output}")
 
-    latency_output = args.output.with_name(f"{args.output.stem}_latency_vs_throughput_le12000{args.output.suffix}")
-    plot_throughput_latency(data, latency_output, max_batch_size=12000)
+    max_latency_batch_size = max(batch_size_filter) if batch_size_filter else 12000
+    latency_output = args.output.with_name(
+        f"{args.output.stem}_latency_vs_throughput_le{max_latency_batch_size}{args.output.suffix}"
+    )
+    plot_throughput_latency(data, latency_output, max_batch_size=max_latency_batch_size)
     print(f"Saved plot: {latency_output}")
 
 

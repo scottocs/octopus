@@ -113,7 +113,7 @@ def load_records(root: Path) -> list[dict[str, object]]:
                 "wait_percent": match_number(text, "wait_percent", summary),
                 "agreement_percent": match_number(text, "agreement_percent", summary),
                 "binary_sha256": manifest["binary_sha256"],
-                "source": str(summary.resolve()),
+                "source": summary.relative_to(root / "download" / "aliyun").as_posix(),
             }
             record.update(resource_metrics(run_root / "resources" / "summary.csv"))
             records.append(record)
