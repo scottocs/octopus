@@ -34,22 +34,3 @@ func TestOctopusVALTargetsRotateWithoutIncludingSelf(t *testing.T) {
 		t.Fatalf("epoch 2 targets = %v, want %v", got, want)
 	}
 }
-
-func TestOctopusPacerPhaseUsesActiveNodeRank(t *testing.T) {
-	node := &Node{BaseNode: &base.BaseNode{
-		Name: "node4",
-		ClusterAddr: map[string]string{
-			"node0": "10.0.0.0",
-			"node4": "10.0.0.4",
-			"node7": "10.0.0.7",
-		},
-		ClusterIndex: map[string]uint64{
-			"node0": 0,
-			"node4": 4,
-			"node7": 7,
-		},
-	}}
-	if got, want := node.octopusPacerPhase(), 1.0/3.0; got != want {
-		t.Fatalf("phase = %v, want %v", got, want)
-	}
-}

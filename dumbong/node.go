@@ -229,13 +229,13 @@ func (n *Node) Start() {
 	n.calculateAndLogStatistics()
 }
 
-// BroadcastProcess runs the continuous broadcast process
-// Sender Part - broadcasts TX_{i,s} with 鍗盻{s-1}, waits for q=n-f VOTE shares
+// BroadcastProcess advances a sender's slots one at a time. Slot s+1 starts
+// only after q=n-f VOTE shares certify slot s, and carries that certificate.
+// This sender loop runs independently of the SMVBA agreement process.
 func (n *Node) BroadcastProcess() {
 	n.Logger.Info("starting broadcast process")
 
-	// Start continuous broadcasting after initial setup
-	//time.Sleep(1 * time.Second)
+	// Enable the certificate-gated sender loop after initial setup.
 	n.broadcastLock.Lock()
 	n.readyToBroadcast = true
 	n.broadcastLock.Unlock()
@@ -282,7 +282,7 @@ func (n *Node) BroadcastProcess() {
 			continue
 		}
 
-		// Wait for q=n-f VOTE messages (threshold signature shares) - event driven
+		// The notification is issued only after the slot certificate is built.
 		n.waitForVoteShares(Epoch)
 	}
 }

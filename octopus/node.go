@@ -46,7 +46,6 @@ type Node struct {
 	payloadRetention           uint64                       // recent committed columns retained for PULL
 	pullRecoveries             map[uint64]bool              // active PULL retry loops keyed by dataSN
 	pullPreferredPeers         map[uint64]string            // last successful responder by proposer ID
-	bulkPacer                  *bulkEgressPacer             // Octopus-only VAL egress pacing
 
 	roundNumber uint64 // the number of rounds the protocol will run
 
@@ -132,7 +131,6 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 	}
 	n.pullRecoveries = make(map[uint64]bool)
 	n.pullPreferredPeers = make(map[uint64]string)
-	n.bulkPacer = newBulkEgressPacer(octopusBulkEgressMbps, n.octopusPacerPhase())
 
 	n.nextHeight = make(chan uint64, 1)
 

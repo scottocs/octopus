@@ -447,7 +447,7 @@ func (n *Node) checkAndSignalMVBAReady() {
 // SMVBA Vote Handling Helper Functions
 // ============================================================================
 
-// waitForVoteShares waits for q=n-f VOTE messages using channel notification.
+// waitForVoteShares waits for successful aggregation of q=n-f VOTE shares.
 func (n *Node) waitForVoteShares(Epoch uint64) {
 	// Create channel for this Epoch if needed
 	n.broadcastLock.Lock()
@@ -457,7 +457,7 @@ func (n *Node) waitForVoteShares(Epoch uint64) {
 	voteChan := n.voteReady[Epoch]
 	n.broadcastLock.Unlock()
 
-	// Wait for notification or timeout
+	// handleBroadcastVote signals only after certificate aggregation succeeds.
 	<-voteChan
 	n.broadcastLock.Lock()
 	delete(n.voteReady, Epoch)

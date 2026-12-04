@@ -178,12 +178,21 @@ func AssembleIntactTSPartialSafe(partialSigs [][]byte, pubPoly *share.PubPoly, d
 
 // VerifyTS verifies the threshold signature.
 func VerifyTS(pubPoly *share.PubPoly, data []byte, intactSig []byte) (bool, error) {
-	suite := bn256.NewSuite()
-	err := bls.Verify(suite, pubPoly.Commit(), data, intactSig)
+	if pubPoly == nil {
+		return false, fmt.Errorf("nil threshold public key")
+	}
+	publicKey := pubPoly.Commit()
+	encodedKey, err := publicKey.MarshalBinary()
 	if err != nil {
 		return false, err
 	}
-	return true, nil
+	key := verificationKey(encodedKey, data, intactSig)
+	return thresholdVerifications.verify(key, func() (bool, error) {
+		if err := bls.Verify(bn256.NewSuite(), publicKey, data, intactSig); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
 }
 
 // encode encodes the data into bytes.

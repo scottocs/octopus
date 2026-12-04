@@ -558,6 +558,11 @@ func (c *ConsistentBroadcaster) HandleCBCFinalMsg(priKey ed25519.PrivateKey, msg
 	if msgNodeIdx == -1 || myNodeIdx == -1 || msg.Cbcname[:msgNodeIdx] != c.cbcName[:myNodeIdx] {
 		return nil // Silently ignore messages for other instances
 	}
+	// Released slots cannot produce another output. Avoid even a cache lookup
+	// for their late FINALs; VerifyCertificate itself still validates PULL proofs.
+	if c.IsReleased(msg.DataSN) {
+		return nil
+	}
 	if err := c.VerifyCertificate(msg.Proposer, msg.DataSN, msg.DataHash, msg.FinalSig); err != nil {
 		c.logger.Error("failed to verify FINAL threshold signature", "error", err)
 		return err

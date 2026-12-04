@@ -57,9 +57,9 @@ type LeaderElection struct {
 
 	lock sync.Mutex
 
-	shareFrom map[uint64]map[string]bool
-	shareSigs map[uint64][][]byte
-	decided   map[uint64]bool
+	shareFrom  map[uint64]map[string]bool
+	shareCoins map[uint64]*utils.CommonCoinContainer
+	decided    map[uint64]bool
 
 	logger   hclog.Logger
 	decideCh chan LeaderDecision
@@ -106,7 +106,7 @@ func NewLeaderElection(
 		useThresholdCrypto:   useThresholdCrypto,
 		peers:                peerNames,
 		shareFrom:            make(map[uint64]map[string]bool),
-		shareSigs:            make(map[uint64][][]byte),
+		shareCoins:           make(map[uint64]*utils.CommonCoinContainer),
 		decided:              make(map[uint64]bool),
 		logger: hclog.New(&hclog.LoggerOptions{
 			Name:   leName,
@@ -195,15 +195,14 @@ func (l *LeaderElection) HandleShareMsg(msg *SHAREMsg) error {
 	}
 
 	l.shareFrom[msg.InstanceID][msg.Sender] = true
-	l.shareSigs[msg.InstanceID] = append(l.shareSigs[msg.InstanceID], cloneBytes(msg.PartialSig))
+	container := l.shareCoins[msg.InstanceID]
+	container.AddSignature(msg.Sender, msg.PartialSig)
 
-	if len(l.shareSigs[msg.InstanceID]) < l.threshold {
+	if !container.HasQuorum() {
 		l.lock.Unlock()
 		return nil
 	}
 
-	partials := append([][]byte(nil), l.shareSigs[msg.InstanceID]...)
-	l.decided[msg.InstanceID] = true
 	l.lock.Unlock()
 
 	digest, err := l.shareDigestBytes(msg.InstanceID)
@@ -214,19 +213,24 @@ func (l *LeaderElection) HandleShareMsg(msg *SHAREMsg) error {
 
 	var intact []byte
 	if l.useThresholdCrypto {
-		intact = sign.AssembleIntactTSPartial(partials, l.tsPub, digest, l.threshold, l.n)
-		ok, verr := sign.VerifyTS(l.tsPub, digest, intact)
-		if verr != nil || !ok {
-			if verr != nil {
-				return verr
-			}
-			return errors.New("invalid leader election threshold signature")
+		intact, err = container.ReconstructSignatureAndVerify(digest)
+		if err != nil {
+			return err
 		}
 	} else {
 		// Simulation mode: generate deterministic random value from instance ID
 		// This ensures all nodes derive the same random leader
 		intact = digest // Use digest as pseudo-random value
 	}
+	l.lock.Lock()
+	if l.decided[msg.InstanceID] {
+		l.lock.Unlock()
+		return nil
+	}
+	// Only successful recovery is terminal. Shares arriving during a failed
+	// recovery remain available to the next retry instead of being discarded.
+	l.decided[msg.InstanceID] = true
+	l.lock.Unlock()
 
 	leader := l.leaderFromSignature(intact)
 	decision := LeaderDecision{InstanceID: msg.InstanceID, Leader: leader, Proof: cloneBytes(intact)}
@@ -248,8 +252,8 @@ func (l *LeaderElection) ensureInstance(instanceID uint64) {
 	if _, ok := l.shareFrom[instanceID]; !ok {
 		l.shareFrom[instanceID] = make(map[string]bool)
 	}
-	if _, ok := l.shareSigs[instanceID]; !ok {
-		l.shareSigs[instanceID] = make([][]byte, 0, l.threshold)
+	if l.shareCoins[instanceID] == nil {
+		l.shareCoins[instanceID] = utils.NewCommonCoinContainer(l.threshold, l.n, l.tsPub, l.useThresholdCrypto)
 	}
 }
 

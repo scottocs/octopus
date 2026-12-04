@@ -4,7 +4,6 @@ import (
 	"sort"
 	"strconv"
 	"sync"
-	"time"
 
 	"github.com/scottocs/octopus/broadcast_primitive/cbc"
 	primitiveutils "github.com/scottocs/octopus/broadcast_primitive/utils"
@@ -65,9 +64,8 @@ func (n *Node) broadcastOctopusVAL(cbcInst *cbc.ConsistentBroadcaster, epoch, da
 	}
 
 	targets := n.octopusVALTargets(epoch)
-	spacing := n.bulkPacer.targetSpacing(len(data))
 	var wg sync.WaitGroup
-	for index, targetName := range targets {
+	for _, targetName := range targets {
 		targetName := targetName
 		wg.Add(1)
 		go func() {
@@ -85,9 +83,6 @@ func (n *Node) broadcastOctopusVAL(cbcInst *cbc.ConsistentBroadcaster, epoch, da
 			}
 			_ = n.Trans.ReturnConn(netConn)
 		}()
-		if index+1 < len(targets) && spacing > 0 {
-			time.Sleep(spacing)
-		}
 	}
 	wg.Wait()
 	return nil
@@ -115,8 +110,6 @@ func (n *Node) broadcastBlock(k uint64, i uint64) {
 	n.pendingBlocks[k][i] = block
 	n.Lock.Unlock()
 	n.stats.SetBroadcastStartTime(dataSN, block.Timestamp)
-
-	n.bulkPacer.Wait(len(data), len(n.ClusterAddr)-1)
 
 	if err = n.broadcastOctopusVAL(cbcInst, k, dataSN, data); err != nil {
 		n.Logger.Error("fail to broadcast VALMsg for block", "k", k, "i", i, "error", err)

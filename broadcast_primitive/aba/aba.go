@@ -799,6 +799,10 @@ func (a *AsynchronousBinaryAgreement) HandleCOINShare(msg *COINSHAREMsg) {
 	r := msg.Round
 	a.ensureInstanceRound(id, r)
 	// add partial; de-dup inside container by sender key
+	if a.coinReady[id][r] {
+		a.lock.Unlock()
+		return
+	}
 	a.coinContainer[id][r].AddSignature(msg.Sender, msg.PartialSig)
 	cont := a.coinContainer[id][r]
 	has := cont.HasQuorum()

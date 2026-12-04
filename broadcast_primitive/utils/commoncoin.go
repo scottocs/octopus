@@ -9,7 +9,9 @@ import (
 	"sync"
 
 	"github.com/scottocs/octopus/sign"
+	"go.dedis.ch/kyber/v3/pairing/bn256"
 	"go.dedis.ch/kyber/v3/share"
+	"go.dedis.ch/kyber/v3/sign/tbls"
 )
 
 // ABA common coin using TBLS (sign_tools.go): nodes sign a shared coin message;
@@ -94,6 +96,13 @@ type CommonCoinContainer struct {
 	pub                *share.PubPoly
 	partials           map[string][]byte // sender -> partial signature bytes
 	useThresholdCrypto bool              // whether to use threshold crypto (if false, use simulation)
+	version            uint64            // changes only when a new sender's share is retained
+	reconstructMu      sync.Mutex        // one recovery at a time; AddSignature remains independent
+	cachedMessage      string
+	cachedSignature    []byte
+	failedMessage      string
+	failedVersion      uint64
+	failedErr          error
 }
 
 // NewCommonCoinContainer creates a new container with threshold params and public key.
@@ -111,7 +120,8 @@ func NewCommonCoinContainer(t, n int, pub *share.PubPoly, useThresholdCrypto boo
 func (cc *CommonCoinContainer) AddSignature(sender string, partial []byte) {
 	cc.mu.Lock()
 	if _, ok := cc.partials[sender]; !ok {
-		cc.partials[sender] = partial
+		cc.partials[sender] = append([]byte(nil), partial...)
+		cc.version++
 	}
 	cc.mu.Unlock()
 }
@@ -125,17 +135,44 @@ func (cc *CommonCoinContainer) HasQuorum() bool {
 
 // ReconstructSignatureAndVerify rebuilds and verifies the intact TBLS signature over msg.
 func (cc *CommonCoinContainer) ReconstructSignatureAndVerify(msg []byte) ([]byte, error) {
+	return cc.reconstruct(msg, cc.recoverAndVerify)
+}
+
+// Keep a successful result bound to the exact message. Failed snapshots are
+// reused only until new shares arrive, including shares added during recovery.
+func (cc *CommonCoinContainer) reconstruct(msg []byte, recoverAndVerify func([][]byte, []byte) ([]byte, error)) ([]byte, error) {
+	cc.reconstructMu.Lock()
+	defer cc.reconstructMu.Unlock()
+	message := string(msg)
+	if cc.cachedSignature != nil && cc.cachedMessage == message {
+		return append([]byte(nil), cc.cachedSignature...), nil
+	}
 	cc.mu.Lock()
 	if len(cc.partials) < cc.t {
 		cc.mu.Unlock()
 		return nil, errors.New("not enough partial signatures to reconstruct")
+	}
+	version := cc.version
+	if cc.failedErr != nil && cc.failedMessage == message && cc.failedVersion == version {
+		cc.mu.Unlock()
+		return nil, cc.failedErr
 	}
 	parts := make([][]byte, 0, len(cc.partials))
 	for _, p := range cc.partials {
 		parts = append(parts, p)
 	}
 	cc.mu.Unlock()
+	intact, err := recoverAndVerify(parts, []byte(message))
+	if err != nil {
+		cc.failedMessage, cc.failedVersion, cc.failedErr = message, version, err
+		return nil, err
+	}
+	cc.cachedMessage, cc.cachedSignature = message, append([]byte(nil), intact...)
+	cc.failedErr = nil
+	return append([]byte(nil), intact...), nil
+}
 
+func (cc *CommonCoinContainer) recoverAndVerify(parts [][]byte, msg []byte) (intact []byte, err error) {
 	// Simulation mode: generate random value based on message
 	if !cc.useThresholdCrypto {
 		// Generate deterministic random value from message for common coin
@@ -143,32 +180,49 @@ func (cc *CommonCoinContainer) ReconstructSignatureAndVerify(msg []byte) ([]byte
 		return h[:], nil
 	}
 
-	var intact []byte
-	if cc.useThresholdCrypto {
-		var panicErr error
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					panicErr = fmt.Errorf("failed to assemble threshold signature: %v", r)
-				}
-			}()
-			intact = sign.AssembleIntactTSPartial(parts, cc.pub, msg, cc.t, cc.n)
-		}()
-		if panicErr != nil {
-			return nil, panicErr
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			intact = nil
+			err = fmt.Errorf("failed to assemble threshold signature: %v", recovered)
 		}
-		ok, err := sign.VerifyTS(cc.pub, msg, intact)
+	}()
+	if cc.pub == nil {
+		return nil, errors.New("missing threshold public key")
+	}
+	intact, err = sign.AssembleIntactTSPartialSafe(parts, cc.pub, msg, cc.t, cc.n)
+	if err != nil {
+		// Kyber Recover stops at the first invalid share. On failure only, filter
+		// invalid/duplicate indices so later honest shares can complete recovery.
+		valid := make([][]byte, 0, cc.t)
+		seen := make(map[int]bool)
+		suite := bn256.NewSuite()
+		for _, part := range parts {
+			index, indexErr := tbls.SigShare(part).Index()
+			if indexErr != nil || index < 0 || index >= cc.n || seen[index] {
+				continue
+			}
+			if tbls.Verify(suite, cc.pub, msg, part) == nil {
+				seen[index] = true
+				valid = append(valid, part)
+			}
+			if len(valid) == cc.t {
+				break
+			}
+		}
+		if len(valid) < cc.t {
+			return nil, fmt.Errorf("only %d valid distinct shares, need %d: %w", len(valid), cc.t, err)
+		}
+		intact, err = sign.AssembleIntactTSPartialSafe(valid, cc.pub, msg, cc.t, cc.n)
 		if err != nil {
 			return nil, err
 		}
-		if !ok {
-			return nil, errors.New("reconstructed signature failed verification")
-		}
-	} else {
-		// Simulation mode: generate deterministic random value from message digest
-		// This ensures all nodes derive the same "random" common coin value
-		hash := sha256.Sum256(msg)
-		intact = hash[:]
+	}
+	ok, err := sign.VerifyTS(cc.pub, msg, intact)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errors.New("reconstructed signature failed verification")
 	}
 	return intact, nil
 }
