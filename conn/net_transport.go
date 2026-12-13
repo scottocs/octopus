@@ -23,10 +23,12 @@ var (
 )
 
 // MsgWithSig encapsulates the original msg with the ED25519 signature.
+// VerifiedSender is local dispatch metadata, never decoded from wire RPC bodies.
 type MsgWithSig struct {
-	Msg     interface{}
-	Sig     []byte
-	RpcType uint8
+	VerifiedSender string
+	Msg            interface{}
+	Sig            []byte
+	RpcType        uint8
 }
 
 /*
@@ -77,8 +79,8 @@ func (n *NetworkTransport) MsgChan() chan MsgWithSig {
 	return n.msgCh
 }
 
-// SetMaxActivePerTarget enables per-peer backpressure. A zero value preserves
-// the historical unbounded checkout behavior. Call this before dialing.
+// SetMaxActivePerTarget limits concurrent connections per peer before dialing.
+// Zero means unlimited.
 func (n *NetworkTransport) SetMaxActivePerTarget(limit int) {
 	if limit < 0 {
 		limit = 0

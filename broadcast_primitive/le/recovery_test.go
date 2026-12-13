@@ -76,3 +76,39 @@ func TestLeaderElectionConcurrentSharesOutputOnce(t *testing.T) {
 		t.Fatalf("outputs=%d, want one", len(l.decideCh))
 	}
 }
+
+func TestConcurrentElectionShareSentOnce(t *testing.T) {
+	shares, pub := sign.GenTSKeys(3, 4)
+	l := NewLeaderElection("node0", "once-le-node0", "", map[string]string{"node0": ""}, nil, nil, LeMsgType{"SHARE": 1}, nil, 1, 4, 0, pub, shares[0], true)
+	var mu sync.Mutex
+	messages := []SHAREMsg{}
+	l.SetBroadcaster(func(_ uint8, msg interface{}) error {
+		mu.Lock()
+		defer mu.Unlock()
+		messages = append(messages, msg.(SHAREMsg))
+		return nil
+	})
+	var wg sync.WaitGroup
+	for i := 0; i < 128; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := l.StartElection(nil, 7); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if len(messages) != 1 {
+		t.Fatalf("sent %d shares", len(messages))
+	}
+	// Learning an election result before local invocation must not suppress
+	// our first share: lagging peers can still need it to reach their quorum.
+	l.decided[8] = true
+	if err := l.StartElection(nil, 8); err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 2 {
+		t.Fatal("early local decision suppressed first share")
+	}
+}

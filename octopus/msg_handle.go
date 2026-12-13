@@ -3,6 +3,7 @@ package octopus
 import (
 	"bytes"
 	"errors"
+	"github.com/scottocs/octopus/conn"
 	"sort"
 	"time"
 
@@ -16,6 +17,7 @@ type abaStartRequest struct {
 	start          uint64
 	end            uint64
 	value          bool
+	root           bool
 }
 
 // hasRQCPayload distinguishes a certified block carrying the real proposal
@@ -51,207 +53,217 @@ func canonicalProposalData(block *Block) ([]byte, error) {
 func (n *Node) HandleMsgLoop() {
 	msgCh := n.Trans.MsgChan()
 
-	for msgWithSig := range msgCh {
-		if n.IsFaulty {
-			continue
+	for raw := range msgCh {
+		messages := []conn.MsgWithSig{raw}
+		if n.abaTransport != nil {
+			var err error
+			messages, err = n.abaTransport.Expand(raw)
+			if err != nil {
+				continue
+			}
 		}
-		// ED25519 verification and RpcType-based dispatch
-		var signer string
-		var preprocess func() bool
-		var handle func()
-		var onVerifyFail func()
-		var abaRangeStart, abaRangeEnd uint64
-		var isABAMessage bool
+		for _, msgWithSig := range messages {
+			if n.IsFaulty {
+				continue
+			}
+			// ED25519 verification and RpcType-based dispatch
+			var signer string
+			var preprocess func() bool
+			var handle func()
+			var onVerifyFail func()
+			var abaRangeStart, abaRangeEnd uint64
+			var isABAMessage bool
 
-		switch msgWithSig.RpcType {
-		case CBCValTag:
-			if m, ok := msgWithSig.Msg.(cbc.VALMsg); ok {
-				signer = m.Proposer
-				// Calculate block height from DataSN before preprocessing so a
-				// released CBC tombstone can reject late payloads without decoding.
-				height := m.DataSN / uint64(n.NodeNum)
-				cbcInst := n.getOrCreateCBCInstance(height)
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify the VALMsg's signature", "instanceID", m.Cbcname,
-						"sender", m.Proposer)
-				}
-				preprocess = func() bool {
-					if cbcInst.IsReleased(m.DataSN) {
-						return false
+			switch msgWithSig.RpcType {
+			case CBCValTag:
+				if m, ok := msgWithSig.Msg.(cbc.VALMsg); ok {
+					signer = m.Proposer
+					// Calculate block height from DataSN before preprocessing so a
+					// released CBC tombstone can reject late payloads without decoding.
+					height := m.DataSN / uint64(n.NodeNum)
+					cbcInst := n.getOrCreateCBCInstance(height)
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify the VALMsg's signature", "instanceID", m.Cbcname,
+							"sender", m.Proposer)
 					}
-					block := &Block{}
-					if err := decodeProposal(m.Data, block); err != nil {
-						n.Logger.Error("failed to decode block from VALMsg data", "error", err)
-						return false
-					}
-					proposerID, knownProposer := n.ClusterIndex[block.Proposer]
-					if !knownProposer || block.Epoch != height ||
-						uint64(n.NodeNum)*block.Epoch+block.ProposerID != m.DataSN ||
-						block.Proposer != m.Proposer || proposerID != block.ProposerID {
-						n.Logger.Error("VALMsg block identity does not match its CBC envelope",
-							"DataSN", m.DataSN, "proposer", m.Proposer)
-						return false
-					}
-					// Do not expose an unverified VAL payload to Ready or PULL. The CBC
-					// data channel installs it only after it matches a valid FINAL digest.
-					n.Lock.RLock()
-					if statusMap := n.ledger.BlockStatus[block.Epoch]; statusMap != nil && (statusMap[block.ProposerID] == ResolvedRQC || statusMap[block.ProposerID] == ResolvedDQC) {
+					preprocess = func() bool {
+						if cbcInst.IsReleased(m.DataSN) {
+							return false
+						}
+						block := &Block{}
+						if err := decodeProposal(m.Data, block); err != nil {
+							n.Logger.Error("failed to decode block from VALMsg data", "error", err)
+							return false
+						}
+						proposerID, knownProposer := n.ClusterIndex[block.Proposer]
+						if !knownProposer || block.Epoch != height ||
+							uint64(n.NodeNum)*block.Epoch+block.ProposerID != m.DataSN ||
+							block.Proposer != m.Proposer || proposerID != block.ProposerID {
+							n.Logger.Error("VALMsg block identity does not match its CBC envelope",
+								"DataSN", m.DataSN, "proposer", m.Proposer)
+							return false
+						}
+						// Do not expose an unverified VAL payload to Ready or PULL. The CBC
+						// data channel installs it only after it matches a valid FINAL digest.
+						n.Lock.RLock()
+						if statusMap := n.ledger.BlockStatus[block.Epoch]; statusMap != nil && (statusMap[block.ProposerID] == ResolvedRQC || statusMap[block.ProposerID] == ResolvedDQC) {
+							n.Lock.RUnlock()
+							return false
+						}
 						n.Lock.RUnlock()
-						return false
+						return true
 					}
-					n.Lock.RUnlock()
-					return true
+					handle = func() { go cbcInst.HandleCBCValMsg(n.PrivateKey, &m) }
 				}
-				handle = func() { go cbcInst.HandleCBCValMsg(n.PrivateKey, &m) }
-			}
-		case CBCEchoTag:
-			if m, ok := msgWithSig.Msg.(cbc.ECHOMsg); ok {
-				signer = m.Sender
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify the ECHOmsg's signature", "instanceID", m.Cbcname,
-						"sender", m.Sender)
+			case CBCEchoTag:
+				if m, ok := msgWithSig.Msg.(cbc.ECHOMsg); ok {
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify the ECHOmsg's signature", "instanceID", m.Cbcname,
+							"sender", m.Sender)
+					}
+					// Calculate block height from DataSN
+					height := m.DataSN / uint64(n.NodeNum)
+					cbcInst := n.getOrCreateCBCInstance(height)
+					handle = func() { go cbcInst.HandleCBCEchoMsg(n.PrivateKey, &m) }
 				}
-				// Calculate block height from DataSN
-				height := m.DataSN / uint64(n.NodeNum)
-				cbcInst := n.getOrCreateCBCInstance(height)
-				handle = func() { go cbcInst.HandleCBCEchoMsg(n.PrivateKey, &m) }
-			}
-		case CBCFinalTag:
-			if m, ok := msgWithSig.Msg.(cbc.FINALMsg); ok {
-				signer = m.Sender
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify the READYmsg's signature", "instanceID", m.Cbcname,
-						"sender", m.Sender)
+			case CBCFinalTag:
+				if m, ok := msgWithSig.Msg.(cbc.FINALMsg); ok {
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify the READYmsg's signature", "instanceID", m.Cbcname,
+							"sender", m.Sender)
+					}
+					// Calculate block height from DataSN
+					height := m.DataSN / uint64(n.NodeNum)
+					cbcInst := n.getOrCreateCBCInstance(height)
+					handle = func() { go cbcInst.HandleCBCFinalMsg(n.PrivateKey, &m) }
 				}
-				// Calculate block height from DataSN
-				height := m.DataSN / uint64(n.NodeNum)
-				cbcInst := n.getOrCreateCBCInstance(height)
-				handle = func() { go cbcInst.HandleCBCFinalMsg(n.PrivateKey, &m) }
-			}
-		case ABA_BVALTag:
-			if m, ok := msgWithSig.Msg.(aba.BVALMsg); ok {
-				abaRangeStart, abaRangeEnd, isABAMessage = m.Start, m.End, true
-				signer = m.Sender
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify the BVALMsg's signature", "instanceID", m.Abaname,
-						"sender", m.Sender)
+			case ABA_BVALTag:
+				if m, ok := msgWithSig.Msg.(aba.BVALMsg); ok {
+					abaRangeStart, abaRangeEnd, isABAMessage = m.Start, m.End, true
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify the BVALMsg's signature", "instanceID", m.Abaname,
+							"sender", m.Sender)
+					}
+					// Use Start as the ABA instance key (row-oriented: Start = row's first dataSN)
+					abaInst := n.getOrCreateABAInstance(m.Start)
+					handle = func() { go abaInst.HandleBVALMsg(&m) }
 				}
-				// Use Start as the ABA instance key (row-oriented: Start = row's first dataSN)
-				abaInst := n.getOrCreateABAInstance(m.Start)
-				handle = func() { go abaInst.HandleBVALMsg(&m) }
-			}
-		case ABA_AUXTag:
-			if m, ok := msgWithSig.Msg.(aba.AUXMsg); ok {
-				abaRangeStart, abaRangeEnd, isABAMessage = m.Start, m.End, true
-				signer = m.Sender
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify the AUXMsg's signature", "instanceID", m.Abaname,
-						"sender", m.Sender)
+			case ABA_AUXTag:
+				if m, ok := msgWithSig.Msg.(aba.AUXMsg); ok {
+					abaRangeStart, abaRangeEnd, isABAMessage = m.Start, m.End, true
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify the AUXMsg's signature", "instanceID", m.Abaname,
+							"sender", m.Sender)
+					}
+					abaInst := n.getOrCreateABAInstance(m.Start)
+					handle = func() { go abaInst.HandleAUXMsg(&m) }
 				}
-				abaInst := n.getOrCreateABAInstance(m.Start)
-				handle = func() { go abaInst.HandleAUXMsg(&m) }
-			}
-		case ABA_CONFTag:
-			if m, ok := msgWithSig.Msg.(aba.CONFMsg); ok {
-				abaRangeStart, abaRangeEnd, isABAMessage = m.Start, m.End, true
-				signer = m.Sender
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify the CONFMsg's signature", "instanceID", m.Abaname,
-						"sender", m.Sender)
+			case ABA_CONFTag:
+				if m, ok := msgWithSig.Msg.(aba.CONFMsg); ok {
+					abaRangeStart, abaRangeEnd, isABAMessage = m.Start, m.End, true
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify the CONFMsg's signature", "instanceID", m.Abaname,
+							"sender", m.Sender)
+					}
+					abaInst := n.getOrCreateABAInstance(m.Start)
+					handle = func() { go abaInst.HandleCONFMsg(&m) }
 				}
-				abaInst := n.getOrCreateABAInstance(m.Start)
-				handle = func() { go abaInst.HandleCONFMsg(&m) }
-			}
-		case ABA_COINSHARETag:
-			if m, ok := msgWithSig.Msg.(aba.COINSHAREMsg); ok {
-				abaRangeStart, abaRangeEnd, isABAMessage = m.Start, m.End, true
-				signer = m.Sender
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify the COINSHAREMsg's signature", "instanceID", m.Abaname,
-						"sender", m.Sender)
+			case ABA_COINSHARETag:
+				if m, ok := msgWithSig.Msg.(aba.COINSHAREMsg); ok {
+					abaRangeStart, abaRangeEnd, isABAMessage = m.Start, m.End, true
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify the COINSHAREMsg's signature", "instanceID", m.Abaname,
+							"sender", m.Sender)
+					}
+					abaInst := n.getOrCreateABAInstance(m.Start)
+					handle = func() { go abaInst.HandleCOINShare(&m) }
 				}
-				abaInst := n.getOrCreateABAInstance(m.Start)
-				handle = func() { go abaInst.HandleCOINShare(&m) }
-			}
-		case ABA_DECIDETag:
-			if m, ok := msgWithSig.Msg.(aba.DECIDEMsg); ok {
-				abaRangeStart, abaRangeEnd, isABAMessage = m.Start, m.End, true
-				signer = m.Sender
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify the DECIDEMsg's signature", "instanceID", m.Abaname,
-						"sender", m.Sender)
+			case ABA_DECIDETag:
+				if m, ok := msgWithSig.Msg.(aba.DECIDEMsg); ok {
+					abaRangeStart, abaRangeEnd, isABAMessage = m.Start, m.End, true
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify the DECIDEMsg's signature", "instanceID", m.Abaname,
+							"sender", m.Sender)
+					}
+					abaInst := n.getOrCreateABAInstance(m.Start)
+					handle = func() { go abaInst.HandleDECIDE(&m) }
 				}
-				abaInst := n.getOrCreateABAInstance(m.Start)
-				handle = func() { go abaInst.HandleDECIDE(&m) }
-			}
-		case ABA_INITTag:
-			if m, ok := msgWithSig.Msg.(aba.INITMsg); ok {
-				abaRangeStart, abaRangeEnd, isABAMessage = m.Start, m.End, true
-				signer = m.Sender
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify the INITMsg's signature", "instanceID", m.Abaname,
-						"sender", m.Sender)
+			case ABA_INITTag:
+				if m, ok := msgWithSig.Msg.(aba.INITMsg); ok {
+					abaRangeStart, abaRangeEnd, isABAMessage = m.Start, m.End, true
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify the INITMsg's signature", "instanceID", m.Abaname,
+							"sender", m.Sender)
+					}
+					abaInst := n.getOrCreateABAInstance(m.Start)
+					handle = func() { go abaInst.HandleINITMsg(&m) }
 				}
-				abaInst := n.getOrCreateABAInstance(m.Start)
-				handle = func() { go abaInst.HandleINITMsg(&m) }
-			}
-		case ABA_FINISHTag:
-			if m, ok := msgWithSig.Msg.(aba.FINISHMsg); ok {
-				abaRangeStart, abaRangeEnd, isABAMessage = m.Start, m.End, true
-				signer = m.Sender
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify the FINISHMsg's signature", "instanceID", m.Abaname,
-						"sender", m.Sender)
+			case ABA_FINISHTag:
+				if m, ok := msgWithSig.Msg.(aba.FINISHMsg); ok {
+					abaRangeStart, abaRangeEnd, isABAMessage = m.Start, m.End, true
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify the FINISHMsg's signature", "instanceID", m.Abaname,
+							"sender", m.Sender)
+					}
+					abaInst := n.getOrCreateABAInstance(m.Start)
+					handle = func() { go abaInst.HandleFINISHMsg(&m) }
 				}
-				abaInst := n.getOrCreateABAInstance(m.Start)
-				handle = func() { go abaInst.HandleFINISHMsg(&m) }
-			}
-		case PullRequestTag:
-			if m, ok := msgWithSig.Msg.(PullRequestMsg); ok {
-				signer = m.Sender
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify the PullRequestMsg's signature",
-						"sender", m.Sender, "height_k", m.Epoch, "height_i", m.ProposerID)
+			case PullRequestTag:
+				if m, ok := msgWithSig.Msg.(PullRequestMsg); ok {
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify the PullRequestMsg's signature",
+							"sender", m.Sender, "height_k", m.Epoch, "height_i", m.ProposerID)
+					}
+					handle = func() { go n.handlePullRequest(&m) }
 				}
-				handle = func() { go n.handlePullRequest(&m) }
-			}
-		case PullResponseTag:
-			if m, ok := msgWithSig.Msg.(PullResponseMsg); ok {
-				signer = m.Sender
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify the PullResponseMsg's signature",
-						"sender", m.Sender, "height_k", m.Epoch, "height_i", m.ProposerID)
+			case PullResponseTag:
+				if m, ok := msgWithSig.Msg.(PullResponseMsg); ok {
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify the PullResponseMsg's signature",
+							"sender", m.Sender, "height_k", m.Epoch, "height_i", m.ProposerID)
+					}
+					handle = func() { go n.handlePullResponse(&m) }
 				}
-				handle = func() { go n.handlePullResponse(&m) }
 			}
-		}
 
-		// If we didn't build a handler, skip this message
-		if handle == nil {
-			continue
-		}
-
-		// Centralized signature verification
-		if !n.VerifySigED25519(signer, msgWithSig.Msg, msgWithSig.Sig) {
-			if onVerifyFail != nil {
-				onVerifyFail()
+			// If we didn't build a handler, skip this message
+			if handle == nil {
+				continue
 			}
-			continue
-		}
-		// A node can join an ABA solely from a remote message before its local
-		// CBC progress calls Propose. Record that first authenticated participation
-		// as the agreement start for every block covered by the ABA range.
-		if isABAMessage {
-			n.recordAgreementStartForRange(abaRangeStart, abaRangeEnd)
-		}
 
-		// Optional preprocessing (e.g., decode VAL block and cache)
-		if preprocess != nil && !preprocess() {
-			continue
-		}
+			// Centralized signature verification
+			if (msgWithSig.VerifiedSender == "" || msgWithSig.VerifiedSender != signer) && !n.VerifySigED25519(signer, msgWithSig.Msg, msgWithSig.Sig) {
+				if onVerifyFail != nil {
+					onVerifyFail()
+				}
+				continue
+			}
+			// A node can join an ABA solely from a remote message before its local
+			// CBC progress calls Propose. Record that first authenticated participation
+			// as the agreement start for every block covered by the ABA range.
+			if isABAMessage {
+				n.recordAgreementStartForRange(abaRangeStart, abaRangeEnd)
+			}
 
-		// Dispatch to protocol handler
-		handle()
+			// Optional preprocessing (e.g., decode VAL block and cache)
+			if preprocess != nil && !preprocess() {
+				continue
+			}
+
+			// Dispatch to protocol handler
+			handle()
+		}
 	}
 }
 
@@ -322,10 +334,7 @@ func (n *Node) onCBCCertified(cert cbc.Certificate) {
 	n.Lock.Unlock()
 
 	n.stats.SetBroadcastEndTimeIfAbsent(cert.DataSN, time.Now().UnixNano())
-	for _, req := range requests {
-		abaInst := n.getOrCreateABAInstance(req.instanceHeight)
-		abaInst.Propose(req.start, req.end, req.value)
-	}
+	n.startABARequests(requests)
 }
 
 func (n *Node) onCBCDelivered(decision cbc.Decision) {
@@ -422,17 +431,9 @@ func (n *Node) scheduleRootABAForEpochRangeLocked(startEpoch, endEpoch uint64, v
 	if n.abaStarted[firstDataSN] {
 		return nil
 	}
-	if value {
-		n.diagnostics.rootInputTrue.Add(1)
-	} else {
-		n.diagnostics.rootInputFalse.Add(1)
-	}
-
-	agreementStartTime := time.Now().UnixNano()
 	for epoch := startEpoch; epoch <= endEpoch; epoch++ {
 		for i := 0; i < n.NodeNum; i++ {
 			dataSN := uint64(n.NodeNum)*epoch + uint64(i)
-			n.stats.SetAgreementStartTime(dataSN, agreementStartTime)
 			n.abaStarted[dataSN] = true
 		}
 	}
@@ -442,6 +443,7 @@ func (n *Node) scheduleRootABAForEpochRangeLocked(startEpoch, endEpoch uint64, v
 		start:          firstDataSN,
 		end:            uint64(n.NodeNum)*endEpoch + uint64(n.NodeNum) - 1,
 		value:          value,
+		root:           true,
 	}}
 }
 
@@ -480,17 +482,6 @@ func (n *Node) countReceivedRQCLocked(blockHeight uint64) int {
 		}
 	}
 	return receivedCount
-}
-
-func (n *Node) CountReceivedRQC(startBlockHeight uint64, endBlockHeight uint64) int {
-	n.Lock.RLock()
-	defer n.Lock.RUnlock()
-
-	count := 0
-	for epoch := startBlockHeight; epoch <= endBlockHeight; epoch++ {
-		count += n.countReceivedRQCLocked(epoch)
-	}
-	return count
 }
 
 // onABADecided handles all three levels of the row-oriented consumer:
@@ -578,10 +569,68 @@ func (n *Node) onABADecided(decision aba.Decision) {
 		"start", decision.Start, "end", decision.End, "step", step)
 }
 
+// startABARequests reserves exactly one local input per range. Waiting for one
+// missing range never blocks another range whose certificates are ready.
 func (n *Node) startABARequests(requests []abaStartRequest) {
 	for _, req := range requests {
-		abaInst := n.getOrCreateABAInstance(req.instanceHeight)
-		abaInst.Propose(req.start, req.end, req.value)
+		id := aba.ABAInstanceID{Start: req.start, End: req.end}
+		n.abaLock.Lock()
+		if n.abaLocalInputs == nil {
+			n.abaLocalInputs = make(map[aba.ABAInstanceID]bool)
+		}
+		if n.abaLocalInputs[id] {
+			n.abaLock.Unlock()
+			continue
+		}
+		n.abaLocalInputs[id] = true
+		n.abaLock.Unlock()
+		request := req
+		if request.value || n.abaInputZeroDelay <= 0 {
+			n.submitABAInput(request)
+			continue
+		}
+		time.AfterFunc(n.abaInputZeroDelay, func() { n.submitABAInput(request) })
+	}
+}
+
+func (n *Node) submitABAInput(req abaStartRequest) {
+	// Recheck only a tentative 0. The normal true path and the explicit best-case
+	// experiment retain their immediate true inputs.
+	if !req.value {
+		req.value = n.hasRQCsForABARequest(req)
+	}
+	inst := n.getOrCreateABAInstance(req.instanceHeight)
+	if inst.IsReleased(req.start, req.end) {
+		return
+	}
+	if req.root {
+		if req.value {
+			n.diagnostics.rootInputTrue.Add(1)
+		} else {
+			n.diagnostics.rootInputFalse.Add(1)
+		}
+	}
+	// This is actual local ABA participation. Remote authenticated participation
+	// may already have recorded an earlier start; its timestamp is retained.
+	n.recordAgreementStartForRange(req.start, req.end)
+	inst.Propose(req.start, req.end, req.value)
+}
+
+func (n *Node) hasRQCsForABARequest(req abaStartRequest) bool {
+	if n.NodeNum <= 0 || req.end < req.start {
+		return false
+	}
+	n.Lock.RLock()
+	defer n.Lock.RUnlock()
+	step := n.decisionRangeStep(req.start, req.end)
+	nodeNum := uint64(n.NodeNum)
+	for sn := req.start; ; sn += step {
+		if !hasRQCCertificate(n.pendingBlocks[sn/nodeNum][sn%nodeNum]) {
+			return false
+		}
+		if req.end-sn < step {
+			return true
+		}
 	}
 }
 
@@ -776,6 +825,9 @@ func (n *Node) advanceViewLocked() {
 			return
 		}
 
+		if dataSN < n.roundNumber*uint64(n.NodeNum) {
+			n.recordResolutionLocked(dataSN, status, block)
+		}
 		n.commitBlockLocked(epoch, block)
 		delete(blockMap, proposerID)
 		if len(blockMap) == 0 {
@@ -798,11 +850,6 @@ func (n *Node) advanceViewLocked() {
 		n.ledger.H = deliveredColumns
 		n.advanceProducerWindowLocked()
 		n.pruneLedgerPayloadsLocked()
-
-		select {
-		case n.nextHeight <- n.ledger.H:
-		default:
-		}
 	}
 
 	n.Logger.Debug("advanced consumer view", "from", oldView, "to", n.consumerView)

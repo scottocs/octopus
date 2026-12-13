@@ -17,7 +17,7 @@ import (
 
 // Implementation of PB using BLS threshold signatures
 //
-// Provable broadcast[sDumbo]
+// Provable broadcast
 //  upon receiving input value (v_s, π)          // only P_s:
 //      multicast (Value, ID, v_s, π)
 //  upon receiving (Value, ID, v_s, π) from P_s for the first time:
@@ -250,7 +250,6 @@ func (p *ProvableBroadcaster) HandlePBValMsg(priKey ed25519.PrivateKey, msg *VAL
 	p.lock.Unlock()
 
 	if shouldOutput {
-		//p.logger.Debug("output value", "proposer", msg.Proposer, "DataSN", msg.DataSN)
 		out := ValueOutput{
 			Proposer: msg.Proposer,
 			DataSN:   msg.DataSN,

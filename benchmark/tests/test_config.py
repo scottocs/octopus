@@ -56,3 +56,10 @@ def test_octopus_root_only_best_case_is_explicit_and_named():
     assert "rootbest" not in normal.config_name(8)
     assert best.octopus_root_only_best_case is True
     assert best.config_name(8).endswith("-rootbest")
+
+
+def test_protocols_must_have_a_node_implementation():
+    for protocol in ("octopus", "dumbong", "tockowl", "fin", "aleabft"):
+        assert BenchParameters(_case(protocol=protocol)).protocol == protocol
+    with pytest.raises(ConfigError, match="Unsupported protocol"):
+        BenchParameters(_case(protocol="unknown"))

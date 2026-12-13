@@ -1,12 +1,14 @@
 package dumbong
 
 import (
+	"github.com/scottocs/octopus/common/control"
 	"reflect"
 
 	"github.com/scottocs/octopus/broadcast_primitive/le"
 	"github.com/scottocs/octopus/broadcast_primitive/pb"
-	"github.com/scottocs/octopus/common/smvba"
 )
+
+type MeasurementDoneMsg struct{ Sender string }
 
 // Broadcast process messages
 // BroadcastProposalMsg contains a proposed block
@@ -15,6 +17,7 @@ type BroadcastProposalMsg struct {
 	Epoch            uint64 // Slot index s
 	Block            *Block
 	PrevThresholdSig []byte // Σ_{s-1}: threshold signature from previous slot
+	AuthorSignature  []byte
 }
 
 // BroadcastVoteMsg is sent when a node receives and validates a block
@@ -25,44 +28,50 @@ type BroadcastVoteMsg struct {
 	SigShare   []byte // σ^s: threshold signature share on TX_{proposer,s}
 }
 
-// SMVBA message types - use type aliases to avoid redundant definitions
-type FINISHMsg = smvba.FINISHMsg
-type DONEMsg = smvba.DONEMsg
-type PREVOTEMsg = smvba.PREVOTEMsg
-type VOTEMsg = smvba.VOTEMsg
-type HALTMsg = smvba.HALTMsg
+// Each SPB phase and view has a distinct threshold-signature statement.
+// V carries the full, externally validated certificate vector, including in HALT.
+type FINISHMsg struct {
+	Proposer string
+	ID, View uint64
+	V, Sigma []byte
+}
+type DONEMsg struct {
+	Proposer string
+	ID, View uint64
+	Share    []byte
+}
+type PREVOTEMsg struct {
+	Proposer          string
+	ID, View, Leader  uint64
+	Yes               bool
+	V, Sigma, NoShare []byte
+}
+type VOTEMsg struct {
+	Proposer                                       string
+	ID, View, Leader                               uint64
+	Yes                                            bool
+	V, Sigma1, Stage2Share, SigmaPN, UnlockedShare []byte
+}
+type HALTMsg struct {
+	Proposer            string
+	ID, View, Leader    uint64
+	V, Sigma2, Election []byte
+}
 
 // Pull messages - for requesting missing blocks
 type PullRequestMsg struct {
 	Sender     string // node sending the pull request
 	ProposerID uint64 // proposer ID of the missing block
 	Epoch      uint64 // slot index (Epoch)
+	Digest     []byte
 }
 
 type PullResponseMsg struct {
-	Sender     string // node responding to the pull request
-	ProposerID uint64 // proposer ID of the block
-	Epoch      uint64 // slot index (Epoch)
-	Block      *Block // the requested block (nil if not found)
-}
-
-// Recovery messages
-type CALLHELPMsg struct {
-	Proposer string
-	ID       uint64
-	HS       []uint64
-}
-
-type HELPMsgM struct {
-	MT []byte   // merkle tree root
-	B  [][]byte // branches
-	M  []byte   // share
-}
-
-type HELPMsg struct {
-	Proposer string
-	ID       uint64
-	M_i      map[uint64]HELPMsgM
+	Sender          string // node responding to the pull request
+	ProposerID      uint64 // proposer ID of the block
+	Epoch           uint64 // slot index (Epoch)
+	Block           *Block // the requested block (nil if not found)
+	AuthorSignature []byte
 }
 
 const (
@@ -89,6 +98,9 @@ const (
 	// Recovery phase
 	CALLHELPTag
 	HELPTag
+	MeasurementDoneTag
+	TockOwlValueTag
+	TockOwlControlTag
 )
 
 // broadcast process
@@ -110,10 +122,11 @@ var smvbaHaltMsg HALTMsg
 var pullRequestMsg PullRequestMsg
 var pullResponseMsg PullResponseMsg
 
-var callHelpMsg CALLHELPMsg
-var helpMsg HELPMsg
-
 var reflectedTypesMap = map[uint8]reflect.Type{
+	control.Tag:          reflect.TypeOf(control.Envelope{}),
+	TockOwlValueTag:      reflect.TypeOf(TockOwlMsg{}),
+	TockOwlControlTag:    reflect.TypeOf(TockOwlMsg{}),
+	MeasurementDoneTag:   reflect.TypeOf(MeasurementDoneMsg{}),
 	BroadcastProposalTag: reflect.TypeOf(broadcastProposalMsg),
 	BroadcastVoteTag:     reflect.TypeOf(broadcastVoteMsg),
 
@@ -130,9 +143,6 @@ var reflectedTypesMap = map[uint8]reflect.Type{
 
 	PullRequestTag:  reflect.TypeOf(pullRequestMsg),
 	PullResponseTag: reflect.TypeOf(pullResponseMsg),
-
-	CALLHELPTag: reflect.TypeOf(callHelpMsg),
-	HELPTag:     reflect.TypeOf(helpMsg),
 }
 
 var smvbaPb1MsgType = map[string]uint8{

@@ -1,58 +1,30 @@
-# If you prefer the allow list template instead of the deny list, see community template:
-# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
-#
-# Binaries for programs and plugins
+# Go
 *.exe
 *.exe~
 *.dll
 *.so
 *.dylib
-
-# Test binary, built with `go test -c`
 *.test
-
-# Code coverage profiles and other test artifacts
 *.out
 coverage.*
 *.coverprofile
 profile.cov
-
-# Dependency directories (remove the comment below to include it)
-# vendor/
-
-# Go workspace file
 go.work
 go.work.sum
+octopus-node
 
-# env file
+# Local settings and output
 .env
-
-# Editor/IDE
-# .idea/
-# .vscode/
-/.vscode
-
+.DS_Store
+/.idea/
+/.vscode/
 /*.log
 /*.csv
 /*.png
-benchmark/*.yaml
-/benchmark/experiments/*.json
-/benchmark/settings.aliyun.json
-/benchmark/aliyun.txt
-/benchmark/AccessKey.csv
-/benchmark/stats
-octopus-node
-/benchmark/download
-/sdumbo/stats
-/dumbong/stats
-/benchmark/plots
-/octopus/stats
-/benchmark/archive
-/paper
+/config_gen/node[0-9]*_*.yaml
+/*/stats/
+/paper/
 /tmp/
 
-# Frozen benchmark artifacts are kept locally; source and manifests remain tracked.
-/archive/aws-benchmark/results/
-/archive/aws-benchmark/inventory.csv
-/archive/octopus/stats/
-/benchmark/.cache/
+# Benchmark source and generated files
+!/benchmark/

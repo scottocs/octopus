@@ -43,7 +43,6 @@ type Config struct {
 	ProducerSpace           int  // octopus: producer broadcast space window (default: abaRowThreshold + 50)
 	OctopusRootOnlyBestCase bool // octopus experiment: force eligible root ABAs to true and disable row ABAs
 	AleaQueueSize           int  // aleabft: maximum locally delivered, not-yet-committed proposals per proposer (default: 1)
-	MVBATimeoutSeconds      int  // optional protocol fail-safe timeout in seconds (default: protocol-specific)
 }
 
 // NewConfig creates a new variable of type Config for test
@@ -137,7 +136,6 @@ func LoadConfig(configPrefix, configName string, configPath ...string) (*Config,
 		TxSize:                  viperConfig.GetInt("tx_size"),
 		OctopusRootOnlyBestCase: viperConfig.GetBool("octopus_root_only_best_case"),
 		AleaQueueSize:           viperConfig.GetInt("alea_queue_size"),
-		MVBATimeoutSeconds:      viperConfig.GetInt("mvba_decision_timeout_seconds"),
 	}
 
 	// Default to true if not specified

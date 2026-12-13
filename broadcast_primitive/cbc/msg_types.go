@@ -23,6 +23,7 @@ type VALMsg struct {
 // (ECHO‖s‖m)
 // for partial signatures
 type EchoDigest struct {
+	Context  string // canonical CBC session, independent of the local receiver
 	Tag      string // "ECHO"
 	Proposer string
 	DataSN   uint64

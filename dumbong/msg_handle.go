@@ -1,578 +1,174 @@
 package dumbong
 
 import (
-	"time"
+	"github.com/scottocs/octopus/conn"
 
 	"github.com/scottocs/octopus/broadcast_primitive/le"
 	"github.com/scottocs/octopus/broadcast_primitive/pb"
-	"github.com/scottocs/octopus/common/utils"
-	"github.com/scottocs/octopus/sign"
 )
 
 // HandleMsgLoop is the main message handling loop
 func (n *Node) HandleMsgLoop() {
 	msgCh := n.Trans.MsgChan()
 
-	for msgWithSig := range msgCh {
-		if n.IsFaulty {
-			continue
-		}
-
-		// Dispatch based on message type
-		var signer string
-		var handle func()
-		var onVerifyFail func()
-
-		switch msgWithSig.RpcType {
-		case BroadcastProposalTag:
-			if m, ok := msgWithSig.Msg.(BroadcastProposalMsg); ok {
-				signer = m.Proposer
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify BroadcastProposal signature", "Epoch", m.Epoch, "sender", m.Proposer)
-				}
-				handle = func() { go n.handleBroadcastProposal(&m) }
-			}
-		case BroadcastVoteTag:
-			if m, ok := msgWithSig.Msg.(BroadcastVoteMsg); ok {
-				signer = m.Proposer
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify BroadcastVote signature", "Epoch", m.Epoch, "sender", m.Proposer)
-				}
-				handle = func() { go n.handleBroadcastVote(&m) }
-			}
-		case SMVBA_PB1_VALTag:
-			if m, ok := msgWithSig.Msg.(pb.VALMsg); ok {
-				signer = m.Proposer
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify SMVBA PB1 VAL signature", "epoch", m.DataSN, "sender", m.Proposer)
-				}
-				handle = func() { go n.HandleSMVBAPB1Val(&m) }
-			}
-		case SMVBA_PB1_ECHOTag:
-			if m, ok := msgWithSig.Msg.(pb.ECHOMsg); ok {
-				signer = m.Sender
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify SMVBA PB1 ECHO signature", "epoch", m.DataSN, "sender", m.Sender)
-				}
-				handle = func() { go n.HandleSMVBAPB1Echo(&m) }
-			}
-		case SMVBA_PB2_VALTag:
-			if m, ok := msgWithSig.Msg.(pb.VALMsg); ok {
-				signer = m.Proposer
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify SMVBA PB2 VAL signature", "epoch", m.DataSN, "sender", m.Proposer)
-				}
-				handle = func() { go n.HandleSMVBAPB2Val(&m) }
-			}
-		case SMVBA_PB2_ECHOTag:
-			if m, ok := msgWithSig.Msg.(pb.ECHOMsg); ok {
-				signer = m.Sender
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify SMVBA PB2 ECHO signature", "epoch", m.DataSN, "sender", m.Sender)
-				}
-				handle = func() { go n.HandleSMVBAPB2Echo(&m) }
-			}
-		case SMVBA_FINISHTag:
-			if m, ok := msgWithSig.Msg.(FINISHMsg); ok {
-				signer = m.Proposer
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify FINISH signature", "epoch", m.ID, "sender", m.Proposer)
-				}
-				handle = func() { go n.handleFinishMsg(&m) }
-			}
-		case SMVBA_LE_SHARETag:
-			if m, ok := msgWithSig.Msg.(le.SHAREMsg); ok {
-				signer = m.Sender
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify LE SHARE signature", "lename", m.Lename, "sender", m.Sender)
-				}
-				handle = func() { go n.HandleLEShareMsg(&m) }
-			}
-		case SMVBA_DONETag:
-			if m, ok := msgWithSig.Msg.(DONEMsg); ok {
-				signer = m.Proposer
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify DONE signature", "epoch", m.ID, "sender", m.Proposer)
-				}
-				handle = func() { go n.handleDoneMsg(&m) }
-			}
-		case SMVBA_PREVOTETag:
-			if m, ok := msgWithSig.Msg.(PREVOTEMsg); ok {
-				signer = m.Proposer
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify PREVOTE signature", "epoch", m.ID, "sender", m.Proposer)
-				}
-				handle = func() { go n.handlePreVoteMsg(&m) }
-			}
-		case SMVBA_VOTETag:
-			if m, ok := msgWithSig.Msg.(VOTEMsg); ok {
-				signer = m.Proposer
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify VOTE signature", "epoch", m.ID, "sender", m.Proposer)
-				}
-				handle = func() { go n.handleVoteMsg(&m) }
-			}
-		case SMVBA_HALTTag:
-			if m, ok := msgWithSig.Msg.(HALTMsg); ok {
-				signer = m.Proposer
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify HALT signature", "epoch", m.ID, "sender", m.Proposer)
-				}
-				handle = func() { go n.handleHaltMsg(&m) }
-			}
-		case PullRequestTag:
-			if m, ok := msgWithSig.Msg.(PullRequestMsg); ok {
-				signer = m.Sender
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify PullRequest signature", "Epoch", m.Epoch, "sender", m.Sender)
-				}
-				handle = func() { go n.handlePullRequest(&m) }
-			}
-		case PullResponseTag:
-			if m, ok := msgWithSig.Msg.(PullResponseMsg); ok {
-				signer = m.Sender
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify PullResponse signature", "Epoch", m.Epoch, "sender", m.Sender)
-				}
-				handle = func() { go n.handlePullResponse(&m) }
-			}
-		case CALLHELPTag:
-			if m, ok := msgWithSig.Msg.(CALLHELPMsg); ok {
-				signer = m.Proposer
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify CALLHELP signature", "epoch", m.ID, "sender", m.Proposer)
-				}
-				handle = func() { go n.handleCallHelpMsg(&m) }
-			}
-		case HELPTag:
-			if m, ok := msgWithSig.Msg.(HELPMsg); ok {
-				signer = m.Proposer
-				onVerifyFail = func() {
-					n.Logger.Error("fail to verify HELP signature", "epoch", m.ID, "sender", m.Proposer)
-				}
-				handle = func() { go n.handleHelpMsg(&m) }
+	for raw := range msgCh {
+		messages := []conn.MsgWithSig{raw}
+		if n.agreementTransport != nil {
+			var err error
+			messages, err = n.agreementTransport.Expand(raw)
+			if err != nil {
+				continue
 			}
 		}
-
-		if handle == nil {
-			continue
-		}
-
-		// Verify signature
-		if !n.VerifySigED25519(signer, msgWithSig.Msg, msgWithSig.Sig) {
-			if onVerifyFail != nil {
-				onVerifyFail()
+		for _, msgWithSig := range messages {
+			if n.IsFaulty {
+				continue
 			}
-			continue
-		}
 
-		// Execute handler
-		handle()
-	}
-}
+			// Dispatch based on message type
+			var signer string
+			var handle func()
+			var onVerifyFail func()
 
-// ============================================================================
-// Broadcast Process Message Handlers
-// ============================================================================
-
-// handleBroadcastProposal handles incoming broadcast proposals
-func (n *Node) handleBroadcastProposal(m *BroadcastProposalMsg) {
-	Epoch := m.Epoch
-	proposerID := n.ClusterIndex[m.Proposer]
-	n.broadcastLock.RLock()
-	pruned := n.payloadPrunedLocked(proposerID, Epoch)
-	n.broadcastLock.RUnlock()
-	if pruned {
-		return
-	}
-
-	n.Logger.Debug("received broadcast proposal", "Epoch", Epoch, "proposer", m.Proposer,
-		"hasPrevSig", len(m.PrevThresholdSig) > 0)
-
-	// Check if this is a future Epoch - need to retrieve missing slots first
-	n.broadcastLock.Lock()
-	lastSeenSlot, exists := n.lastBroadcastedEpoch[proposerID]
-	if exists && Epoch > lastSeenSlot+1 {
-		n.Logger.Warn("received future Epoch proposal, missing slots",
-			"Epoch", Epoch, "lastSeen", lastSeenSlot, "proposer", m.Proposer)
-	}
-	n.lastBroadcastedEpoch[proposerID] = Epoch
-	n.broadcastLock.Unlock()
-
-	// Mark TX_{j,s-1} as "fixed" if we have Σ{j,s-1}
-	if Epoch > 0 && len(m.PrevThresholdSig) > 0 {
-		n.markBlockAsFixed(Epoch-1, proposerID, m.PrevThresholdSig)
-	}
-
-	// Record TX_{j,s}
-	n.broadcastLock.Lock()
-	if _, exists := n.receivedBlocks[Epoch]; !exists {
-		n.receivedBlocks[Epoch] = make(map[uint64]*Block)
-	}
-	n.receivedBlocks[Epoch][proposerID] = m.Block
-	n.broadcastLock.Unlock()
-
-	// Record broadcast start time using block's timestamp
-	dataSN := Epoch*uint64(n.NodeNum) + proposerID
-	n.stats.SetBroadcastStartTime(dataSN, m.Block.Timestamp)
-
-	// Store in ledger as received
-	n.receiveBlock(Epoch, m.Block)
-
-	// Proposal E carries the certificate for payload E-1. Update both this
-	// relation and E+1 in case E arrived later through reordering or pull.
-	n.updateCertifiedVector(proposerID, Epoch)
-	n.updateCertifiedVector(proposerID, Epoch+1)
-
-	// Compute partial signature Σs on received proposal TX_{j,s}
-	sigShare := n.computePartialSignature(m.Block)
-
-	// Send VOTE message carrying Σs to proposer (unicast, not broadcast)
-	if err := n.sendVoteToProposer(Epoch, proposerID, sigShare); err != nil {
-		n.Logger.Error("failed to send vote to proposer", "Epoch", Epoch, "proposerID", proposerID, "error", err)
-	}
-}
-
-// handleBroadcastVote handles incoming broadcast votes with threshold signature shares
-func (n *Node) handleBroadcastVote(m *BroadcastVoteMsg) {
-	n.broadcastLock.Lock()
-
-	Epoch := m.Epoch
-	proposerID := m.ProposerID
-
-	if proposerID != n.Index {
-		n.broadcastLock.Unlock()
-		return
-	}
-	if n.broadcastCertified[Epoch] {
-		n.broadcastLock.Unlock()
-		return
-	}
-
-	// Initialize vote tracking structures
-	if _, exists := n.broadcastVotes[Epoch]; !exists {
-		n.broadcastVotes[Epoch] = make(map[uint64]map[string]bool)
-	}
-	if _, exists := n.broadcastVotes[Epoch][proposerID]; !exists {
-		n.broadcastVotes[Epoch][proposerID] = make(map[string]bool)
-	}
-	if _, exists := n.broadcastVoteSigs[Epoch]; !exists {
-		n.broadcastVoteSigs[Epoch] = make(map[uint64]map[string][]byte)
-	}
-	if _, exists := n.broadcastVoteSigs[Epoch][proposerID]; !exists {
-		n.broadcastVoteSigs[Epoch][proposerID] = make(map[string][]byte)
-	}
-
-	// Record vote and signature share
-	n.broadcastVotes[Epoch][proposerID][m.Proposer] = true
-	n.broadcastVoteSigs[Epoch][proposerID][m.Proposer] = m.SigShare
-
-	// Check if we have q=n-f votes for this block.
-	voteCount := len(n.broadcastVotes[Epoch][proposerID])
-
-	if voteCount >= n.QuorumNum {
-		n.Logger.Debug("received n-f votes for block", "Epoch", Epoch, "proposerID", proposerID, "votes", voteCount)
-
-		// Aggregate threshold signature shares
-		if !n.aggregateThresholdSigLocked(Epoch, proposerID) {
-			n.broadcastLock.Unlock()
-			return
-		}
-		n.broadcastCertified[Epoch] = true
-		delete(n.broadcastVotes, Epoch)
-		delete(n.broadcastVoteSigs, Epoch)
-
-		// Signal vote ready channel if this is our own proposal
-		if proposerID == n.Index {
-			if n.voteReady[Epoch] == nil {
-				n.voteReady[Epoch] = make(chan struct{}, 1)
+			switch msgWithSig.RpcType {
+			case TockOwlValueTag, TockOwlControlTag:
+				if m, ok := msgWithSig.Msg.(TockOwlMsg); ok && n.tockowlMode {
+					signer = m.Sender
+					handle = func() { n.enqueueTockOwl(m) }
+				}
+			case MeasurementDoneTag:
+				if m, ok := msgWithSig.Msg.(MeasurementDoneMsg); ok {
+					signer = m.Sender
+					handle = func() { n.handleMeasurementDone(m) }
+				}
+			case BroadcastProposalTag:
+				if m, ok := msgWithSig.Msg.(BroadcastProposalMsg); ok {
+					signer = m.Proposer
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify BroadcastProposal signature", "Epoch", m.Epoch, "sender", m.Proposer)
+					}
+					handle = func() { go n.handleBroadcastProposal(&m) }
+				}
+			case BroadcastVoteTag:
+				if m, ok := msgWithSig.Msg.(BroadcastVoteMsg); ok {
+					signer = m.Proposer
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify BroadcastVote signature", "Epoch", m.Epoch, "sender", m.Proposer)
+					}
+					handle = func() { go n.handleBroadcastVote(&m) }
+				}
+			case SMVBA_PB1_VALTag:
+				if m, ok := msgWithSig.Msg.(pb.VALMsg); ok {
+					signer = m.Proposer
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify SMVBA PB1 VAL signature", "epoch", m.DataSN, "sender", m.Proposer)
+					}
+					handle = func() { go n.HandleSMVBAPB1Val(&m) }
+				}
+			case SMVBA_PB1_ECHOTag:
+				if m, ok := msgWithSig.Msg.(pb.ECHOMsg); ok {
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify SMVBA PB1 ECHO signature", "epoch", m.DataSN, "sender", m.Sender)
+					}
+					handle = func() { go n.HandleSMVBAPB1Echo(&m) }
+				}
+			case SMVBA_PB2_VALTag:
+				if m, ok := msgWithSig.Msg.(pb.VALMsg); ok {
+					signer = m.Proposer
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify SMVBA PB2 VAL signature", "epoch", m.DataSN, "sender", m.Proposer)
+					}
+					handle = func() { go n.HandleSMVBAPB2Val(&m) }
+				}
+			case SMVBA_PB2_ECHOTag:
+				if m, ok := msgWithSig.Msg.(pb.ECHOMsg); ok {
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify SMVBA PB2 ECHO signature", "epoch", m.DataSN, "sender", m.Sender)
+					}
+					handle = func() { go n.HandleSMVBAPB2Echo(&m) }
+				}
+			case SMVBA_FINISHTag:
+				if m, ok := msgWithSig.Msg.(FINISHMsg); ok {
+					signer = m.Proposer
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify FINISH signature", "epoch", m.ID, "sender", m.Proposer)
+					}
+					handle = func() { go n.handleFinishMsg(&m) }
+				}
+			case SMVBA_LE_SHARETag:
+				if m, ok := msgWithSig.Msg.(le.SHAREMsg); ok {
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify LE SHARE signature", "lename", m.Lename, "sender", m.Sender)
+					}
+					handle = func() { go n.HandleLEShareMsg(&m) }
+				}
+			case SMVBA_DONETag:
+				if m, ok := msgWithSig.Msg.(DONEMsg); ok {
+					signer = m.Proposer
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify DONE signature", "epoch", m.ID, "sender", m.Proposer)
+					}
+					handle = func() { go n.handleDoneMsg(&m) }
+				}
+			case SMVBA_PREVOTETag:
+				if m, ok := msgWithSig.Msg.(PREVOTEMsg); ok {
+					signer = m.Proposer
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify PREVOTE signature", "epoch", m.ID, "sender", m.Proposer)
+					}
+					handle = func() { go n.handlePreVoteMsg(&m) }
+				}
+			case SMVBA_VOTETag:
+				if m, ok := msgWithSig.Msg.(VOTEMsg); ok {
+					signer = m.Proposer
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify VOTE signature", "epoch", m.ID, "sender", m.Proposer)
+					}
+					handle = func() { go n.handleVoteMsg(&m) }
+				}
+			case SMVBA_HALTTag:
+				if m, ok := msgWithSig.Msg.(HALTMsg); ok {
+					signer = m.Proposer
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify HALT signature", "epoch", m.ID, "sender", m.Proposer)
+					}
+					handle = func() { go n.handleHaltMsg(&m) }
+				}
+			case PullRequestTag:
+				if m, ok := msgWithSig.Msg.(PullRequestMsg); ok {
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify PullRequest signature", "Epoch", m.Epoch, "sender", m.Sender)
+					}
+					handle = func() { go n.handlePullRequest(&m) }
+				}
+			case PullResponseTag:
+				if m, ok := msgWithSig.Msg.(PullResponseMsg); ok {
+					signer = m.Sender
+					onVerifyFail = func() {
+						n.Logger.Error("fail to verify PullResponse signature", "Epoch", m.Epoch, "sender", m.Sender)
+					}
+					handle = func() { go n.handlePullResponse(&m) }
+				}
 			}
-			select {
-			case n.voteReady[Epoch] <- struct{}{}:
-			default:
+
+			if handle == nil {
+				continue
 			}
-		}
 
-		// After aggregating threshold signature, check if ready for next MVBA
-		// This is important because the threshold signature might enable progress
-		n.broadcastLock.Unlock()
-		return
-	}
-
-	n.broadcastLock.Unlock()
-}
-
-// ============================================================================
-// SMVBA Message Handlers (delegated to smvba.go)
-// ============================================================================
-
-// handleSMVBAPB1Val, handleSMVBAPB1Echo, handleSMVBAPB2Val, handleSMVBAPB2Echo, handleFinishMsg, handleDoneMsg, handlePreVoteMsg, handleVoteMsg, handleHaltMsg, and handleLEShareMsg are implemented in smvba.go
-
-// handleCallHelpMsg handles CALLHELP messages
-func (n *Node) handleCallHelpMsg(m *CALLHELPMsg) {
-	// Recovery mechanism - not implemented in basic version
-	n.Logger.Debug("received CALLHELP", "epoch", m.ID, "proposer", m.Proposer)
-}
-
-// handleHelpMsg handles HELP messages
-func (n *Node) handleHelpMsg(m *HELPMsg) {
-	// Recovery mechanism - not implemented in basic version
-	n.Logger.Debug("received HELP", "epoch", m.ID, "proposer", m.Proposer)
-}
-
-// ============================================================================
-// Broadcast Process Helper Functions
-// ============================================================================
-
-// updateCertifiedVector records the highest payload actually certified by a
-// subsequent proposal. Proposal E carries the threshold signature for E-1.
-func (n *Node) updateCertifiedVector(proposerID, proposalEpoch uint64) {
-	n.broadcastLock.Lock()
-	defer n.broadcastLock.Unlock()
-
-	if proposalEpoch <= 1 || n.receivedBlocks[proposalEpoch] == nil {
-		return
-	}
-	proposal := n.receivedBlocks[proposalEpoch][proposerID]
-	if proposal == nil || len(proposal.PrevThresholdSig) == 0 {
-		return
-	}
-	certifiedEpoch := proposalEpoch - 1
-	if n.receivedBlocks[certifiedEpoch] == nil || n.receivedBlocks[certifiedEpoch][proposerID] == nil {
-		n.Logger.Debug("cannot update cert vector before certified payload arrives",
-			"proposer", proposerID, "proposalEpoch", proposalEpoch, "certifiedEpoch", certifiedEpoch)
-		return
-	}
-	certifiedBlock := n.receivedBlocks[certifiedEpoch][proposerID]
-	var blockData []byte
-	for _, tx := range certifiedBlock.Transactions {
-		blockData = append(blockData, tx...)
-	}
-	blockDigest := utils.GenMsgHashSum(blockData)
-
-	if current := n.currentCertVector[proposerID]; current != nil && current.Current >= certifiedEpoch {
-		return
-	}
-	n.currentCertVector[proposerID] = &CertEntry{
-		Current:      certifiedEpoch,
-		Digest:       blockDigest,
-		ThresholdSig: proposal.PrevThresholdSig,
-	}
-	n.Logger.Debug("updated cert vector", "proposer", proposerID, "current", certifiedEpoch)
-}
-
-// markBlockAsFixed marks a block as fixed (confirmed by quorum)
-func (n *Node) markBlockAsFixed(Epoch uint64, proposerID uint64, thresholdSig []byte) {
-	n.Lock.Lock()
-	defer n.Lock.Unlock()
-
-	if n.ledger.BlockStatus[Epoch] == nil {
-		n.ledger.BlockStatus[Epoch] = make(map[uint64]uint8)
-	}
-	n.ledger.BlockStatus[Epoch][proposerID] = BlockStatusFixed
-
-	dataSN := Epoch*uint64(n.NodeNum) + proposerID
-	n.stats.SetBroadcastEndTime(dataSN, time.Now().UnixNano())
-
-	n.Logger.Debug("marked block as fixed", "Epoch", Epoch, "proposer", proposerID)
-}
-
-// computePartialSignature computes a partial threshold signature on a block
-func (n *Node) computePartialSignature(block *Block) []byte {
-	// Sign with threshold signature private key share or use dummy value
-	var sigShare []byte
-	if n.useThresholdCrypto {
-		// Hash the block data
-		var blockData []byte
-		for _, tx := range block.Transactions {
-			blockData = append(blockData, tx...)
-		}
-		blockHash := utils.GenMsgHashSum(blockData)
-		sigShare = sign.SignTSPartial(n.TsPrivateKey, blockHash)
-	} else {
-		// Simulation mode: use dummy signature
-		sigShare = []byte("dummy_dumbong_vote_sig")
-	}
-
-	return sigShare
-}
-
-// checkAndSignalMVBAReady checks if ready to start next MVBA
-// wait for at least n-f broadcasts deliver new transactions,
-// i.e., current_j > ordered_j for at least n-f distinct j
-func (n *Node) checkAndSignalMVBAReady() {
-	n.broadcastLock.Lock()
-	defer n.broadcastLock.Unlock()
-
-	// Check if current MVBA epoch has already been signaled to start by this node
-	if n.mvbaEpochStarted[n.currentMVBAEpoch] {
-		return
-	}
-
-	// Count proposers with newly certified payloads (current_j > ordered_j).
-	readyCount := 0
-	currentValues := make([]uint64, n.NodeNum)
-	orderedValues := make([]uint64, n.NodeNum)
-
-	for pid := uint64(0); pid < uint64(n.NodeNum); pid++ {
-		orderedValues[pid] = n.orderedIndices[pid]
-		if certEntry, exists := n.currentCertVector[pid]; exists {
-			currentValues[pid] = certEntry.Current
-			ordered := n.orderedIndices[pid]
-			if certEntry.Current > ordered {
-				readyCount++
+			// Verify signature
+			if (msgWithSig.VerifiedSender == "" || msgWithSig.VerifiedSender != signer) && !n.VerifySigED25519(signer, msgWithSig.Msg, msgWithSig.Sig) {
+				if onVerifyFail != nil {
+					onVerifyFail()
+				}
+				continue
 			}
-			if readyCount >= n.QuorumNum {
-				break
-			}
+
+			// Execute handler
+			handle()
 		}
 	}
-
-	// If at least n-f proposers have new transactions, signal MVBA ready
-	if readyCount >= n.QuorumNum {
-		n.Logger.Debug("MVBA ready condition met", "mvbaEpoch", n.currentMVBAEpoch,
-			"readyCount", readyCount, "required", n.QuorumNum)
-
-		// Send non-blocking signal (don't set mvbaEpochStarted here, let startSMVBA do it)
-		select {
-		case n.mvbaReady <- struct{}{}:
-			// Successfully signaled
-		default:
-			// Channel full, signal already pending
-		}
-	}
-}
-
-// ============================================================================
-// SMVBA Vote Handling Helper Functions
-// ============================================================================
-
-// waitForVoteShares waits for successful aggregation of q=n-f VOTE shares.
-func (n *Node) waitForVoteShares(Epoch uint64) {
-	// Create channel for this Epoch if needed
-	n.broadcastLock.Lock()
-	if n.voteReady[Epoch] == nil {
-		n.voteReady[Epoch] = make(chan struct{}, 1)
-	}
-	voteChan := n.voteReady[Epoch]
-	n.broadcastLock.Unlock()
-
-	// handleBroadcastVote signals only after certificate aggregation succeeds.
-	<-voteChan
-	n.broadcastLock.Lock()
-	delete(n.voteReady, Epoch)
-	n.broadcastLock.Unlock()
-}
-
-// aggregateThresholdSigLocked aggregates threshold signature shares (caller must hold lock)
-func (n *Node) aggregateThresholdSigLocked(Epoch uint64, proposerID uint64) bool {
-	if n.broadcastVoteSigs[Epoch] == nil || n.broadcastVoteSigs[Epoch][proposerID] == nil {
-		return false
-	}
-
-	// Aggregate shares into threshold signature using proper TBLS recovery or use dummy value
-	var thresholdSig []byte
-	if n.useThresholdCrypto {
-		block := n.receivedBlocks[Epoch][proposerID]
-		var blockData []byte
-		for _, tx := range block.Transactions {
-			blockData = append(blockData, tx...)
-		}
-		blockHash := utils.GenMsgHashSum(blockData)
-		sigShares := n.broadcastVoteSigs[Epoch][proposerID]
-		shares := make([][]byte, 0, len(sigShares))
-		for _, share := range sigShares {
-			shares = append(shares, share)
-		}
-		thresholdSig = sign.AssembleIntactTSPartial(shares, n.TsPublicKey, blockHash, n.QuorumNum, n.NodeNum)
-	} else {
-		// Simulation mode: use dummy signature
-		thresholdSig = []byte("dummy_dumbong_threshold_sig")
-	}
-
-	if n.thresholdSigs[Epoch] == nil {
-		n.thresholdSigs[Epoch] = make(map[uint64][]byte)
-	}
-	n.thresholdSigs[Epoch][proposerID] = thresholdSig
-
-	n.Logger.Debug("aggregated threshold signature", "Epoch", Epoch, "proposer", proposerID,
-		"sigLen", len(thresholdSig))
-	return true
-}
-
-// ============================================================================
-// Pull Request Handling
-// ============================================================================
-
-// handlePullRequest handles incoming pull requests
-// Responds with the block if available
-func (n *Node) handlePullRequest(msg *PullRequestMsg) {
-	n.broadcastLock.RLock()
-	defer n.broadcastLock.RUnlock()
-
-	Epoch := msg.Epoch
-	proposerID := msg.ProposerID
-
-	// Check if we have the block
-	if n.receivedBlocks[Epoch] == nil || n.receivedBlocks[Epoch][proposerID] == nil {
-		n.Logger.Debug("pull request received but block not available",
-			"Epoch", Epoch, "proposerID", proposerID, "requester", msg.Sender)
-		return
-	}
-
-	block := n.receivedBlocks[Epoch][proposerID]
-	response := PullResponseMsg{
-		Sender:     n.Name,
-		ProposerID: proposerID,
-		Epoch:      Epoch,
-		Block:      block,
-	}
-
-	go n.sendPullResponse(&response, msg.Sender)
-	n.Logger.Debug("sent pull response", "Epoch", Epoch, "proposerID", proposerID, "to", msg.Sender)
-}
-
-// handlePullResponse handles incoming pull responses
-func (n *Node) handlePullResponse(msg *PullResponseMsg) {
-	if msg.Block == nil {
-		return
-	}
-
-	Epoch := msg.Epoch
-	proposerID := msg.ProposerID
-	proposer, known := n.ClusterName[proposerID]
-	if !known || msg.Block.Epoch != Epoch || msg.Block.ProposerID != proposerID || msg.Block.Proposer != proposer || len(msg.Block.Transactions) == 0 {
-		n.Logger.Error("invalid block in pull response",
-			"Epoch", Epoch, "proposerID", proposerID, "from", msg.Sender)
-		return
-	}
-
-	n.broadcastLock.Lock()
-	if n.payloadPrunedLocked(proposerID, Epoch) {
-		n.broadcastLock.Unlock()
-		return
-	}
-
-	// Check if we still need this block
-	if n.receivedBlocks[Epoch] != nil && n.receivedBlocks[Epoch][proposerID] != nil {
-		n.broadcastLock.Unlock()
-		n.Logger.Warn("received pull response but already have block", "Epoch", Epoch, "proposerID", proposerID, "from", msg.Sender)
-		return // Already have it
-	}
-
-	// Store the block
-	if n.receivedBlocks[Epoch] == nil {
-		n.receivedBlocks[Epoch] = make(map[uint64]*Block)
-	}
-	n.receivedBlocks[Epoch][proposerID] = msg.Block
-	n.broadcastLock.Unlock()
-
-	dataSN := Epoch*uint64(n.NodeNum) + proposerID
-	n.stats.SetBroadcastStartTime(dataSN, msg.Block.Timestamp)
-	n.stats.SetBroadcastEndTime(dataSN, time.Now().UnixNano())
-	n.receiveBlock(Epoch, msg.Block)
-	n.updateCertifiedVector(proposerID, Epoch)
-	n.updateCertifiedVector(proposerID, Epoch+1)
-
-	n.Logger.Info("received block via pull", "Epoch", Epoch, "proposerID", proposerID, "from", msg.Sender)
 }

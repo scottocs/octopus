@@ -1,90 +1,90 @@
 package dumbong
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"github.com/scottocs/octopus/common/control"
+	"github.com/scottocs/octopus/sign"
 
 	"github.com/scottocs/octopus/common/network"
 )
 
 // broadcastMessage is a helper function to broadcast a message to all nodes
 func (n *Node) broadcastMessage(msg interface{}, msgTag uint8) error {
-	return network.BroadcastMessage(msg, msgTag, n.PrivateKey, n.ClusterAddr, n.ClusterPort, n.Trans)
+	if n.safety != nil && n.safety.send != nil {
+		for to := range n.ClusterAddr {
+			n.safety.send(to, msgTag, msg)
+		}
+		return nil
+	}
+	if n.Trans == nil {
+		return fmt.Errorf("transport not started")
+	}
+	if n.agreementTransport != nil && (msgTag == TockOwlControlTag || msgTag == MeasurementDoneTag || msgTag >= SMVBA_LE_SHARETag && msgTag <= SMVBA_HALTTag) {
+		err := n.agreementTransport.Broadcast(msgTag, msg)
+		if !errors.Is(err, control.ErrItemTooLarge) {
+			return err
+		}
+		// Large certificate vectors keep ordinary per-message authentication rather
+		// than being silently dropped by the bounded coalescing frame format.
+	}
+	return network.BroadcastMessageParallel(msg, msgTag, n.PrivateKey, n.ClusterAddr, n.ClusterPort, n.Trans)
 }
 
 // broadcastProposal broadcasts a block proposal with previous threshold signature
-func (n *Node) broadcastProposal(block *Block, prevThresholdSig []byte) error {
-	// Record broadcast start time
-	dataSN := block.Epoch*uint64(n.NodeNum) + block.ProposerID
-	n.stats.SetBroadcastStartTime(dataSN, block.Timestamp)
-
-	msg := &BroadcastProposalMsg{
-		Proposer:         n.Name,
-		Epoch:            block.Epoch,
-		Block:            block,
-		PrevThresholdSig: prevThresholdSig,
+func (n *Node) broadcastProposal(block *Block, prev []byte) error {
+	block.PrevThresholdSig = bytes.Clone(prev)
+	sig := sign.SignEd25519(n.PrivateKey, authorStatement(block))
+	if err := n.safety.store(signedProposal{block, sig}); err != nil {
+		return err
 	}
-
 	n.broadcastLock.Lock()
-	if _, exists := n.receivedBlocks[block.Epoch]; !exists {
-		n.receivedBlocks[block.Epoch] = make(map[uint64]*Block)
+	if n.receivedBlocks[block.Epoch] == nil {
+		n.receivedBlocks[block.Epoch] = map[uint64]*Block{}
 	}
-	n.receivedBlocks[block.Epoch][block.ProposerID] = block
+	n.receivedBlocks[block.Epoch][n.Index] = block
+	n.safety.ownDigests[block.Epoch] = proposalHash(block)
 	n.broadcastLock.Unlock()
+	n.stats.SetBroadcastStartTime(block.Epoch*uint64(n.NodeNum)+n.Index, block.Timestamp)
+	return n.broadcastMessage(&BroadcastProposalMsg{Proposer: n.Name, Epoch: block.Epoch, Block: block, PrevThresholdSig: prev, AuthorSignature: sig}, BroadcastProposalTag)
+}
 
-	return n.broadcastMessage(msg, BroadcastProposalTag)
+func (n *Node) sendAsync(to string, msg interface{}, tag uint8) {
+	if n.safety != nil && n.safety.send != nil {
+		n.safety.send(to, tag, msg)
+		return
+	}
+	go func() { _ = network.SendMessage(msg, tag, to, n.PrivateKey, n.ClusterAddr, n.ClusterPort, n.Trans) }()
 }
 
 // sendVoteToProposer sends a vote with threshold signature share to the proposer only
-func (n *Node) sendVoteToProposer(Epoch uint64, proposerID uint64, sigShare []byte) error {
-	msg := &BroadcastVoteMsg{
-		Proposer:   n.Name,
-		Epoch:      Epoch,
-		ProposerID: proposerID,
-		SigShare:   sigShare,
+func (n *Node) sendVoteToProposer(epoch, pid uint64, share []byte) error {
+	to, known := n.ClusterName[pid]
+	if !known {
+		return fmt.Errorf("unknown proposer")
 	}
-	// Get proposer name from cluster index
-	var proposerName string
-	for name, idx := range n.ClusterIndex {
-		if idx == proposerID {
-			proposerName = name
-			break
-		}
+	msg := &BroadcastVoteMsg{Proposer: n.Name, Epoch: epoch, ProposerID: pid, SigShare: share}
+	if n.safety != nil && n.safety.send != nil {
+		n.safety.send(to, BroadcastVoteTag, msg)
+		return nil
 	}
-	return network.SendMessage(msg, BroadcastVoteTag, proposerName, n.PrivateKey, n.ClusterAddr, n.ClusterPort, n.Trans)
+	if n.Trans == nil {
+		return fmt.Errorf("transport not started")
+	}
+	return network.SendMessage(msg, BroadcastVoteTag, to, n.PrivateKey, n.ClusterAddr, n.ClusterPort, n.Trans)
 }
 
 // ============================================================================
 // Pull Message Sending
 // ============================================================================
 
-// broadcastPullRequest broadcasts a pull request to all nodes
-func (n *Node) broadcastPullRequest(Epoch, proposerID uint64) error {
-	msg := PullRequestMsg{
-		Sender:     n.Name,
-		ProposerID: proposerID,
-		Epoch:      Epoch,
-	}
-	return n.broadcastMessage(msg, PullRequestTag)
-}
-
-// sendPullRequestToProposer requests a missing payload from its correct
-// proposer. The experiment fault model is silent crash-only, so a certificate
-// with progress for proposerID implies that proposer is provisioned.
-func (n *Node) sendPullRequestToProposer(Epoch, proposerID uint64) error {
-	msg := PullRequestMsg{
-		Sender:     n.Name,
-		ProposerID: proposerID,
-		Epoch:      Epoch,
-	}
-	proposer, ok := n.ClusterName[proposerID]
-	if !ok {
-		return fmt.Errorf("unknown proposer ID %d", proposerID)
-	}
-	return network.SendMessage(msg, PullRequestTag, proposer, n.PrivateKey, n.ClusterAddr, n.ClusterPort, n.Trans)
-}
-
 // sendPullResponse sends a pull response to a specific target node
 func (n *Node) sendPullResponse(msg *PullResponseMsg, target string) error {
+	if n.safety != nil && n.safety.send != nil {
+		n.safety.send(target, PullResponseTag, msg)
+		return nil
+	}
 	return network.SendMessage(*msg, PullResponseTag, target, n.PrivateKey, n.ClusterAddr, n.ClusterPort, n.Trans)
 }
 
@@ -130,14 +130,4 @@ func (n *Node) broadcastHaltMsg(msg *HALTMsg) error {
 		return nil
 	}
 	return n.broadcastMessage(msg, SMVBA_HALTTag)
-}
-
-// broadcastCallHelpMsg broadcasts a CALLHELP message to all nodes
-func (n *Node) broadcastCallHelpMsg(msg *CALLHELPMsg) error {
-	return n.broadcastMessage(msg, CALLHELPTag)
-}
-
-// broadcastHelpMsg broadcasts a HELP message to all nodes
-func (n *Node) broadcastHelpMsg(msg *HELPMsg) error {
-	return n.broadcastMessage(msg, HELPTag)
 }

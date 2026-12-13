@@ -2,6 +2,7 @@ package octopus
 
 import (
 	"fmt"
+	"github.com/scottocs/octopus/common/control"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,12 @@ import (
 
 const rootOnlyMaxActiveConnsPerTarget = 4
 
+// ABAInputZeroDelay is the grace period before a missing-certificate input can
+// become 0. Configure it before constructing nodes; each node snapshots it so
+// running timers do not race with a later configuration change. Nonpositive
+// values disable the wait. A ready input 1 is always submitted immediately.
+var ABAInputZeroDelay = 15 * time.Millisecond
+
 type octopusDiagnostics struct {
 	rootInputTrue       atomic.Uint64
 	rootInputFalse      atomic.Uint64
@@ -28,11 +35,13 @@ type octopusDiagnostics struct {
 }
 
 type Node struct {
-	*base.BaseNode // Embedded base node with common fields
+	orderedResolutions []resolutionEntry
+	*base.BaseNode     // Embedded base node with common fields
 
-	useThresholdCrypto bool // whether to use threshold crypto
-	abaRowThreshold    int  // number of consecutive columns covered by one root ABA batch
-	rootOnlyBestCase   bool // experiment mode: force eligible root ABAs true and disable row ABAs
+	useThresholdCrypto bool          // whether to use threshold crypto
+	abaRowThreshold    int           // number of consecutive columns covered by one root ABA batch
+	rootOnlyBestCase   bool          // experiment mode: force eligible root ABAs true and disable row ABAs
+	abaInputZeroDelay  time.Duration // snapshot of ABAInputZeroDelay
 
 	ledger                     *Ledger
 	pendingBlocks              map[uint64]map[uint64]*Block // map from block height k to proposer i to block
@@ -48,8 +57,6 @@ type Node struct {
 	pullPreferredPeers         map[uint64]string            // last successful responder by proposer ID
 
 	roundNumber uint64 // the number of rounds the protocol will run
-
-	nextHeight chan uint64 // inform that the protocol can enter to next height
 
 	// Statistics
 	stats            *Statistics
@@ -68,7 +75,9 @@ type Node struct {
 	abaListeners    map[uint64]bool            // track if listener is started
 	abaStarted      map[uint64]bool            // track blocks whose root batch ABA has been started
 	agreementRanges map[aba.ABAInstanceID]bool // timing initialized once per ABA range
+	abaLocalInputs  map[aba.ABAInstanceID]bool // reserved local inputs, including pending timers; protected by abaLock
 	diagnostics     octopusDiagnostics
+	abaTransport    *control.Transport
 }
 
 func NewNode(conf *config.Config, producerSpace uint64) *Node {
@@ -105,6 +114,7 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 		useThresholdCrypto: conf.UseThresholdCrypto,
 		abaRowThreshold:    conf.AbaRowThreshold,
 		rootOnlyBestCase:   conf.OctopusRootOnlyBestCase,
+		abaInputZeroDelay:  ABAInputZeroDelay,
 	}
 	if n.rootOnlyBestCase {
 		n.MaxActiveConnsPerTarget = rootOnlyMaxActiveConnsPerTarget
@@ -132,8 +142,6 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 	n.pullRecoveries = make(map[uint64]bool)
 	n.pullPreferredPeers = make(map[uint64]string)
 
-	n.nextHeight = make(chan uint64, 1)
-
 	n.stats = base.NewStatistics()
 	n.statisticsFinish = make(chan bool, 1)
 	n.abaInstanceNum = 0
@@ -144,28 +152,13 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 	n.abaListeners = make(map[uint64]bool)
 	n.abaStarted = make(map[uint64]bool)
 	n.agreementRanges = make(map[aba.ABAInstanceID]bool)
+	n.abaLocalInputs = make(map[aba.ABAInstanceID]bool)
 
+	n.abaTransport = control.New(n.BaseNode, "Octopus", reflectedTypesMap, func(tag uint8, _ interface{}) bool { return tag >= ABA_BVALTag && tag <= ABA_FINISHTag })
 	return &n
 }
 
-// NOTE - This is the runloop which Producer are blocked before Consumer finish current height
-func (n *Node) RunLoopBlockEveryHeight() {
-	var currentHeight uint64
-	currentHeight = 0
-	for {
-		if currentHeight > n.roundNumber {
-			break
-		}
-		go n.broadcastBlock(currentHeight, n.Index)
-		currentHeight = <-n.nextHeight
-	}
-	// wait until every proposer reaches the final height and all heights are filled
-	n.waitUntilAllBlocksCommitted()
-
-	n.calculateAndLogStatistics()
-}
-
-// NOTE - Producer are blocked only when space is full
+// RunLoop broadcasts within the producer window and waits for ordered delivery.
 func (n *Node) RunLoop() {
 	// Producer goroutine: continuously tries to broadcast blocks
 	producerDone := make(chan bool, 1)
@@ -287,6 +280,19 @@ func (n *Node) calculateAndLogStatistics() {
 		cbcDiagnostics.FINALSendFailures += snapshot.FINALSendFailures
 	}
 	n.cbcLock.RUnlock()
+	if n.abaTransport != nil {
+		n.Logger.Info("ABA transport diagnostics", "counters", n.abaTransport.Snapshot())
+	}
+	var coinAttempts, coinSent, coinDuplicates uint64
+	n.abaLock.RLock()
+	for _, inst := range n.abaInstances {
+		a, b, c := inst.CoinShareDiagnostics()
+		coinAttempts += a
+		coinSent += b
+		coinDuplicates += c
+	}
+	n.abaLock.RUnlock()
+	n.Logger.Info("ABA coin-share diagnostics", "attempts", coinAttempts, "signed", coinSent, "duplicates", coinDuplicates, "suppressed", coinAttempts-coinSent)
 	n.Logger.Info("Octopus diagnostics",
 		"rootInputTrue", n.diagnostics.rootInputTrue.Load(),
 		"rootInputFalse", n.diagnostics.rootInputFalse.Load(),
@@ -357,14 +363,6 @@ func (n *Node) receiveBlock(height uint64, block *Block) {
 		n.advanceViewLocked()
 	}
 
-	//n.Logger.Debug("received block", "height", height, "proposer", block.Proposer, "proposerID", proposerID)
-}
-
-// commitBlock commits a block to the ledger with statistics tracking
-func (n *Node) commitBlock(height uint64, block *Block) {
-	n.Lock.Lock()
-	defer n.Lock.Unlock()
-	n.commitBlockLocked(height, block)
 }
 
 // commitBlockLocked commits a block to the ledger (caller must hold lock)
@@ -486,6 +484,9 @@ func (n *Node) getOrCreateABAInstance(abaKey uint64) *aba.AsynchronousBinaryAgre
 		n.useThresholdCrypto,
 	)
 
+	if n.abaTransport != nil {
+		inst.SetBroadcaster(n.abaTransport.Broadcast)
+	}
 	n.abaInstances[abaKey] = inst
 
 	// Start listener for this instance
@@ -543,7 +544,6 @@ func (n *Node) StatisticsFinish() chan bool {
 }
 
 // SetAbaRowThreshold sets the number of columns covered by one root ABA batch.
-// The method keeps the historical configuration name for compatibility.
 func (n *Node) SetAbaRowThreshold(threshold int) {
 	if threshold <= 0 {
 		threshold = 1

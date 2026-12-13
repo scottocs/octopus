@@ -157,23 +157,74 @@ func SignTSPartial(priKey *share.PriShare, data []byte) []byte {
 
 // AssembleIntactTSPartial assembles the intact threshold signature.
 func AssembleIntactTSPartial(partialSigs [][]byte, pubPoly *share.PubPoly, data []byte, t, n int) []byte {
-	suite := bn256.NewSuite()
-	intactSig, err := tbls.Recover(suite, pubPoly, data, partialSigs, t, n)
+	intactSig, err := AssembleIntactTSPartialSafe(partialSigs, pubPoly, data, t, n)
 	if err != nil {
 		panic(err)
 	}
 	return intactSig
 }
 
-// AssembleIntactTSPartialSafe assembles the intact threshold signature with error handling.
-// Returns error instead of panicking for better fault tolerance.
+// AssembleIntactTSPartialSafe verifies distinct shares through the SAME cached
+// verification path used at admission, then interpolates their G1 points.
+// Kyber tbls.Recover performs its own BLS verification and must not be used here:
+// it would repeat pairings for shares already verified by the protocol.
+// No caller-controlled "already verified" flag can bypass verification.
 func AssembleIntactTSPartialSafe(partialSigs [][]byte, pubPoly *share.PubPoly, data []byte, t, n int) ([]byte, error) {
-	suite := bn256.NewSuite()
-	intactSig, err := tbls.Recover(suite, pubPoly, data, partialSigs, t, n)
-	if err != nil {
-		return nil, fmt.Errorf("threshold signature recovery failed: %w", err)
+	if pubPoly == nil || t <= 0 || n < t || pubPoly.Threshold() != t {
+		return nil, fmt.Errorf("invalid threshold recovery parameters")
 	}
-	return intactSig, nil
+	suite := bn256.NewSuite()
+	points := make([]*share.PubShare, 0, t)
+	seen := make(map[int]bool, t)
+	for _, raw := range partialSigs {
+		// Keep the bytes used for interpolation identical to the verified bytes.
+		signature := bytes.Clone(raw)
+		part := tbls.SigShare(signature)
+		index, err := part.Index()
+		if err != nil || index < 0 || index >= n {
+			return nil, fmt.Errorf("invalid threshold share index")
+		}
+		if seen[index] {
+			continue
+		}
+		ok, err := VerifyTSPartial(pubPoly, index, data, signature)
+		if err != nil {
+			return nil, fmt.Errorf("invalid threshold share: %w", err)
+		}
+		if !ok {
+			return nil, fmt.Errorf("invalid threshold share")
+		}
+		point := suite.G1().Point()
+		if err := point.UnmarshalBinary(part.Value()); err != nil {
+			return nil, fmt.Errorf("invalid threshold share point: %w", err)
+		}
+		seen[index] = true
+		points = append(points, &share.PubShare{I: index, V: point})
+		if len(points) == t {
+			break
+		}
+	}
+	if len(points) < t {
+		return nil, fmt.Errorf("only %d distinct shares, need %d", len(points), t)
+	}
+	point, err := share.RecoverCommit(suite.G1(), points, t, n)
+	if err != nil {
+		return nil, fmt.Errorf("threshold interpolation failed: %w", err)
+	}
+	intact, err := point.MarshalBinary()
+	if err != nil {
+		return nil, err
+	}
+	// Aggregate verification is a distinct security check, not another check of
+	// each partial. Repeated consumers reuse the existing intact-signature cache.
+	ok, err := VerifyTS(pubPoly, data, intact)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("invalid reconstructed threshold signature")
+	}
+	return intact, nil
 }
 
 // VerifyTS verifies the threshold signature.

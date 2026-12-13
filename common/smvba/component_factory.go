@@ -13,6 +13,7 @@ import (
 
 // ComponentConfig holds the configuration for creating SMVBA components
 type ComponentConfig struct {
+	ControlBroadcast     func(uint8, interface{}) error
 	NodeName             string
 	ProtocolName         string
 	ClusterAddr          map[string]string
@@ -173,6 +174,9 @@ func (f *SMVBAComponentFactory) GetOrCreateLE(epoch uint64, view uint64) *le.Lea
 		f.config.UseThresholdCrypto,
 	)
 
+	if f.config.ControlBroadcast != nil {
+		inst.SetBroadcaster(f.config.ControlBroadcast)
+	}
 	f.leInstances[epoch][view] = inst
 	return inst
 }

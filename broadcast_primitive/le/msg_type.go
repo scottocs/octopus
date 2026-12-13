@@ -1,6 +1,6 @@
 package le
 
-// LeaderElection[sDumbo]:
+// LeaderElection:
 // 	upon the protocol is activate on identifier ID do
 // 		σ_i ← SignShare(2f+1)(sk_i, ID)
 // 		multicast (SHARE, ID, σ_i)

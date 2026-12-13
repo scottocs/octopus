@@ -1,6 +1,7 @@
 package aleabft
 
 import (
+	"github.com/scottocs/octopus/common/control"
 	"reflect"
 
 	"github.com/scottocs/octopus/broadcast_primitive/aba"
@@ -53,6 +54,7 @@ var fillGapMsg FillGapMsg
 var fillerMsg FillerMsg
 
 var reflectedTypesMap = map[uint8]reflect.Type{
+	control.Tag:      reflect.TypeOf(control.Envelope{}),
 	VCBCValTag:       reflect.TypeOf(cbcValMsg),
 	VCBCEchoTag:      reflect.TypeOf(cbcEchoMsg),
 	VCBCFinalTag:     reflect.TypeOf(cbcFinalMsg),

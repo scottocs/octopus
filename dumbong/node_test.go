@@ -13,7 +13,7 @@ import (
 	"github.com/hashicorp/go-hclog"
 	"github.com/scottocs/octopus/common/base"
 	"github.com/scottocs/octopus/common/smvba"
-	"github.com/scottocs/octopus/common/utils"
+	"github.com/scottocs/octopus/common/testutil"
 	"github.com/scottocs/octopus/config"
 	"github.com/scottocs/octopus/conn"
 	"github.com/scottocs/octopus/sign"
@@ -242,35 +242,27 @@ func TestLedgerStoresCompactBlocks(t *testing.T) {
 }
 
 func TestBroadcastVoteStateReleasedAfterCertification(t *testing.T) {
-	node := &Node{
-		BaseNode: &base.BaseNode{
-			Index:     0,
-			NodeNum:   4,
-			QuorumNum: 2,
-			Logger:    hclog.NewNullLogger(),
-		},
-		broadcastVotes:     make(map[uint64]map[uint64]map[string]bool),
-		broadcastVoteSigs:  make(map[uint64]map[uint64]map[string][]byte),
-		thresholdSigs:      make(map[uint64]map[uint64][]byte),
-		broadcastCertified: make(map[uint64]bool),
-		voteReady:          make(map[uint64]chan struct{}),
+	confs := testutil.ReplicaConfigs(t, 4, 10, 2, nil)
+	node := NewNode(confs[0])
+	defer node.Stop()
+	block := node.NewBlockWithSlot(5, nil)
+	node.receivedBlocks[5] = map[uint64]*Block{0: block}
+	statement := broadcastStatement(0, 5, proposalHash(block))
+	for _, i := range []int{0, 1, 2} {
+		node.handleBroadcastVote(&BroadcastVoteMsg{Proposer: confs[i].Name, Epoch: 5, ProposerID: 0, SigShare: sign.SignTSPartial(confs[i].TsPrivateKey, statement)})
 	}
-
-	node.handleBroadcastVote(&BroadcastVoteMsg{Proposer: "node1", Epoch: 5, ProposerID: 0, SigShare: []byte("s1")})
-	node.handleBroadcastVote(&BroadcastVoteMsg{Proposer: "node2", Epoch: 5, ProposerID: 0, SigShare: []byte("s2")})
-
 	if !node.broadcastCertified[5] || len(node.thresholdSigs[5][0]) == 0 {
-		t.Fatal("vote quorum did not retain its compact certificate")
+		t.Fatal("valid quorum did not retain certificate")
 	}
 	if _, ok := node.broadcastVotes[5]; ok {
-		t.Fatal("vote sender map survived certification")
+		t.Fatal("vote map retained")
 	}
 	if _, ok := node.broadcastVoteSigs[5]; ok {
-		t.Fatal("vote share map survived certification")
+		t.Fatal("share map retained")
 	}
 	node.waitForVoteShares(5)
 	if _, ok := node.voteReady[5]; ok {
-		t.Fatal("vote-ready channel survived consumption")
+		t.Fatal("vote channel retained")
 	}
 }
 
@@ -286,11 +278,10 @@ func TestRetireMVBAEpochDropsStateAndRejectsRecreation(t *testing.T) {
 		GetTransport:         func() *conn.NetworkTransport { return nil },
 	}
 	node := &Node{
-		BaseNode:         &base.BaseNode{Logger: hclog.NewNullLogger()},
-		mvbaInstances:    make(map[uint64]*MVBAInstance),
-		mvbaRetired:      make(map[uint64]bool),
-		mvbaEpochStarted: make(map[uint64]bool),
-		smvbaFactory:     smvba.NewSMVBAComponentFactory(componentConfig, nil, nil, nil),
+		BaseNode:      &base.BaseNode{Logger: hclog.NewNullLogger()},
+		mvbaInstances: make(map[uint64]*MVBAInstance),
+		mvbaRetired:   make(map[uint64]bool),
+		smvbaFactory:  smvba.NewSMVBAComponentFactory(componentConfig, nil, nil, nil),
 	}
 	inst := node.getOrCreateMVBAInstance(7)
 	inst.OriginalWiData = []byte("large Wi")
@@ -322,41 +313,33 @@ func TestRetireMVBAEpochDropsStateAndRejectsRecreation(t *testing.T) {
 }
 
 func TestCertifiedVectorReferencesPreviousPayload(t *testing.T) {
-	first := &Block{
-		Proposer:     "node0",
-		ProposerID:   0,
-		Epoch:        1,
-		Transactions: [][]byte{{1, 2, 3}},
+	confs := testutil.ReplicaConfigs(t, 4, 2, 2, nil)
+	node := NewNode(confs[0])
+	defer node.Stop()
+	first := node.NewBlockWithSlot(1, nil)
+	hash := proposalHash(first)
+	parts := [][]byte{}
+	for _, c := range confs[:3] {
+		parts = append(parts, sign.SignTSPartial(c.TsPrivateKey, broadcastStatement(0, 1, hash)))
 	}
-	certificate := []byte{9, 8, 7}
-	second := &Block{
-		Proposer:         "node0",
-		ProposerID:       0,
-		Epoch:            2,
-		Transactions:     [][]byte{{4, 5, 6}},
-		PrevThresholdSig: certificate,
+	certificate, err := sign.AssembleIntactTSPartialSafe(parts, node.TsPublicKey, broadcastStatement(0, 1, hash), 3, 4)
+	if err != nil {
+		t.Fatal(err)
 	}
-	node := &Node{
-		BaseNode: &base.BaseNode{Logger: hclog.NewNullLogger()},
-		receivedBlocks: map[uint64]map[uint64]*Block{
-			1: {0: first},
-			2: {0: second},
-		},
-		currentCertVector: make(CertVector),
-	}
-
+	second := node.NewBlockWithSlot(2, certificate)
+	second.PrevDigest = hash
+	node.receivedBlocks[1] = map[uint64]*Block{0: first}
+	node.receivedBlocks[2] = map[uint64]*Block{0: second}
 	node.updateCertifiedVector(0, 2)
-
 	entry := node.currentCertVector[0]
-	if entry == nil || entry.Current != 1 {
-		t.Fatalf("certified current = %+v, want slot 1", entry)
+	if entry == nil || entry.Current != 1 || !bytes.Equal(entry.Digest, hash) || !bytes.Equal(entry.ThresholdSig, certificate) {
+		t.Fatalf("incorrect preceding certificate: %+v", entry)
 	}
-	if !bytes.Equal(entry.ThresholdSig, certificate) {
-		t.Fatalf("threshold signature = %v, want %v", entry.ThresholdSig, certificate)
-	}
-	expectedDigest := utils.GenMsgHashSum([]byte{1, 2, 3})
-	if !bytes.Equal(entry.Digest, expectedDigest) {
-		t.Fatalf("digest = %x, want previous payload digest %x", entry.Digest, expectedDigest)
+	second.PrevThresholdSig = []byte("forged")
+	delete(node.currentCertVector, 0)
+	node.updateCertifiedVector(0, 2)
+	if node.currentCertVector[0] != nil {
+		t.Fatal("invalid predecessor proof accepted")
 	}
 }
 

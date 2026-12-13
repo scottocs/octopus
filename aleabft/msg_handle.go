@@ -3,90 +3,101 @@ package aleabft
 import (
 	"github.com/scottocs/octopus/broadcast_primitive/aba"
 	"github.com/scottocs/octopus/broadcast_primitive/cbc"
+	"github.com/scottocs/octopus/conn"
 )
 
 func (n *Node) HandleMsgLoop() {
 	msgCh := n.Trans.MsgChan()
-	for msgWithSig := range msgCh {
-		if n.IsFaultyNode() {
-			continue
+	for raw := range msgCh {
+		messages := []conn.MsgWithSig{raw}
+		if n.abaTransport != nil {
+			var err error
+			messages, err = n.abaTransport.Expand(raw)
+			if err != nil {
+				continue
+			}
 		}
+		for _, msgWithSig := range messages {
+			if n.IsFaultyNode() {
+				continue
+			}
 
-		signer, ok := n.messageSigner(msgWithSig.RpcType, msgWithSig.Msg)
-		if !ok {
-			continue
-		}
-		if !n.VerifySigED25519(signer, msgWithSig.Msg, msgWithSig.Sig) {
-			continue
-		}
+			signer, ok := n.messageSigner(msgWithSig.RpcType, msgWithSig.Msg)
+			if !ok {
+				continue
+			}
+			if (msgWithSig.VerifiedSender == "" || msgWithSig.VerifiedSender != signer) && !n.VerifySigED25519(signer, msgWithSig.Msg, msgWithSig.Sig) {
+				continue
+			}
 
-		switch msgWithSig.RpcType {
-		case FillGapTag:
-			if m, ok := msgWithSig.Msg.(FillGapMsg); ok {
-				go n.onFillGap(m)
-			}
-		case FillerTag:
-			if m, ok := msgWithSig.Msg.(FillerMsg); ok {
-				go n.onFiller(m)
-			}
-		case VCBCValTag:
-			if m, ok := msgWithSig.Msg.(cbc.VALMsg); ok {
-				slot := m.DataSN / uint64(n.NodeNum)
-				go n.getOrCreateVCBCInstance(slot).HandleCBCValMsg(n.PrivateKey, &m)
-			}
-		case VCBCEchoTag:
-			if m, ok := msgWithSig.Msg.(cbc.ECHOMsg); ok {
-				slot := m.DataSN / uint64(n.NodeNum)
-				go n.getOrCreateVCBCInstance(slot).HandleCBCEchoMsg(n.PrivateKey, &m)
-			}
-		case VCBCFinalTag:
-			if m, ok := msgWithSig.Msg.(cbc.FINALMsg); ok {
-				slot := m.DataSN / uint64(n.NodeNum)
-				go n.getOrCreateVCBCInstance(slot).HandleCBCFinalMsg(n.PrivateKey, &m)
-			}
-		case ABA_BVALTag:
-			if m, ok := msgWithSig.Msg.(aba.BVALMsg); ok {
-				if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
-					go inst.HandleBVALMsg(&m)
+			switch msgWithSig.RpcType {
+			case FillGapTag:
+				if m, ok := msgWithSig.Msg.(FillGapMsg); ok {
+					go n.onFillGap(m)
 				}
-			}
-		case ABA_AUXTag:
-			if m, ok := msgWithSig.Msg.(aba.AUXMsg); ok {
-				if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
-					go inst.HandleAUXMsg(&m)
+			case FillerTag:
+				if m, ok := msgWithSig.Msg.(FillerMsg); ok {
+					go n.onFiller(m)
 				}
-			}
-		case ABA_CONFTag:
-			if m, ok := msgWithSig.Msg.(aba.CONFMsg); ok {
-				if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
-					go inst.HandleCONFMsg(&m)
+			case VCBCValTag:
+				if m, ok := msgWithSig.Msg.(cbc.VALMsg); ok {
+					slot := m.DataSN / uint64(n.NodeNum)
+					go n.getOrCreateVCBCInstance(slot).HandleCBCValMsg(n.PrivateKey, &m)
 				}
-			}
-		case ABA_COINSHARETag:
-			if m, ok := msgWithSig.Msg.(aba.COINSHAREMsg); ok {
-				if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
-					go inst.HandleCOINShare(&m)
+			case VCBCEchoTag:
+				if m, ok := msgWithSig.Msg.(cbc.ECHOMsg); ok {
+					slot := m.DataSN / uint64(n.NodeNum)
+					go n.getOrCreateVCBCInstance(slot).HandleCBCEchoMsg(n.PrivateKey, &m)
 				}
-			}
-		case ABA_DECIDETag:
-			if m, ok := msgWithSig.Msg.(aba.DECIDEMsg); ok {
-				if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
-					go inst.HandleDECIDE(&m)
+			case VCBCFinalTag:
+				if m, ok := msgWithSig.Msg.(cbc.FINALMsg); ok {
+					slot := m.DataSN / uint64(n.NodeNum)
+					go n.getOrCreateVCBCInstance(slot).HandleCBCFinalMsg(n.PrivateKey, &m)
 				}
-			}
-		case ABA_INITTag:
-			if m, ok := msgWithSig.Msg.(aba.INITMsg); ok {
-				if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
-					go inst.HandleINITMsg(&m)
+			case ABA_BVALTag:
+				if m, ok := msgWithSig.Msg.(aba.BVALMsg); ok {
+					if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
+						go inst.HandleBVALMsg(&m)
+					}
 				}
-			}
-		case ABA_FINISHTag:
-			if m, ok := msgWithSig.Msg.(aba.FINISHMsg); ok {
-				if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
-					go inst.HandleFINISHMsg(&m)
+			case ABA_AUXTag:
+				if m, ok := msgWithSig.Msg.(aba.AUXMsg); ok {
+					if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
+						go inst.HandleAUXMsg(&m)
+					}
 				}
+			case ABA_CONFTag:
+				if m, ok := msgWithSig.Msg.(aba.CONFMsg); ok {
+					if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
+						go inst.HandleCONFMsg(&m)
+					}
+				}
+			case ABA_COINSHARETag:
+				if m, ok := msgWithSig.Msg.(aba.COINSHAREMsg); ok {
+					if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
+						go inst.HandleCOINShare(&m)
+					}
+				}
+			case ABA_DECIDETag:
+				if m, ok := msgWithSig.Msg.(aba.DECIDEMsg); ok {
+					if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
+						go inst.HandleDECIDE(&m)
+					}
+				}
+			case ABA_INITTag:
+				if m, ok := msgWithSig.Msg.(aba.INITMsg); ok {
+					if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
+						go inst.HandleINITMsg(&m)
+					}
+				}
+			case ABA_FINISHTag:
+				if m, ok := msgWithSig.Msg.(aba.FINISHMsg); ok {
+					if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
+						go inst.HandleFINISHMsg(&m)
+					}
+				}
+			default:
 			}
-		default:
 		}
 	}
 }

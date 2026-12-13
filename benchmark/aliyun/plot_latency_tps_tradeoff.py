@@ -1,11 +1,6 @@
 #!/usr/bin/env python3
-"""Build WAN8 latency-throughput trade-off figures from campaign summaries.
-
-Campaign directories are processed in command-line order. If more than one
-campaign contains the same (committee, protocol, batch size) point, the point
-from the later campaign replaces the earlier one. This lets a focused rerun
-override a suspicious point without modifying or deleting the original run.
-"""
+"""Plot WAN8 latency and throughput from campaign summaries.
+Later campaign directories take precedence for the same point."""
 
 from __future__ import annotations
 

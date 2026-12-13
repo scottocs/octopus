@@ -1,13 +1,6 @@
 #!/usr/bin/env python3
-"""Plot the final WAN8 Latency-TPS matrix with six curves per committee size.
-
-Campaign directories are processed in command-line order. A later complete run
-replaces an earlier run with the same (n, f, protocol, batch) key, so focused
-reruns can override suspicious points without deleting the original artifacts.
-The standard plot contains f=0 and f=max for Octopus, Dumbo-NG, and Alea-BFT.
-The historical root-only best-case curve can be restored explicitly for archival
-comparisons with ``--include-rootbest``.
-"""
+"""Plot WAN8 throughput and latency for zero and maximum silent faults.
+Later complete runs replace matching points in command-line order."""
 
 from __future__ import annotations
 
@@ -824,7 +817,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--include-rootbest",
         action="store_true",
-        help="Restore the historical seventh root-only best-case curve.",
+        help="Include the root-only best-case curve.",
     )
     return parser.parse_args()
 

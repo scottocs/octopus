@@ -14,9 +14,6 @@ type Ledger = base.CommonLedger
 // Statistics is an alias for base.Statistics
 type Statistics = base.Statistics
 
-// RecoveryState is an alias for base.RecoveryState
-type RecoveryState = base.RecoveryState
-
 // Block status constants
 const (
 	BlockStatusUnknown   = base.BlockStatusUnknown

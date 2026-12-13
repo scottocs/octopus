@@ -1,11 +1,4 @@
 ---
-################################################################################
-#
-#   CONFIGURATIONS
-#
-#   - Nest keys where appropriate, and sort alphabetically for easier parsing.
-#
-################################################################################
 index:
   node0: 0
   node1: 1
@@ -27,9 +20,9 @@ batch_size: 500
 round: 50
 faulty_number: 0
 protocol: octopus
-use_threshold_crypto: true  # Set to false to disable threshold signatures
+use_threshold_crypto: true
 tx_size: 200  # Transaction size in bytes
-aba_row_threshold: 40  # Octopus only: rows before triggering ABA
-producer_space: 90     # Octopus only: producer broadcast window (default: aba_row_threshold + 50)
-octopus_root_only_best_case: false  # Octopus experiment only: force eligible root ABAs true; disable row ABAs
-alea_queue_size: 1     # AleaBFT only: per-proposer broadcast/agreement pipeline depth
+aba_row_threshold: 40  # Columns per Octopus root ABA
+producer_space: 90  # Octopus producer window in columns
+octopus_root_only_best_case: false  # Root-only experiment
+alea_queue_size: 1  # Per-proposer pipeline depth

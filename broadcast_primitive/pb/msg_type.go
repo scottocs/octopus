@@ -1,6 +1,6 @@
 package pb
 
-// Provable broadcast[sDumbo]
+// Provable broadcast
 //  upon receiving input value (v_s, π)  		// only P_s:
 // 		multicast (Value, ID, v_s, π)
 // 	upon receiving (Value, ID, v_s, π) from P_s for the first time:
@@ -10,7 +10,7 @@ package pb
 //  		ρ_i ← SignShare(sk_i‖<ID, h_s>)
 //  		send (Echo, ID, ρ_i) to P_s
 // 	upon receiving (Echo, ID, ρ_j) from P_j for the first time: 	// only P_s
-// 		if VerifyShare(<ID, h_s>, (j, ρ_j)) = true then	
+// 		if VerifyShare(<ID, h_s>, (j, ρ_j)) = true then
 //  		S_s ← S_s ∪ {j, ρ_j}
 // 		if |S_s| = 2f + 1 then
 //  		σ_s ← Combine(<>ID, h_s>, S_s)
@@ -33,4 +33,3 @@ type ECHOMsg struct {
 	DataSN   uint64
 	ShareSig []byte // BLS threshold signature share ρ_i
 }
-

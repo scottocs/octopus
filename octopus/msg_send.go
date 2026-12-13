@@ -12,11 +12,6 @@ import (
 	"github.com/scottocs/octopus/sign"
 )
 
-// broadcastMessage is a helper function to broadcast a message to all nodes
-func (n *Node) broadcastMessage(msg interface{}, msgTag uint8) error {
-	return network.BroadcastMessage(msg, msgTag, n.PrivateKey, n.ClusterAddr, n.ClusterPort, n.Trans)
-}
-
 // sendMessage is a helper function to send a message to a specific node
 func (n *Node) sendMessage(msg interface{}, msgTag uint8, target string) error {
 	return network.SendMessage(msg, msgTag, target, n.PrivateKey, n.ClusterAddr, n.ClusterPort, n.Trans)

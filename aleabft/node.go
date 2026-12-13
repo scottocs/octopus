@@ -1,6 +1,7 @@
 package aleabft
 
 import (
+	"github.com/scottocs/octopus/common/control"
 	"strconv"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 // Node is an incremental Alea-BFT implementation skeleton.
 // It already contains queue semantics and round scheduler hooks.
 type Node struct {
+	abaTransport *control.Transport
 	*base.BaseNode
 
 	useThresholdCrypto bool
@@ -91,7 +93,7 @@ func NewNode(conf *config.Config) *Node {
 		queueWindow = uint64(queueSize)
 	}
 
-	return &Node{
+	n := &Node{
 		BaseNode:           baseNode,
 		useThresholdCrypto: conf.UseThresholdCrypto,
 		roundNumber:        uint64(conf.Round),
@@ -112,6 +114,8 @@ func NewNode(conf *config.Config) *Node {
 		stopCh:             make(chan struct{}),
 		broadcastWait:      make(chan struct{}),
 	}
+	n.abaTransport = control.New(n.BaseNode, "Alea-BFT", reflectedTypesMap, func(tag uint8, _ interface{}) bool { return tag >= ABA_BVALTag && tag <= ABA_FINISHTag })
+	return n
 }
 
 func calculateRecoveryRetention(queueSize, rounds uint64) uint64 {
@@ -202,6 +206,7 @@ func (n *Node) RunLoop() {
 	}
 
 	n.Logger.Info("RunLoop finished all rounds", "agreementRounds", agreementRounds, "slotsPerProposer", totalSlotsPerProposer)
+	n.Logger.Info("Agreement transport diagnostics", "counters", n.abaTransport.Snapshot())
 	n.BaseNode.CalculateAndLogStatistics(n.stats, n.BatchSize, agreementRounds, nil)
 	select {
 	case n.statisticsFinish <- true:
@@ -397,6 +402,7 @@ func (n *Node) getOrCreateABAInstance(round uint64) *aba.AsynchronousBinaryAgree
 		n.useThresholdCrypto,
 	)
 
+	inst.SetBroadcaster(n.abaTransport.Broadcast)
 	n.abaInstances[round] = inst
 	if !n.abaListeners[round] {
 		n.abaListeners[round] = true

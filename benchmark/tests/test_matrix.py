@@ -1,15 +1,13 @@
 from collections import Counter
+import json
 
-from aliyun.matrix import ExperimentMatrix
+import pytest
+
+from aliyun.matrix import ExperimentMatrix, MatrixError
 from aliyun.topology import balanced_faulty_nodes, maximum_faults
 
 
 MATRIX = "experiments/wan8-scale-v2.json"
-N32_COMPLETION_MATRIX = "experiments/wan8-n32-completion-v1.json"
-N32_RESUME_MATRIX = "experiments/wan8-n32-resume-v2.json"
-N32_REMAINING_R50_MATRIX = "experiments/wan8-n32-remaining-r50-v1.json"
-READY_DIAGNOSTIC_MATRIX = "experiments/wan8-octopus-ready-diagnostic-r100-v1.json"
-READY_FIX_MATRIX = "experiments/wan8-octopus-ready-fix-r100-v1.json"
 
 
 def test_scale_matrix_has_expected_scope_and_budget_envelope():
@@ -72,152 +70,38 @@ def test_case_order_is_seeded_and_reproducible():
     assert first.cases != other.cases
 
 
-def test_n32_completion_matrix_covers_only_the_missing_or_changed_curves():
-    matrix = ExperimentMatrix.load(N32_COMPLETION_MATRIX)
-    fault_free, fault_max = matrix.campaigns
-
-    assert fault_free.provisioned_instances == 32
-    assert fault_free.run_count == 24
-    assert Counter(case["protocol"] for case in fault_free.cases) == {
-        "octopus": 12,
-        "dumbong": 6,
-        "aleabft": 6,
+@pytest.mark.parametrize("nodes, faults", [(8, 0), (8, 2), (16, 0), (16, 5)])
+def test_diagnostic_variants_preserve_allocation_and_rounds(tmp_path, nodes, faults):
+    group = {
+        "id": "variants", "nodes": nodes, "faults": faults,
+        "protocols": ["octopus", "dumbong", "aleabft"],
+        "batch_sizes": [500], "duration_seconds": 60,
+        "octopus_variants": [
+            {"aba_row_threshold": 5, "producer_space": 15},
+            {"aba_row_threshold": 10, "producer_space": 30},
+        ],
     }
-    root_only = [
-        case
-        for case in fault_free.cases
-        if case["octopus_root_only_best_case"]
-    ]
-    assert len(root_only) == 6
-    assert {case["protocol"] for case in root_only} == {"octopus"}
-    assert {case["faults"] for case in root_only} == {0}
-
-    assert fault_max.provisioned_instances == 22
-    assert fault_max.run_count == 12
-    assert {case["protocol"] for case in fault_max.cases} == {
-        "octopus",
-        "aleabft",
+    data = {
+        "name": "variants", "schema_version": 2,
+        "fixed": {"tx_size": 250, "round": 100, "log_level": 3, "use_threshold_crypto": True},
+        "campaigns": [{"id": "sample", "stage": "diagnostic", "groups": [group]}],
     }
-    assert all(case["faults"] == 10 for case in fault_max.cases)
-    assert all(
-        case["faulty_nodes"] == [0, 1, 2, 3, 4, 5, 6, 7, 8, 12]
-        for case in fault_max.cases
-    )
-    assert not any(case["protocol"] == "dumbong" for case in fault_max.cases)
-
-
-def test_n32_resume_matrix_excludes_completed_points_and_uses_measured_caps():
-    matrix = ExperimentMatrix.load(N32_RESUME_MATRIX)
-    campaigns = {campaign.id: campaign for campaign in matrix.campaigns}
-
-    mixed = campaigns["n32-f0-dumbong-octopus-resume"]
-    dumbong_batches = {
-        case["batch_size"]
-        for case in mixed.cases
-        if case["protocol"] == "dumbong"
+    path = tmp_path / "matrix.json"
+    path.write_text(json.dumps(data))
+    campaign, = ExperimentMatrix.load(path).campaigns
+    assert campaign.node_count == nodes
+    assert campaign.faulty_nodes == balanced_faulty_nodes(nodes, faults)
+    assert campaign.provisioned_instances == nodes - faults
+    assert all(case["round"] == 100 for case in campaign.cases)
+    assert Counter(case["protocol"] for case in campaign.cases) == {
+        "octopus": 2, "dumbong": 1, "aleabft": 1,
     }
-    assert dumbong_batches == {200, 400, 600, 1000, 1200}
-    assert 800 not in dumbong_batches
-    assert all(
-        case["duration"] == 2100
-        for case in mixed.cases
-        if case["protocol"] == "octopus"
-    )
-    assert mixed.cases[-1]["protocol"] == "octopus"
-    assert mixed.cases[-1]["batch_size"] == 1200
-
-    rootbest = campaigns["n32-f0-rootbest-resume"]
-    assert {case["batch_size"] for case in rootbest.cases} == {
-        600,
-        800,
-        1000,
-        1200,
-    }
-    assert all(case["octopus_root_only_best_case"] for case in rootbest.cases)
-    assert rootbest.cases[-1]["batch_size"] == 1200
-
-    for campaign_id in ("n32-fmax-aleabft", "n32-f0-aleabft"):
-        campaign = campaigns[campaign_id]
-        expected_caps = {
-            200: 3600,
-            400: 3600,
-            600: 4800,
-            800: 4800,
-            1000: 6000,
-            1200: 6000,
-        }
-        assert {
-            case["batch_size"]: case["duration"] for case in campaign.cases
-        } == expected_caps
-        assert campaign.cases[-1]["batch_size"] == 1200
-
-
-def test_n32_remaining_r50_matrix_contains_only_the_16_missing_points():
-    matrix = ExperimentMatrix.load(N32_REMAINING_R50_MATRIX)
-    cases = [case for campaign in matrix.campaigns for case in campaign.cases]
-
-    assert len(matrix.campaigns) == 2
-    assert len(cases) == 16
-    assert {case["round"] for case in cases} == {50}
-    assert {case["runs"] for case in cases} == {1}
-
-    rootbest = [case for case in cases if case["octopus_root_only_best_case"]]
-    assert len(rootbest) == 4
-    assert {case["protocol"] for case in rootbest} == {"octopus"}
-    assert {case["faults"] for case in rootbest} == {0}
-    assert {case["batch_size"] for case in rootbest} == {600, 800, 1000, 1200}
-
-    alea = [case for case in cases if case["protocol"] == "aleabft"]
-    assert len(alea) == 12
-    assert Counter(case["faults"] for case in alea) == {0: 6, 10: 6}
-    assert all(
-        case["faulty_nodes"] == [0, 1, 2, 3, 4, 5, 6, 7, 8, 12]
-        for case in alea
-        if case["faults"] == 10
-    )
-    assert {
-        case["batch_size"] for case in alea if case["faults"] == 0
-    } == {200, 400, 600, 800, 1000, 1200}
-    assert {
-        case["batch_size"] for case in alea if case["faults"] == 10
-    } == {200, 400, 600, 800, 1000, 1200}
-
-
-def test_ready_diagnostic_matrix_uses_round_100_and_scoped_parameter_variants():
-    matrix = ExperimentMatrix.load(READY_DIAGNOSTIC_MATRIX)
-    n8, n16 = matrix.campaigns
-
-    assert {case["round"] for campaign in matrix.campaigns for case in campaign.cases} == {100}
-    assert n8.node_count == 8
-    assert n16.node_count == 16
     assert {
         (case["aba_row_threshold"], case["producer_space"])
-        for case in n8.cases
-        if case["protocol"] == "octopus" and not case["octopus_root_only_best_case"]
-    } == {(5, 15), (10, 20), (10, 30)}
-    assert {
-        (case["aba_row_threshold"], case["producer_space"])
-        for case in n16.cases
-        if case["protocol"] == "octopus" and not case["octopus_root_only_best_case"]
-    } == {(10, 20), (10, 30)}
+        for case in campaign.cases if case["protocol"] == "octopus"
+    } == {(5, 15), (10, 30)}
 
-
-def test_ready_fix_matrix_keeps_10_30_and_covers_both_fault_modes():
-    matrix = ExperimentMatrix.load(READY_FIX_MATRIX)
-    assert [campaign.node_count for campaign in matrix.campaigns] == [8, 8, 16, 16]
-    assert {case["round"] for campaign in matrix.campaigns for case in campaign.cases} == {100}
-    assert {
-        (case["aba_row_threshold"], case["producer_space"])
-        for campaign in matrix.campaigns
-        for case in campaign.cases
-    } == {(10, 30)}
-    assert {
-        (campaign.node_count, case["faults"], tuple(case["faulty_nodes"]))
-        for campaign in matrix.campaigns
-        for case in campaign.cases
-    } == {
-        (8, 0, ()),
-        (8, 2, (0, 4)),
-        (16, 0, ()),
-        (16, 5, (0, 1, 2, 4, 6)),
-    }
+    group["round"] = 20
+    path.write_text(json.dumps(data))
+    with pytest.raises(MatrixError, match="overrides fixed round"):
+        ExperimentMatrix.load(path)

@@ -108,7 +108,10 @@ type AsynchronousBinaryAgreement struct {
 	coinBit       map[ABAInstanceID]map[uint64]byte // 0 or 1; only valid when coinReady[inst][round]==true
 	coinReady     map[ABAInstanceID]map[uint64]bool
 
-	logger hclog.Logger
+	coinShareSent                                          map[ABAInstanceID]map[uint64]bool
+	coinShareAttempts, coinSharesSent, coinShareDuplicates uint64
+	customBroadcast                                        func(uint8, interface{}) error
+	logger                                                 hclog.Logger
 }
 
 // REVIEW - ABA quorum number (n - f)
@@ -180,6 +183,7 @@ func NewABA(
 		coinContainer:      make(map[ABAInstanceID]map[uint64]*utils.CommonCoinContainer),
 		coinBit:            make(map[ABAInstanceID]map[uint64]byte),
 		coinReady:          make(map[ABAInstanceID]map[uint64]bool),
+		coinShareSent:      make(map[ABAInstanceID]map[uint64]bool),
 		logger: hclog.New(&hclog.LoggerOptions{
 			Name:   abaName,
 			Output: hclog.DefaultOutput,
@@ -223,6 +227,7 @@ func (a *AsynchronousBinaryAgreement) ReleaseInstance(start, end uint64) {
 	delete(a.coinContainer, id)
 	delete(a.coinBit, id)
 	delete(a.coinReady, id)
+	delete(a.coinShareSent, id)
 }
 
 // IsReleased reports whether a completed instance has been pruned and reduced
@@ -357,11 +362,25 @@ func (a *AsynchronousBinaryAgreement) ensureInstanceRound(id ABAInstanceID, r ui
 	}
 }
 
+// SetBroadcaster installs an authenticated transport before exposing this ABA
+// container to protocol goroutines. The default transport remains unchanged.
+func (a *AsynchronousBinaryAgreement) SetBroadcaster(fn func(uint8, interface{}) error) {
+	a.customBroadcast = fn
+}
+func (a *AsynchronousBinaryAgreement) CoinShareDiagnostics() (attempts, sent, duplicates uint64) {
+	a.lock.Lock()
+	defer a.lock.Unlock()
+	return a.coinShareAttempts, a.coinSharesSent, a.coinShareDuplicates
+}
+
 // networking helpers
 func (a *AsynchronousBinaryAgreement) broadcast(tagName string, msg interface{}) error {
 	msgType, ok := a.msgTypes[tagName]
 	if !ok {
 		return errors.New("message type not defined: " + tagName)
+	}
+	if a.customBroadcast != nil {
+		return a.customBroadcast(msgType, msg)
 	}
 	payload, err := utils.EncodeBytes(msg)
 	if err != nil {
@@ -452,10 +471,21 @@ func (a *AsynchronousBinaryAgreement) broadcastDECIDE(id ABAInstanceID, r uint64
 
 func (a *AsynchronousBinaryAgreement) broadcastCOINShare(id ABAInstanceID, r uint64) {
 	a.lock.Lock()
+	a.coinShareAttempts++
 	if a.terminatedLocked(id) {
 		a.lock.Unlock()
 		return
 	}
+	if a.coinShareSent[id] == nil {
+		a.coinShareSent[id] = make(map[uint64]bool)
+	}
+	if a.coinShareSent[id][r] {
+		a.coinShareDuplicates++
+		a.lock.Unlock()
+		return
+	}
+	a.coinShareSent[id][r] = true
+	a.coinSharesSent++
 	a.lock.Unlock()
 
 	// create TS partial over common coin message

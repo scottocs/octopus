@@ -1,6 +1,7 @@
 package octopus
 
 import (
+	"github.com/scottocs/octopus/common/control"
 	"reflect"
 
 	"github.com/scottocs/octopus/broadcast_primitive/aba"
@@ -61,6 +62,8 @@ var pullRequestMsg PullRequestMsg
 var pullResponseMsg PullResponseMsg
 
 var reflectedTypesMap = map[uint8]reflect.Type{
+	control.Tag: reflect.TypeOf(control.Envelope{}),
+
 	CBCValTag:        reflect.TypeOf(cbcValMsg),
 	CBCEchoTag:       reflect.TypeOf(cbcEchoMsg),
 	CBCFinalTag:      reflect.TypeOf(cbcFinalMsg),

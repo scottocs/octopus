@@ -57,9 +57,11 @@ type LeaderElection struct {
 
 	lock sync.Mutex
 
-	shareFrom  map[uint64]map[string]bool
-	shareCoins map[uint64]*utils.CommonCoinContainer
-	decided    map[uint64]bool
+	shareSent       map[uint64]bool
+	customBroadcast func(uint8, interface{}) error
+	shareFrom       map[uint64]map[string]bool
+	shareCoins      map[uint64]*utils.CommonCoinContainer
+	decided         map[uint64]bool
 
 	logger   hclog.Logger
 	decideCh chan LeaderDecision
@@ -105,6 +107,7 @@ func NewLeaderElection(
 		tsPriv:               tsPriv,
 		useThresholdCrypto:   useThresholdCrypto,
 		peers:                peerNames,
+		shareSent:            make(map[uint64]bool),
 		shareFrom:            make(map[uint64]map[string]bool),
 		shareCoins:           make(map[uint64]*utils.CommonCoinContainer),
 		decided:              make(map[uint64]bool),
@@ -120,6 +123,8 @@ func NewLeaderElection(
 // ReturnDecisionChan exposes the channel that delivers the elected leader results.
 func (l *LeaderElection) ReturnDecisionChan() chan LeaderDecision { return l.decideCh }
 
+func (l *LeaderElection) SetBroadcaster(fn func(uint8, interface{}) error) { l.customBroadcast = fn }
+
 // StartElection broadcasts the caller's TBLS share for the given instance ID.
 func (l *LeaderElection) StartElection(priKey ed25519.PrivateKey, instanceID uint64) error {
 	msgType, ok := l.msgTypes["SHARE"]
@@ -127,6 +132,16 @@ func (l *LeaderElection) StartElection(priKey ed25519.PrivateKey, instanceID uin
 		return errors.New("type of 'SHARE' is not defined")
 	}
 
+	if l.useThresholdCrypto && l.tsPriv == nil {
+		return errors.New("ts private key not set")
+	}
+	l.lock.Lock()
+	if l.shareSent[instanceID] {
+		l.lock.Unlock()
+		return nil
+	}
+	l.shareSent[instanceID] = true
+	l.lock.Unlock()
 	digest, err := l.shareDigestBytes(instanceID)
 	if err != nil {
 		return err
@@ -144,6 +159,9 @@ func (l *LeaderElection) StartElection(priKey ed25519.PrivateKey, instanceID uin
 	}
 
 	share := SHAREMsg{Lename: l.leName, Sender: l.name, InstanceID: instanceID, PartialSig: partial}
+	if l.customBroadcast != nil {
+		return l.customBroadcast(msgType, share)
+	}
 	payload, err := utils.EncodeBytes(share)
 	if err != nil {
 		return err

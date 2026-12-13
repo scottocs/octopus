@@ -1,8 +1,8 @@
 import csv
 import io
-import os
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -18,16 +18,22 @@ def test_process_cpu_ticks_handles_parenthesized_process_names(monkeypatch):
     assert resource_monitor._process_cpu_ticks(5) == 150
 
 
-@pytest.mark.skipif(os.name != "posix", reason="remote monitor reads Linux /proc")
+@pytest.mark.skipif(sys.platform != "linux", reason="remote monitor reads Linux /proc")
 def test_resource_monitor_records_numeric_cpu_and_network(tmp_path):
     process = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(0.35)"]
     )
     output = tmp_path / "node-0.csv"
-    resource_monitor.monitor(
-        process.pid, output, 0.05, "0", "test-region", "i-test"
+    # Reap the child while sampling, as the remote launcher does.
+    monitor = threading.Thread(
+        target=resource_monitor.monitor,
+        args=(process.pid, output, 0.05, "0", "test-region", "i-test"),
+        daemon=True,
     )
-    process.wait(timeout=2)
+    monitor.start()
+    assert process.wait(timeout=2) == 0
+    monitor.join(timeout=2)
+    assert not monitor.is_alive()
 
     with open(output, "r", encoding="utf-8", newline="") as source:
         rows = list(csv.DictReader(source))

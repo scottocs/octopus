@@ -32,7 +32,7 @@ def local(ctx):
         'faults': 0,
         'duration': 60,
         'runs': 1,
-        'protocol': 'octopus',   # octopus / sdumbo / dumbong / aleabft
+        'protocol': 'octopus',   # octopus / dumbong / aleabft / fin / tockowl
         'batch_size': 500,
         'round': 50,
         'log_level': 1,
@@ -70,6 +70,14 @@ def _faults_for_node_count(faults, node_count, node_index):
     return values[node_index]
 
 
+def _protocol_list(protocols):
+    names = _split_csv(protocols)
+    for name in names:
+        if name not in PathMaker.SUPPORTED_PROTOCOLS:
+            raise ValueError(f'Unsupported protocol: {name}')
+    return names
+
+
 def _max_run_seconds_for_local_sim(value, duration, wait_seconds):
     raw = str(value).strip().lower()
     if raw in {'auto', ''}:
@@ -78,18 +86,11 @@ def _max_run_seconds_for_local_sim(value, duration, wait_seconds):
     return max(0, int(float(value)))
 
 
-def _mvba_timeout_seconds_for_local_sim(value, node_count):
-    raw = str(value).strip().lower()
-    if raw in {'auto', ''}:
-        return max(20, int(node_count) * 2)
-    return max(0, int(float(value)))
-
-
 @task
 def local_sim(
     ctx,
     nodes='4,8,16',
-    protocols='octopus,sdumbo,dumbong,aleabft',
+    protocols='octopus,dumbong,aleabft',
     batch_sizes='1000,2000,3000,4000,5000',
     tx_size='250',
     faults='auto',
@@ -110,7 +111,6 @@ def local_sim(
     cpu_stress_workers='1',
     wait_seconds='3',
     max_run_seconds='auto',
-    smvba_timeout_seconds='auto',
     startup_wait='0',
     resource_sample_interval='5',
     topology_csvs='',
@@ -123,7 +123,7 @@ def local_sim(
 ):
     ''' Run local benchmarks in Docker containers with optional netem/cpu limits '''
     node_list = _split_csv(nodes, int)
-    protocol_list = _split_csv(protocols)
+    protocol_list = _protocol_list(protocols)
     batch_size_list = _split_csv(batch_sizes, int)
     aba_row_threshold_list = _split_csv(aba_row_thresholds, int)
     producer_space_list = _split_csv(producer_spaces, int)
@@ -219,11 +219,6 @@ def local_sim(
                         bench_params['producer_space'] = 51
                     if protocol != 'aleabft':
                         bench_params['alea_queue_size'] = 1
-                    if protocol == 'sdumbo':
-                        bench_params['mvba_decision_timeout_seconds'] = (
-                            _mvba_timeout_seconds_for_local_sim(smvba_timeout_seconds, node_count)
-                        )
-
                     for run_index in range(bench_params['runs']):
                         try:
                             Print.heading(
@@ -306,7 +301,7 @@ def _aliyun_cases(
 ):
     node_count = int(nodes)
     validate_node_count(node_count)
-    protocol_list = _split_csv(protocols)
+    protocol_list = _protocol_list(protocols)
     batch_size_list = _split_csv(batch_sizes, int)
     aba_values = _split_csv(aba_row_thresholds, int)
     producer_values = _split_csv(producer_spaces, int)

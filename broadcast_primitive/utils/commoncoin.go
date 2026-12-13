@@ -9,7 +9,6 @@ import (
 	"sync"
 
 	"github.com/scottocs/octopus/sign"
-	"go.dedis.ch/kyber/v3/pairing/bn256"
 	"go.dedis.ch/kyber/v3/share"
 	"go.dedis.ch/kyber/v3/sign/tbls"
 )
@@ -189,33 +188,31 @@ func (cc *CommonCoinContainer) recoverAndVerify(parts [][]byte, msg []byte) (int
 	if cc.pub == nil {
 		return nil, errors.New("missing threshold public key")
 	}
-	intact, err = sign.AssembleIntactTSPartialSafe(parts, cc.pub, msg, cc.t, cc.n)
+	// Validate/filter each candidate once through the shared partial cache.
+	// Recovery then reuses those validations instead of running tbls.Verify again.
+	valid := make([][]byte, 0, cc.t)
+	seen := make(map[int]bool)
+	for _, part := range parts {
+		index, indexErr := tbls.SigShare(part).Index()
+		if indexErr != nil || index < 0 || index >= cc.n || seen[index] {
+			continue
+		}
+		ok, verifyErr := sign.VerifyTSPartial(cc.pub, index, msg, part)
+		if verifyErr != nil || !ok {
+			continue
+		}
+		seen[index] = true
+		valid = append(valid, part)
+		if len(valid) == cc.t {
+			break
+		}
+	}
+	if len(valid) < cc.t {
+		return nil, fmt.Errorf("only %d valid distinct shares, need %d", len(valid), cc.t)
+	}
+	intact, err = sign.AssembleIntactTSPartialSafe(valid, cc.pub, msg, cc.t, cc.n)
 	if err != nil {
-		// Kyber Recover stops at the first invalid share. On failure only, filter
-		// invalid/duplicate indices so later honest shares can complete recovery.
-		valid := make([][]byte, 0, cc.t)
-		seen := make(map[int]bool)
-		suite := bn256.NewSuite()
-		for _, part := range parts {
-			index, indexErr := tbls.SigShare(part).Index()
-			if indexErr != nil || index < 0 || index >= cc.n || seen[index] {
-				continue
-			}
-			if tbls.Verify(suite, cc.pub, msg, part) == nil {
-				seen[index] = true
-				valid = append(valid, part)
-			}
-			if len(valid) == cc.t {
-				break
-			}
-		}
-		if len(valid) < cc.t {
-			return nil, fmt.Errorf("only %d valid distinct shares, need %d: %w", len(valid), cc.t, err)
-		}
-		intact, err = sign.AssembleIntactTSPartialSafe(valid, cc.pub, msg, cc.t, cc.n)
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
 	ok, err := sign.VerifyTS(cc.pub, msg, intact)
 	if err != nil {

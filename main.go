@@ -13,8 +13,8 @@ import (
 	"github.com/scottocs/octopus/common/base"
 	"github.com/scottocs/octopus/config"
 	"github.com/scottocs/octopus/dumbong"
+	"github.com/scottocs/octopus/fin"
 	"github.com/scottocs/octopus/octopus"
-	"github.com/scottocs/octopus/sdumbo"
 )
 
 var waitTime = 10 * time.Second
@@ -56,16 +56,54 @@ func main() {
 	switch protocol {
 	case "octopus":
 		runOctopus(conf, *statsDir)
-	case "sdumbo":
-		runSDumbo(conf, *statsDir)
-	case "dumbong":
+	case "dumbong", "tockowl":
 		runDumboNG(conf, *statsDir)
 	case "aleabft":
 		runAleaBFT(conf, *statsDir)
+	case "fin":
+		runNewProtocol(conf, *statsDir, fin.NewNode(conf))
 	default:
-		fmt.Fprintf(os.Stderr, "unknown protocol: %s (supported: octopus, sdumbo, dumbong, aleabft)\n", conf.Protocol)
+		fmt.Fprintf(os.Stderr, "unknown protocol: %s (supported: octopus, dumbong, tockowl, aleabft, fin)\n", conf.Protocol)
 		os.Exit(1)
 	}
+}
+
+type benchmarkProtocol interface {
+	StartP2PListen() error
+	EstablishP2PConns() error
+	Start()
+	StatisticsFinish() chan bool
+	Stats() *base.Statistics
+	ExportDetails(string) error
+	CompletionBarrier() <-chan struct{}
+}
+
+func runNewProtocol(conf *config.Config, statsDir string, node benchmarkProtocol) {
+	if conf.IsFaulty {
+		sleepForever()
+	}
+	exporter := newStatsExporter(node.Stats, conf.BatchSize, conf.Name, statsDir)
+	exporter.schedule(maxRunTime)
+	if err := node.StartP2PListen(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	time.Sleep(waitTime)
+	go node.EstablishP2PConns()
+	time.Sleep(waitTime)
+	fmt.Printf("Starting %s protocol...\n", conf.Protocol)
+	node.Start()
+	<-node.StatisticsFinish()
+	// Finished replicas must still vote, recover blocks and align heights until
+	// all measured peers finish; local completion is not protocol termination.
+	<-node.CompletionBarrier()
+	if err := node.ExportDetails(statsDir); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	exporter.export("protocol completed")
+	fmt.Printf("%s protocol completed.\n", conf.Protocol)
+	time.Sleep(shutdownGraceTime)
 }
 
 func runOctopus(conf *config.Config, statsDir string) {
@@ -103,37 +141,11 @@ func runOctopus(conf *config.Config, statsDir string) {
 	<-node.StatisticsFinish()
 
 	exporter.export("protocol completed")
-	fmt.Println("Octopus protocol completed.")
-	time.Sleep(shutdownGraceTime) // keep serving lagging nodes before exiting
-}
-
-func runSDumbo(conf *config.Config, statsDir string) {
-	node := sdumbo.NewNode(conf)
-	exporter := newStatsExporter(func() *base.Statistics { return node.Stats() }, conf.BatchSize, conf.Name, statsDir)
-
-	if conf.IsFaulty {
-		fmt.Printf("%s is configured as faulty, doing nothing\n", conf.Name)
-		sleepForever()
-	}
-	exporter.schedule(maxRunTime)
-
-	if err := node.StartP2PListen(); err != nil {
-		fmt.Fprintf(os.Stderr, "failed to start P2P listener: %v\n", err)
+	if err := node.ExportDetails(statsDir); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-
-	fmt.Println("Waiting for peer connections...")
-	time.Sleep(waitTime)
-	go node.EstablishP2PConns()
-	time.Sleep(waitTime)
-
-	fmt.Println("Starting sDumbo protocol...")
-	go node.HandleMsgLoop()
-	go node.RunLoop()
-	<-node.StatisticsFinish()
-
-	exporter.export("protocol completed")
-	fmt.Println("sDumbo protocol completed.")
+	fmt.Println("Octopus protocol completed.")
 	time.Sleep(shutdownGraceTime) // keep serving lagging nodes before exiting
 }
 
@@ -157,12 +169,17 @@ func runDumboNG(conf *config.Config, statsDir string) {
 	go node.EstablishP2PConns()
 	time.Sleep(waitTime)
 
-	fmt.Println("Starting Dumbo-NG protocol...")
-	node.Start() // Start() blocks until completion
+	fmt.Printf("Starting %s protocol...\n", conf.Protocol)
+	node.Start() // Start() blocks until local measured delivery
 	<-node.StatisticsFinish()
+	<-node.CompletionBarrier()
+	if err := node.ExportDetails(statsDir); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 
 	exporter.export("protocol completed")
-	fmt.Println("Dumbo-NG protocol completed.")
+	fmt.Printf("%s protocol completed.\n", conf.Protocol)
 	time.Sleep(shutdownGraceTime) // keep serving lagging nodes before exiting
 }
 

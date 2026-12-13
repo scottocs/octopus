@@ -10,6 +10,9 @@ import (
 	"time"
 
 	"github.com/scottocs/octopus/broadcast_primitive/utils"
+	"github.com/scottocs/octopus/sign"
+	"go.dedis.ch/kyber/v3/pairing/bn256"
+	"go.dedis.ch/kyber/v3/sign/tbls"
 )
 
 func TestFastPathUsesCoreQuorumForNonThreeFPlusOneCommittee(t *testing.T) {
@@ -568,5 +571,41 @@ func TestABAReleaseDropsStateAndRejectsLateMessages(t *testing.T) {
 	case decision := <-a.decideCh:
 		t.Fatalf("late message emitted another decision: %+v", decision)
 	default:
+	}
+}
+
+func TestConcurrentCoinShareSignedAndSentOnce(t *testing.T) {
+	a := newPendingMessageTestABA(t, "coin-once")
+	shares, pub := sign.GenTSKeys(3, 4)
+	a.tsPriv = shares[0]
+	a.tsPub = pub
+	a.useThresholdCrypto = true
+	var mu sync.Mutex
+	sent := []COINSHAREMsg{}
+	a.SetBroadcaster(func(_ uint8, msg interface{}) error {
+		mu.Lock()
+		defer mu.Unlock()
+		sent = append(sent, msg.(COINSHAREMsg))
+		return nil
+	})
+	id := ABAInstanceID{Start: 40, End: 43}
+	var wg sync.WaitGroup
+	for j := 0; j < 128; j++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); a.broadcastCOINShare(id, 0) }()
+	}
+	wg.Wait()
+	a.broadcastCOINShare(id, 1)
+	if len(sent) != 2 || sent[0].Round != 0 || sent[1].Round != 1 {
+		t.Fatalf("sent %d shares", len(sent))
+	}
+	digest := utils.ComputeCommonCoinMessage("40|43", 0)
+	if err := tbls.Verify(bn256.NewSuite(), pub, digest, sent[0].PartialSig); err != nil {
+		t.Fatal(err)
+	}
+	a.ReleaseInstance(id.Start, id.End)
+	a.broadcastCOINShare(id, 0)
+	if len(sent) != 2 {
+		t.Fatal("released instance sent another share")
 	}
 }

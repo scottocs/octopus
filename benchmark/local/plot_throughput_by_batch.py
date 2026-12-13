@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plot throughput vs batch size for dumbong, octopus, sdumbo, and aleabft."""
+"""Plot throughput vs batch size for Dumbo-NG, Octopus and Alea-BFT."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ PROTOCOLS = {
     "dumbong": "Dumbo-NG",
     "octopus": "Octopus",
     "octopus-2": "Octopus-2",
-    "sdumbo": "sDumbo",
     "aleabft": "Alea-BFT",
 }
 

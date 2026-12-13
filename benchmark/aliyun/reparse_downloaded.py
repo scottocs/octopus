@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Strictly validate and finalize downloaded Alibaba Cloud runs.
-
-This is intended for campaigns produced by an older runner that downloaded all
-artifacts but stopped before writing ``results/summary.txt``. Invalid and
-already-complete runs are never modified.
-"""
+"""Validate downloaded WAN runs and write missing summaries for complete runs."""
 
 from __future__ import annotations
 

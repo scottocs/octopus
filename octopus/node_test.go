@@ -21,8 +21,6 @@ import (
 // setupOctopusNodes initializes nodes, networking, CBC, and ABA
 func setupOctopusNodes(logLevel int, n int, f int, batchSize int, rounds int, useThresholdCrypto bool, txSize int, abaRowThreshold int, producerSpace uint64) []*Node {
 	// Build node names and cluster maps dynamically for n nodes
-	// Keep active tests disjoint from the frozen archive/octopus package,
-	// which still binds 8100-8103 when `go test ./...` runs packages in parallel.
 	const basePort = 18100
 	const portIncrement = 1
 
@@ -135,7 +133,6 @@ func newRowConsensusTestNode(nodeNum, rowThreshold int) *Node {
 		producerSpace:    uint64(rowThreshold + 1),
 		payloadRetention: uint64(rowThreshold + 1),
 		roundNumber:      100,
-		nextHeight:       make(chan uint64, 1),
 		stats:            base.NewStatistics(),
 		abaStarted:       make(map[uint64]bool),
 	}

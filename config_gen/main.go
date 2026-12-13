@@ -231,7 +231,6 @@ func main() {
 	if aleaQueueSize <= 0 {
 		aleaQueueSize = 1
 	}
-	mvbaDecisionTimeoutSeconds := viperRead.GetInt("mvba_decision_timeout_seconds")
 	faultyNode, err := resolveFaultyNodes(TotalNodeNum, faultyNum, configuredFaultyNodes)
 	if err != nil {
 		panic(err)
@@ -271,8 +270,6 @@ func main() {
 			}
 
 			viperWrite.Set("name", "node"+strconv.Itoa(replicaId))
-			//viperWrite.Set("address", clusterMapString[name])
-			//viperWrite.Set("p2p_listen_port", mapNameToP2PPort[name]+j*10)
 			viperWrite.Set("peers_p2p_port", p2pPortMapInterface)
 			viperWrite.Set("peers_rpc_port", rpcPortMapInterface)
 			viperWrite.Set("max_pool", maxPool)
@@ -294,10 +291,6 @@ func main() {
 			viperWrite.Set("alea_queue_size", aleaQueueSize)
 			viperWrite.Set("faulty_number", faultyNum)
 			viperWrite.Set("faulty_nodes", faultyNode)
-			if mvbaDecisionTimeoutSeconds > 0 {
-				viperWrite.Set("mvba_decision_timeout_seconds", mvbaDecisionTimeoutSeconds)
-			}
-
 			if judgeWhetherInSlice(replicaId, faultyNode) {
 				viperWrite.Set("is_faulty", 1)
 			} else {

@@ -13,7 +13,7 @@ from fabfile import (
 def test_aliyun_cases_preserve_requested_wan_scale_and_200_rounds():
     cases = _aliyun_cases(
         nodes="8",
-        protocols="octopus,sdumbo",
+        protocols="octopus,dumbong",
         batch_sizes="1000",
         duration="60",
         runs="2",
@@ -113,3 +113,8 @@ def test_invalid_runs_are_reported_after_campaign_cleanup():
 
     with pytest.raises(RuntimeError, match="octopus/n16-bt2000/run-001"):
         _raise_invalid_aliyun_runs(runner)
+
+
+def test_aliyun_cases_reject_unknown_protocol_before_deployment():
+    with pytest.raises(ValueError, match="Unsupported protocol"):
+        _aliyun_cases(nodes="8", protocols="octopus,unknown")

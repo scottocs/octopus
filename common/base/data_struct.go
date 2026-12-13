@@ -26,6 +26,7 @@ type Block struct {
 	RQC              []byte // for octopus (Round Quorum Certificate)
 	DQC              []byte // for octopus (Decide Quorum Certificate)
 	PrevThresholdSig []byte // for dumbong (threshold signature from previous epoch)
+	PrevDigest       []byte `json:",omitempty"` // Dumbo-NG certified predecessor commitment
 }
 
 // GetHash returns the SHA256 hash of a block
@@ -52,9 +53,9 @@ const (
 	BlockStatusUnresolvedRQC              // normal block determined with RQC (octopus)
 	BlockStatusResolvedRQC                // a block appended to the ledger with RQC (octopus)
 	BlockStatusResolvedDQC                // a dummy block generated with DQC (octopus)
-	BlockStatusReceived                   // block received but not yet fixed (dumbong/sdumbo)
+	BlockStatusReceived                   // block received but not yet fixed
 	BlockStatusFixed                      // block fixed (confirmed by quorum) (dumbong)
-	BlockStatusCommitted                  // block committed via SMVBA (dumbong/sdumbo)
+	BlockStatusCommitted                  // block committed via SMVBA
 )
 
 // CommonLedger tracks committed blocks across all BFT protocols
@@ -75,7 +76,7 @@ func NewCommonLedger() *CommonLedger {
 	}
 }
 
-// Statistics for performance measurement (used by dumbong and sdumbo)
+// Statistics for performance measurement
 type Statistics struct {
 	StartTime time.Time
 
@@ -151,6 +152,18 @@ func (s *Statistics) SetFinalCommitTime(dataSN uint64, timestamp int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.FinalCommitTimes[dataSN] = timestamp
+}
+
+// AgreementDuration reads timing endpoints under the statistics lock.
+func (s *Statistics) AgreementDuration(dataSN uint64) (time.Duration, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	start, a := s.AgreementStartTimes[dataSN]
+	end, b := s.FinalCommitTimes[dataSN]
+	if !a || !b || end < start {
+		return 0, false
+	}
+	return time.Duration(end - start), true
 }
 
 // BlockLatency returns a synchronized broadcast-to-commit duration.
@@ -397,20 +410,4 @@ func (s *Statistics) ExportMetricsToLog(filename string, batchSize int) error {
 	}
 
 	return nil
-}
-
-// RecoveryState tracks recovery information (used by dumbong and sdumbo)
-type RecoveryState struct {
-	CallHelpSent  map[uint64]bool
-	HelpReceived  map[uint64]map[string]interface{} // HELPMsg type varies by protocol
-	MissingEpochs []uint64
-}
-
-// NewRecoveryState creates a new RecoveryState instance
-func NewRecoveryState() *RecoveryState {
-	return &RecoveryState{
-		CallHelpSent:  make(map[uint64]bool),
-		HelpReceived:  make(map[uint64]map[string]interface{}),
-		MissingEpochs: make([]uint64, 0),
-	}
 }

@@ -160,17 +160,6 @@ func (m *QueueManager) HeadSlot(proposerID uint64) uint64 {
 	return q.Head()
 }
 
-func (m *QueueManager) HeadInputBit(proposerID uint64) bool {
-	m.lock.RLock()
-	defer m.lock.RUnlock()
-	q, ok := m.queues[proposerID]
-	if !ok {
-		return false
-	}
-	_, _, present := q.Peek()
-	return present
-}
-
 func (m *QueueManager) PeekHead(proposerID uint64) ([]byte, uint64, bool) {
 	m.lock.RLock()
 	defer m.lock.RUnlock()
@@ -225,17 +214,6 @@ func (m *QueueManager) IsDelivered(value []byte) bool {
 	defer m.lock.RUnlock()
 	_, ok := m.delivered[hashValue(value)]
 	return ok
-}
-
-// GetTotalPendingSize returns the total number of pending items across all queues.
-func (m *QueueManager) GetTotalPendingSize() uint64 {
-	m.lock.RLock()
-	defer m.lock.RUnlock()
-	var total uint64
-	for _, size := range m.pendingSize {
-		total += size
-	}
-	return total
 }
 
 // GetPendingSize returns the number of pending items for a specific proposer.

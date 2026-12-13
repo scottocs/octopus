@@ -30,7 +30,10 @@ import (
 // 	upon receiving a message (FINAL, m, Σ) from Ps with d ((n+f+1)/2) valid signatures in Σ:
 // 		c-deliver(m)
 
-// If using aggregate signatures, the message complexity is O(n^2) because we need to send bitmaps of signers in FINAL messages. But with TS, we can achieve O(n) message complexity.
+// The proposer alone broadcasts FINAL. Receivers verify and notify local
+// consumers without relaying it: CBC does not require totality for a faulty
+// proposer. With compact threshold certificates, one CBC uses O(n) messages.
+// Certificate/payload recovery after an agreement decision is a separate layer.
 
 type CbcMsgType map[string]uint8
 
@@ -83,6 +86,8 @@ type ConsistentBroadcaster struct {
 
 	// state
 	lock           sync.Mutex
+	echoedHashes   map[uint64]map[string][]byte          // first signed digest; never changed by recovery
+	certHashes     map[uint64]map[string][]byte          // first verified certificate digest
 	echoSigs       map[uint64]map[string][][]byte        // DataSN -> Proposer -> partial sig list
 	echoFromSender map[uint64]map[string]map[string]bool // DataSN -> Proposer -> sender -> seen
 	valCache       map[uint64]map[string][]byte          // DataSN -> Proposer -> data
@@ -133,6 +138,8 @@ func NewCBCer(name, cbcName, addrWithPort string,
 		tsPub:              tsPub,
 		tsPriv:             tsPriv,
 		useThresholdCrypto: useThresholdCrypto,
+		echoedHashes:       make(map[uint64]map[string][]byte),
+		certHashes:         make(map[uint64]map[string][]byte),
 		echoSigs:           make(map[uint64]map[string][][]byte),
 		echoFromSender:     make(map[uint64]map[string]map[string]bool),
 		valCache:           make(map[uint64]map[string][]byte),
@@ -158,6 +165,8 @@ func (c *ConsistentBroadcaster) Release(dataSN uint64) {
 	c.lock.Lock()
 	defer c.lock.Unlock()
 	c.released[dataSN] = true
+	delete(c.echoedHashes, dataSN)
+	delete(c.certHashes, dataSN)
 	delete(c.echoSigs, dataSN)
 	delete(c.echoFromSender, dataSN)
 	delete(c.valCache, dataSN)
@@ -184,6 +193,12 @@ func (c *ConsistentBroadcaster) IsReleased(dataSN uint64) bool {
 
 // ensure maps exist
 func (c *ConsistentBroadcaster) ensureMaps(sn uint64, proposer string) {
+	if c.echoedHashes[sn] == nil {
+		c.echoedHashes[sn] = make(map[string][]byte)
+	}
+	if c.certHashes[sn] == nil {
+		c.certHashes[sn] = make(map[string][]byte)
+	}
 	if _, ok := c.echoSigs[sn]; !ok {
 		c.echoSigs[sn] = make(map[string][][]byte)
 	}
@@ -224,7 +239,12 @@ func (c *ConsistentBroadcaster) echoDigestBytes(proposer string, sn uint64, data
 }
 
 func (c *ConsistentBroadcaster) echoDigestFromHash(proposer string, sn uint64, dataHash []byte) ([]byte, error) {
+	context := c.cbcName
+	if i := strings.LastIndex(context, "-node"); i >= 0 {
+		context = context[:i]
+	}
 	digest := EchoDigest{
+		Context:  context,
 		Tag:      "ECHO",
 		Proposer: proposer,
 		DataSN:   sn,
@@ -281,7 +301,11 @@ func (c *ConsistentBroadcaster) BroadcastVALMsg(priKey ed25519.PrivateKey, dataS
 		return nil
 	}
 	c.ensureMaps(dataSN, c.name)
-	c.valCache[dataSN][c.name] = data
+	if old := c.valCache[dataSN][c.name]; old != nil && !bytes.Equal(old, data) {
+		c.lock.Unlock()
+		return errors.New("conflicting local CBC proposal")
+	}
+	c.valCache[dataSN][c.name] = bytes.Clone(data)
 	c.lock.Unlock()
 	for name, addr := range c.clusterAddr {
 		_ = name // iteration order; not used here beyond building address
@@ -324,7 +348,23 @@ func (c *ConsistentBroadcaster) HandleCBCValMsg(priKey ed25519.PrivateKey, msg *
 		return nil
 	}
 	c.ensureMaps(msg.DataSN, msg.Proposer)
-	c.valCache[msg.DataSN][msg.Proposer] = msg.Data
+	incomingHash := utils.GenMsgHashSum(msg.Data)
+	if certified := c.certHashes[msg.DataSN][msg.Proposer]; len(certified) > 0 && !bytes.Equal(certified, incomingHash) {
+		c.lock.Unlock()
+		return errors.New("CBC VAL does not match the certified value")
+	}
+	previous := c.echoedHashes[msg.DataSN][msg.Proposer]
+	shouldEcho := len(previous) == 0 || bytes.Equal(previous, incomingHash)
+	if !shouldEcho && !bytes.Equal(c.certHashes[msg.DataSN][msg.Proposer], incomingHash) {
+		c.lock.Unlock()
+		return errors.New("conflicting CBC VAL for an already signed position")
+	}
+	if shouldEcho && len(previous) == 0 {
+		c.echoedHashes[msg.DataSN][msg.Proposer] = bytes.Clone(incomingHash)
+	}
+	// Recovery may replace a previously voted payload only with the certified
+	// value; it must never produce a second ECHO for that different value.
+	c.valCache[msg.DataSN][msg.Proposer] = bytes.Clone(msg.Data)
 	// Check if there's a pending FINAL message for this data
 	pendingFinalMsg := c.pendingFinal[msg.DataSN][msg.Proposer]
 	pendingSince := c.pendingFinalAt[msg.DataSN][msg.Proposer]
@@ -346,6 +386,9 @@ func (c *ConsistentBroadcaster) HandleCBCValMsg(priKey ed25519.PrivateKey, msg *
 		go c.HandleCBCFinalMsg(priKey, pendingFinalMsg)
 	}
 
+	if !shouldEcho {
+		return nil
+	}
 	// compute digest to sign
 	digestBytes, err := c.echoDigestBytes(msg.Proposer, msg.DataSN, msg.Data)
 	if err != nil {
@@ -526,7 +569,6 @@ func (c *ConsistentBroadcaster) broadcastFINALCertificate(
 			c.lock.Unlock()
 			continue
 		}
-		//c.logger.Debug(c.name, "sent FINAL to", name, "DataSN", dataSN)
 		if err := conn.SendMsg(netConn, msgType, fin, sig); err != nil {
 			c.lock.Lock()
 			c.diagnostics.FINALSendFailures++
@@ -551,6 +593,7 @@ func (c *ConsistentBroadcaster) broadcastFINALCertificate(
 
 // HandleCBCFinalMsg verifies and emits the FINAL certificate immediately. Full
 // payload delivery remains deferred until a matching VAL is locally available.
+// Receiving FINAL never broadcasts it; only the proposer quorum path sends FINAL.
 func (c *ConsistentBroadcaster) HandleCBCFinalMsg(priKey ed25519.PrivateKey, msg *FINALMsg) error {
 	// Verify message belongs to this instance (compare prefix without node identifier)
 	msgNodeIdx := strings.LastIndex(msg.Cbcname, "-node")
@@ -574,12 +617,17 @@ func (c *ConsistentBroadcaster) HandleCBCFinalMsg(priKey ed25519.PrivateKey, msg
 		return nil
 	}
 	c.ensureMaps(msg.DataSN, msg.Proposer)
+	if old := c.certHashes[msg.DataSN][msg.Proposer]; len(old) > 0 && !bytes.Equal(old, msg.DataHash) {
+		c.lock.Unlock()
+		return errors.New("conflicting CBC FINAL certificate")
+	}
+	c.certHashes[msg.DataSN][msg.Proposer] = bytes.Clone(msg.DataHash)
 	emitCertificate := !c.certified[msg.DataSN][msg.Proposer]
 	if emitCertificate {
 		c.certified[msg.DataSN][msg.Proposer] = true
 	}
 	valData := c.valCache[msg.DataSN][msg.Proposer]
-	if valData == nil {
+	if valData == nil || !bytes.Equal(utils.GenMsgHashSum(valData), msg.DataHash) {
 		c.logger.Debug("caching FINAL message until VAL arrives", "DataSN", msg.DataSN, "proposer", msg.Proposer)
 		if c.pendingFinal[msg.DataSN][msg.Proposer] == nil {
 			c.diagnostics.FinalBeforeValueCount++
@@ -588,11 +636,6 @@ func (c *ConsistentBroadcaster) HandleCBCFinalMsg(priKey ed25519.PrivateKey, msg
 		c.pendingFinal[msg.DataSN][msg.Proposer] = msg
 		c.lock.Unlock()
 		if emitCertificate {
-			if msg.Sender != c.name {
-				if err := c.broadcastFINALCertificate(priKey, msg.DataSN, msg.Proposer, msg.DataHash, msg.FinalSig); err != nil {
-					c.logger.Error("failed to relay FINAL certificate", "error", err)
-				}
-			}
 			c.certificateCh <- Certificate{
 				DataSN:   msg.DataSN,
 				Proposer: msg.Proposer,
@@ -604,11 +647,6 @@ func (c *ConsistentBroadcaster) HandleCBCFinalMsg(priKey ed25519.PrivateKey, msg
 	}
 	c.lock.Unlock()
 	if emitCertificate {
-		if msg.Sender != c.name {
-			if err := c.broadcastFINALCertificate(priKey, msg.DataSN, msg.Proposer, msg.DataHash, msg.FinalSig); err != nil {
-				c.logger.Error("failed to relay FINAL certificate", "error", err)
-			}
-		}
 		c.certificateCh <- Certificate{
 			DataSN:   msg.DataSN,
 			Proposer: msg.Proposer,
@@ -633,7 +671,7 @@ func (c *ConsistentBroadcaster) HandleCBCFinalMsg(priKey ed25519.PrivateKey, msg
 	}
 
 	c.delivered[msg.DataSN][msg.Proposer] = true
-	deliverData := c.valCache[msg.DataSN][msg.Proposer]
+	deliverData := bytes.Clone(valData)
 	c.lock.Unlock()
 	// deliver
 	c.dataCh <- Decision{

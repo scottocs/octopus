@@ -98,7 +98,7 @@ class LogParser:
         """
         node_stats_list: list of NodeStats, one per non-faulty node
         faults: number of faulty nodes
-        protocol: protocol name string (octopus/sdumbo/dumbong)
+        protocol: configured protocol name
         nodes: total committee size (including faulty)
         """
         self.faults = faults
