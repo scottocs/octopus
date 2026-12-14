@@ -68,7 +68,8 @@ type AsynchronousBinaryAgreement struct {
 	lock sync.Mutex
 
 	// decision channel emits instance-scoped decisions
-	decideCh chan Decision
+	decideCh      chan Decision
+	requestFinish func(bool) // optional external FINISH protocol, set before processing messages
 
 	// per-instance core state
 	round        map[ABAInstanceID]uint64
@@ -747,6 +748,10 @@ func (a *AsynchronousBinaryAgreement) HandleCONFMsg(msg *CONFMsg) {
 
 // tryCompleteRound proceeds to coin and transition when both conf quorum and coin bit available.
 func (a *AsynchronousBinaryAgreement) tryCompleteRound(id ABAInstanceID, r uint64, vals map[bool]bool) {
+	if a.requestFinish != nil {
+		a.advanceUntilFinish(id)
+		return
+	}
 	a.lock.Lock()
 	if a.terminatedLocked(id) {
 		a.lock.Unlock()

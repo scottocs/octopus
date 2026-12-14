@@ -160,6 +160,29 @@ func (m *QueueManager) HeadSlot(proposerID uint64) uint64 {
 	return q.Head()
 }
 
+func (m *QueueManager) hasReadyHead() bool {
+	m.lock.RLock()
+	defer m.lock.RUnlock()
+	for _, q := range m.queues {
+		if e := q.slots[q.head]; e != nil && e.Present {
+			return true
+		}
+	}
+	return false
+}
+
+// HeadStatus lets the agreement window inspect readiness without copying blocks.
+func (m *QueueManager) HeadStatus(proposerID uint64) (uint64, bool) {
+	m.lock.RLock()
+	defer m.lock.RUnlock()
+	q := m.queues[proposerID]
+	if q == nil {
+		return 0, false
+	}
+	entry := q.slots[q.head]
+	return q.head, entry != nil && entry.Present
+}
+
 func (m *QueueManager) PeekHead(proposerID uint64) ([]byte, uint64, bool) {
 	m.lock.RLock()
 	defer m.lock.RUnlock()

@@ -2,6 +2,7 @@ package aleabft
 
 import (
 	"crypto/ed25519"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -215,46 +216,42 @@ func TestAleaBFT4NodesBasic(t *testing.T) {
 		t.Fatalf("timeout waiting for at least %d nodes to finish, got %d. Unfinished nodes: %v", n-f, len(finished), unfinished)
 	}
 
+	var reference []delivery
 	for i := range finished {
-		if len(nodes[i].vcbcInstances) == 0 {
-			t.Fatalf("node %d should have created VCBC instances", i)
+		node := nodes[i]
+		node.vcbcLock.RLock()
+		count := len(node.vcbcInstances)
+		node.vcbcLock.RUnlock()
+		if count == 0 || node.stats.CommittedBlockCount() == 0 {
+			t.Fatalf("node %d did not broadcast or commit a block", i)
 		}
-		if len(nodes[i].abaInstances) != 0 {
-			t.Fatalf("node %d retained %d completed ABA objects", i, len(nodes[i].abaInstances))
+		if reference == nil {
+			reference = node.delivered
 		}
-		if nodes[i].stats.CommittedBlockCount() == 0 {
-			t.Fatalf("node %d should commit at least one block", i)
+		if !slices.Equal(node.delivered, reference) {
+			t.Fatalf("node %d disagrees on ordered block IDs or payload hashes", i)
 		}
-		if len(nodes[i].roundCtx) != 0 || len(nodes[i].roundDecisions) != 0 {
-			t.Fatalf(
-				"node %d retained completed round state: contexts=%d decisions=%d",
-				i, len(nodes[i].roundCtx), len(nodes[i].roundDecisions),
-			)
-		}
-		if got, want := len(nodes[i].abaReleased), int(nodes[i].agreementRoundCount()); got != want {
-			t.Fatalf("node %d ABA tombstones = %d, want %d", i, got, want)
+		a := node.agreement
+		if a.current != node.agreementRoundCount() || len(a.rounds) != 0 || len(a.early) != 0 {
+			t.Fatalf("node %d cursor=%d, live rounds=%d, buffered rounds=%d", i, a.current, len(a.rounds), len(a.early))
 		}
 	}
 }
 
 func TestReleaseRoundDropsABAObjectAndRejectsLateRecreation(t *testing.T) {
-	node := &Node{
-		abaInstances:   make(map[uint64]*aba.AsynchronousBinaryAgreement),
-		abaListeners:   map[uint64]bool{7: true},
-		abaReleased:    make(map[uint64]bool),
-		roundCtx:       map[uint64]RoundContext{7: {}},
-		roundDecisions: map[uint64]chan bool{7: make(chan bool, 1)},
+	n, _ := windowNode(4)
+	a := n.agreement
+	n.queues.Enqueue(1, 0, []byte("ready"))
+	a.advance()
+	core := a.rounds[0].core
+	for i := 0; i < 3; i++ {
+		a.receive(0, aba.FINISHMsg{Sender: n.ClusterName[uint64(i)]})
 	}
-
-	node.releaseRound(7)
-	if !node.abaReleased[7] || len(node.abaListeners) != 0 {
-		t.Fatalf("released round did not leave only its node tombstone")
-	}
-	if len(node.roundCtx) != 0 || len(node.roundDecisions) != 0 {
-		t.Fatalf("released round retained scheduler state")
-	}
-	if inst := node.getOrCreateABAInstance(7); inst != nil {
-		t.Fatal("late ABA message recreated a released round")
+	a.advance()
+	a.receive(0, aba.INITMsg{Sender: n.Name})
+	a.receive(0, aba.BVALMsg{Sender: n.Name})
+	if !core.IsReleased(0, 0) || a.current != 1 || a.rounds[0] != nil || len(a.early[0]) != 0 {
+		t.Fatal("late message recreated a completed round")
 	}
 }
 

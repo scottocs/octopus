@@ -18,7 +18,7 @@ func (n *Node) recordDelivery(id uint64, value []byte) {
 	n.delivered = append(n.delivered, delivery{ID: id, Hash: hex.EncodeToString(sum[:])})
 }
 
-// ExportDetails is called after the serial agreement loop has finished.
+// ExportDetails is called after all agreement rounds have completed.
 func (n *Node) ExportDetails(dir string) error {
 	data, err := json.Marshal(n.delivered)
 	if err != nil {

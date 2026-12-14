@@ -26,8 +26,11 @@ func (n *Node) HandleMsgLoop() {
 				continue
 			}
 
-			signer, ok := n.messageSigner(msgWithSig.RpcType, msgWithSig.Msg)
+			signer, round, ok := n.messageSigner(msgWithSig.RpcType, msgWithSig.Msg)
 			if !ok {
+				continue
+			}
+			if _, member := n.ClusterIndex[signer]; !member {
 				continue
 			}
 			if (msgWithSig.VerifiedSender == "" || msgWithSig.VerifiedSender != signer) && !n.VerifySigED25519(signer, msgWithSig.Msg, msgWithSig.Sig) {
@@ -46,6 +49,11 @@ func (n *Node) HandleMsgLoop() {
 			case VCBCValTag:
 				if m, ok := msgWithSig.Msg.(cbc.VALMsg); ok {
 					slot := m.DataSN / uint64(n.NodeNum)
+					pid := m.DataSN % uint64(n.NodeNum)
+					if slot >= n.roundNumber || n.ClusterName[pid] != m.Proposer || slot < n.queues.HeadSlot(pid) {
+						continue
+					}
+					n.timing.start(m.DataSN, time.Now())
 					go n.getOrCreateVCBCInstance(slot).HandleCBCValMsg(n.PrivateKey, &m)
 				}
 			case VCBCEchoTag:
@@ -58,106 +66,69 @@ func (n *Node) HandleMsgLoop() {
 					slot := m.DataSN / uint64(n.NodeNum)
 					go n.getOrCreateVCBCInstance(slot).HandleCBCFinalMsg(n.PrivateKey, &m)
 				}
-			case ABA_BVALTag:
-				if m, ok := msgWithSig.Msg.(aba.BVALMsg); ok {
-					if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
-						go inst.HandleBVALMsg(&m)
-					}
-				}
-			case ABA_AUXTag:
-				if m, ok := msgWithSig.Msg.(aba.AUXMsg); ok {
-					if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
-						go inst.HandleAUXMsg(&m)
-					}
-				}
-			case ABA_CONFTag:
-				if m, ok := msgWithSig.Msg.(aba.CONFMsg); ok {
-					if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
-						go inst.HandleCONFMsg(&m)
-					}
-				}
-			case ABA_COINSHARETag:
-				if m, ok := msgWithSig.Msg.(aba.COINSHAREMsg); ok {
-					if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
-						go inst.HandleCOINShare(&m)
-					}
-				}
-			case ABA_DECIDETag:
-				if m, ok := msgWithSig.Msg.(aba.DECIDEMsg); ok {
-					if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
-						go inst.HandleDECIDE(&m)
-					}
-				}
-			case ABA_INITTag:
-				if m, ok := msgWithSig.Msg.(aba.INITMsg); ok {
-					if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
-						go inst.HandleINITMsg(&m)
-					}
-				}
-			case ABA_FINISHTag:
-				if m, ok := msgWithSig.Msg.(aba.FINISHMsg); ok {
-					if inst := n.getOrCreateABAInstance(m.Start); inst != nil {
-						go inst.HandleFINISHMsg(&m)
-					}
-				}
 			default:
+				select {
+				case n.abaInbox <- agreementMessage{round, msgWithSig.Msg}:
+				case <-n.stopCh:
+				}
 			}
 		}
 	}
 }
 
-func (n *Node) messageSigner(rpcType uint8, msg interface{}) (string, bool) {
+func (n *Node) messageSigner(rpcType uint8, msg interface{}) (string, uint64, bool) {
 	switch rpcType {
 	case FillGapTag:
 		if m, ok := msg.(FillGapMsg); ok {
-			return m.Sender, true
+			return m.Sender, 0, true
 		}
 	case FillerTag:
 		if m, ok := msg.(FillerMsg); ok {
-			return m.Sender, true
+			return m.Sender, 0, true
 		}
 	case VCBCValTag:
 		if m, ok := msg.(cbc.VALMsg); ok {
-			return m.Proposer, true
+			return m.Proposer, 0, true
 		}
 	case VCBCEchoTag:
 		if m, ok := msg.(cbc.ECHOMsg); ok {
-			return m.Sender, true
+			return m.Sender, 0, true
 		}
 	case VCBCFinalTag:
 		if m, ok := msg.(cbc.FINALMsg); ok {
-			return m.Sender, true
-		}
-	case ABA_BVALTag:
-		if m, ok := msg.(aba.BVALMsg); ok {
-			return m.Sender, true
-		}
-	case ABA_AUXTag:
-		if m, ok := msg.(aba.AUXMsg); ok {
-			return m.Sender, true
-		}
-	case ABA_CONFTag:
-		if m, ok := msg.(aba.CONFMsg); ok {
-			return m.Sender, true
-		}
-	case ABA_COINSHARETag:
-		if m, ok := msg.(aba.COINSHAREMsg); ok {
-			return m.Sender, true
-		}
-	case ABA_DECIDETag:
-		if m, ok := msg.(aba.DECIDEMsg); ok {
-			return m.Sender, true
+			return m.Sender, 0, true
 		}
 	case ABA_INITTag:
 		if m, ok := msg.(aba.INITMsg); ok {
-			return m.Sender, true
+			return n.abaSigner(m.Sender, m.Abaname, m.Start, m.End)
 		}
 	case ABA_FINISHTag:
 		if m, ok := msg.(aba.FINISHMsg); ok {
-			return m.Sender, true
+			return n.abaSigner(m.Sender, m.Abaname, m.Start, m.End)
+		}
+	case ABA_BVALTag:
+		if m, ok := msg.(aba.BVALMsg); ok {
+			return n.abaSigner(m.Sender, m.Abaname, m.Start, m.End)
+		}
+	case ABA_AUXTag:
+		if m, ok := msg.(aba.AUXMsg); ok {
+			return n.abaSigner(m.Sender, m.Abaname, m.Start, m.End)
+		}
+	case ABA_CONFTag:
+		if m, ok := msg.(aba.CONFMsg); ok && len(m.Values) > 0 && len(m.Values) <= 2 {
+			return n.abaSigner(m.Sender, m.Abaname, m.Start, m.End)
+		}
+	case ABA_COINSHARETag:
+		if m, ok := msg.(aba.COINSHAREMsg); ok {
+			return n.abaSigner(m.Sender, m.Abaname, m.Start, m.End)
 		}
 	}
-	return "", false
+	// An isolated DECIDE is not a FINISH quorum.
+	return "", 0, false
+}
+
+func (n *Node) abaSigner(sender, name string, start, end uint64) (string, uint64, bool) {
+	return sender, start, start == end && start < n.agreementRoundCount() && name == abaName(start, sender)
 }
 
 func (n *Node) onFillGap(msg FillGapMsg) {
@@ -201,33 +172,22 @@ func (n *Node) onFillGap(msg FillGapMsg) {
 }
 
 func (n *Node) onFiller(m FillerMsg) {
-	if len(m.Value) == 0 {
+	proposer, known := n.ClusterName[m.ProposerID]
+	if !known || m.Slot >= n.roundNumber || len(m.Value) == 0 {
 		return
 	}
-	// Upon Rule 2 (Algorithm 3, L22-24):
-	// Verify FILLER message and enqueue recovered value.
-	// If threshold crypto is used, verify FinalSig is valid.
-
-	// Verify signature on the FinalSig if using threshold crypto.
-	// For now, the FinalSig is from VCBC delivery which was already verified.
-	// Additional validation could be added if needed.
-
-	// The recovered value may be the only local copy of a committed block.
+	if slot, present := n.queues.HeadStatus(m.ProposerID); slot != m.Slot || present {
+		return
+	}
 	var block base.Block
-	if utils.Decode(m.Value, &block) != nil || block.ProposerID != m.ProposerID ||
+	if utils.Decode(m.Value, &block) != nil || block.Proposer != proposer || block.ProposerID != m.ProposerID ||
 		block.Epoch != m.Slot || block.Timestamp <= 0 || len(block.Transactions) != n.BatchSize {
 		return
 	}
-	id := block.Epoch*uint64(n.NodeNum) + block.ProposerID
-	n.stats.SetBroadcastStartTime(id, block.Timestamp)
-	n.stats.SetBroadcastEndTimeIfAbsent(id, time.Now().UnixNano())
-
-	// Enqueue the recovered value into the priority queue.
-	if !n.queues.Enqueue(m.ProposerID, m.Slot, m.Value) {
-		// Slot already processed or out of window; skip silently.
+	id := m.Slot*uint64(n.NodeNum) + m.ProposerID
+	vcbc := n.getOrCreateVCBCInstance(m.Slot)
+	if err := vcbc.VerifyCertificate(proposer, id, utils.GenMsgHashSum(m.Value), m.FinalSig); err != nil {
 		return
 	}
-	n.rememberRecoveryProof(m.ProposerID, m.Slot, m.FinalSig)
-
-	n.Logger.Debug("recovered slot value via FILLER", "proposer", m.ProposerID, "slot", m.Slot)
+	n.enqueueBlock(&block, m.Value, m.FinalSig)
 }
