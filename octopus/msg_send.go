@@ -96,14 +96,7 @@ func (n *Node) broadcastBlock(k uint64, i uint64) {
 	cbcInst := n.getOrCreateCBCInstance(k)
 	dataSN := uint64(n.NodeNum)*k + i
 
-	// Install the local proposal before fan-out. A fast certificate callback may
-	// otherwise create a certificate-only tombstone before this function returns.
-	n.Lock.Lock()
-	if _, ok := n.pendingBlocks[k]; !ok {
-		n.pendingBlocks[k] = make(map[uint64]*Block)
-	}
-	n.pendingBlocks[k][i] = block
-	n.Lock.Unlock()
+	// The local VAL stays in CBC until its digest is certified, just like a remote VAL.
 	n.stats.SetBroadcastStartTime(dataSN, block.Timestamp)
 
 	if err = n.broadcastOctopusVAL(cbcInst, k, dataSN, data); err != nil {
@@ -113,8 +106,9 @@ func (n *Node) broadcastBlock(k uint64, i uint64) {
 }
 
 // sendPullRequest sends a pull request to a specific target node
-func (n *Node) sendPullRequest(k, i uint64, target string) error {
+func (n *Node) sendPullRequest(k, i uint64, hash []byte, target string) error {
 	msg := PullRequestMsg{
+		DataHash:   hash,
 		Sender:     n.Name,
 		ProposerID: i,
 		Epoch:      k,

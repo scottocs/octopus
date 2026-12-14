@@ -6,6 +6,7 @@ from collections import defaultdict
 from itertools import product
 from pathlib import Path
 
+from benchmark.config import DEFAULT_OCTOPUS_WIDTH, DEFAULT_OCTOPUS_WINDOW
 from local.run_tockowl_comparison import PROTOCOLS, protocol_order
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,7 +31,8 @@ def active(case):
 
 
 def build_plan(
-    studies=STUDIES, nodes=SIZES, protocols=PROTOCOLS, reps=3, rounds=120, ell=1, window=4, queue=1
+    studies=STUDIES, nodes=SIZES, protocols=PROTOCOLS, reps=3, rounds=120,
+    ell=DEFAULT_OCTOPUS_WIDTH, window=DEFAULT_OCTOPUS_WINDOW, queue=1
 ):
     if reps < 1 or rounds < 1 or queue < 1 or ell < 1 or window < ell + 1:
         raise ValueError("invalid repetition, rounds, queue or producer window")

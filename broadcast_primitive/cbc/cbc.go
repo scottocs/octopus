@@ -33,11 +33,12 @@ import (
 // The proposer alone broadcasts FINAL. Receivers verify and notify local
 // consumers without relaying it: CBC does not require totality for a faulty
 // proposer. With compact threshold certificates, one CBC uses O(n) messages.
-// Certificate/payload recovery after an agreement decision is a separate layer.
+// Certificate and payload recovery are handled by the consumer of this primitive.
 
 type CbcMsgType map[string]uint8
 
 type Decision struct {
+	Proposer string
 	DataSN   uint64
 	Data     []byte
 	DataHash []byte
@@ -47,10 +48,11 @@ type Decision struct {
 // Certificate is emitted as soon as a FINAL threshold signature is verified.
 // It intentionally does not require the proposal payload to be locally present.
 type Certificate struct {
-	DataSN   uint64
-	Proposer string
-	DataHash []byte
-	FinalSig []byte
+	PayloadAvailable bool // Matching VAL is already being delivered on dataCh.
+	DataSN           uint64
+	Proposer         string
+	DataHash         []byte
+	FinalSig         []byte
 }
 
 // Diagnostics contains observation-only CBC counters. These values do not
@@ -157,6 +159,19 @@ func NewCBCer(name, cbcName, addrWithPort string,
 		dataCh:        make(chan Decision, n),
 		certificateCh: make(chan Certificate, n),
 	}
+}
+
+// CachedPayload allows a READY voter to answer a digest-specific lookup even
+// if the proposer never sent it the certificate. This does not certify a VAL.
+func (c *ConsistentBroadcaster) CachedPayload(proposer string, sn uint64, digest []byte) []byte {
+	c.lock.Lock()
+	data := c.valCache[sn][proposer]
+	c.lock.Unlock()
+	// Cache entries are immutable copies. Release only removes the map entry.
+	if len(data) == 0 || !bytes.Equal(utils.GenMsgHashSum(data), digest) {
+		return nil
+	}
+	return bytes.Clone(data)
 }
 
 // Release discards all message and payload caches for a delivered DataSN while
@@ -648,10 +663,11 @@ func (c *ConsistentBroadcaster) HandleCBCFinalMsg(priKey ed25519.PrivateKey, msg
 	c.lock.Unlock()
 	if emitCertificate {
 		c.certificateCh <- Certificate{
-			DataSN:   msg.DataSN,
-			Proposer: msg.Proposer,
-			DataHash: append([]byte(nil), msg.DataHash...),
-			FinalSig: append([]byte(nil), msg.FinalSig...),
+			PayloadAvailable: true,
+			DataSN:           msg.DataSN,
+			Proposer:         msg.Proposer,
+			DataHash:         append([]byte(nil), msg.DataHash...),
+			FinalSig:         append([]byte(nil), msg.FinalSig...),
 		}
 	}
 	if !bytes.Equal(utils.GenMsgHashSum(valData), msg.DataHash) {
@@ -675,6 +691,7 @@ func (c *ConsistentBroadcaster) HandleCBCFinalMsg(priKey ed25519.PrivateKey, msg
 	c.lock.Unlock()
 	// deliver
 	c.dataCh <- Decision{
+		Proposer: msg.Proposer,
 		DataSN:   msg.DataSN,
 		Data:     deliverData,
 		DataHash: append([]byte(nil), msg.DataHash...),

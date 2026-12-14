@@ -17,6 +17,7 @@ import time
 
 PROJECT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT / "benchmark"))
+from benchmark.config import DEFAULT_OCTOPUS_WIDTH, DEFAULT_OCTOPUS_WINDOW
 from benchmark.docker_local import DockerLocalBench
 from benchmark.logs import LogParser
 from benchmark.utils import PathMaker
@@ -171,7 +172,7 @@ def main():
     else:
         metadata = dict(nodes=args.nodes, batch_sizes=args.batch_sizes, protocols=args.protocols, rounds=args.rounds, runs=args.runs,
                         tx_size=250, faults=0, threshold_crypto=True,
-                        octopus_batch_width=1, octopus_producer_space=4, application_cbc_pacing=False,
+                        octopus_batch_width=DEFAULT_OCTOPUS_WIDTH, octopus_producer_space=DEFAULT_OCTOPUS_WINDOW, application_cbc_pacing=False,
                         cpus_per_node=1, memory_per_node="1g", go_memory_limit="256MiB", bandwidth=bandwidth,
                         wait_seconds=10, image_base=args.base_image, binary_sha256=binary_hash,
                         topology_sha256=hashlib.sha256(topology.read_bytes()).hexdigest(),
@@ -274,7 +275,8 @@ def main():
                             continue
                         print(f"RUN rep={rep} n={n} batch={batch} protocol={protocol}", flush=True)
                         params = dict(nodes=n, tx_size=250, faults=0, duration=args.timeout, runs=1, protocol=protocol,
-                                      batch_size=batch, round=args.rounds, log_level=3, aba_row_threshold=1, producer_space=4,
+                                      batch_size=batch, round=args.rounds, log_level=3, aba_row_threshold=DEFAULT_OCTOPUS_WIDTH if protocol == "octopus" else 1,
+                                      producer_space=DEFAULT_OCTOPUS_WINDOW,
                                       use_threshold_crypto=True)
                         sim = dict(topology_csvs=[str(topology)], intra_region_rtt_ms=1, intra_region_jitter_ms=0,
                                    bandwidth=bandwidth, cpus="1", memory="1g", wait_seconds=10, max_run_seconds=args.timeout - 15,

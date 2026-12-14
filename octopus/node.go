@@ -53,12 +53,11 @@ type Node struct {
 	resolvedBlocks             map[uint64]uint8             // decided status by dataSN, pending ordered delivery
 	consumerView               uint64                       // length of the consecutively delivered dataSN prefix
 	blockSend                  map[uint64]map[uint64]bool   // mark whether have sent pending block at height k from proposer i
-	producerSpace              uint64                       // the maximum space that producer can use to generate new blocks
+	producerSpace              uint64                       // window in columns beyond the delivered prefix
 	producerBroadcastCurHeight uint64                       // the current height up to which producer will broadcast blocks
-	producerBroadcastLimit     uint64                       // exclusive height admitted by ordered delivery
-	payloadRetention           uint64                       // recent committed columns retained for PULL
-	pullRecoveries             map[uint64]bool              // active PULL retry loops keyed by dataSN
-	pullPreferredPeers         map[uint64]string            // last successful responder by proposer ID
+	producerBroadcastLimit     uint64                       // exclusive upper bound, advanced only by fully delivered columns
+	pullRecoveries             map[uint64]chan struct{}     // cancel once a lookup succeeds or becomes obsolete
+	certWaiters                map[uint64]map[string]bool   // peers whose certificate requests arrived early
 
 	roundNumber uint64 // the number of rounds the protocol will run
 
@@ -124,7 +123,7 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 		n.MaxActiveConnsPerTarget = rootOnlyMaxActiveConnsPerTarget
 	}
 	if n.abaRowThreshold <= 0 {
-		n.abaRowThreshold = 1
+		n.abaRowThreshold = config.DefaultOctopusBatchWidth
 	}
 
 	n.lookahead = uint64(max(1, conf.OctopusLookahead))
@@ -143,12 +142,8 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 	n.producerSpace = producerSpace
 	n.producerBroadcastCurHeight = 0
 	n.producerBroadcastLimit = min(n.producerSpace, n.producerEnd())
-	n.payloadRetention = max(n.producerSpace, uint64(2*n.abaRowThreshold))
-	if n.payloadRetention == 0 {
-		n.payloadRetention = 1
-	}
-	n.pullRecoveries = make(map[uint64]bool)
-	n.pullPreferredPeers = make(map[uint64]string)
+	n.pullRecoveries = make(map[uint64]chan struct{})
+	n.certWaiters = make(map[uint64]map[string]bool)
 
 	n.stats = base.NewStatistics()
 	n.statisticsFinish = make(chan bool, 1)
@@ -333,7 +328,7 @@ func (n *Node) calculateAndLogStatistics() {
 
 // NewBlock creates a new block for the given height and proposer index
 func (n *Node) NewBlock(height uint64, proposerIndex uint64) *Block {
-	var batch [][]byte
+	batch := [][]byte{}
 	tx := utils.GenerateTX(n.TxSize)
 	for i := 0; i < n.BatchSize; i++ {
 		batch = append(batch, tx)
@@ -367,14 +362,14 @@ func (n *Node) receiveBlockLocked(height uint64, block *Block) {
 
 	proposerID := block.ProposerID
 
-	// Store/update block (octopus needs unconditional update to save RQC and status)
-	n.pendingBlocks[height][proposerID] = block
+	// A delayed payload must never replace a terminal decision.
 	dataSN := height*uint64(n.NodeNum) + proposerID
-	// CBC delivery records this timestamp before calling receiveBlock, while a
-	// PULL recovery reaches receiveBlock directly. Re-applying the proposer's
-	// immutable timestamp here keeps both paths statistically equivalent and
-	// prevents recovered payloads from being committed without a complete
-	// broadcast-to-commit sample.
+	if n.finishedLocked(dataSN, height, proposerID) {
+		return
+	}
+	n.cancelPullLocked(dataSN)
+	n.pendingBlocks[height][proposerID] = block
+	// CBC and PULL use the same immutable producer timestamp.
 	if block.Timestamp > 0 {
 		n.stats.SetBroadcastStartTime(dataSN, block.Timestamp)
 	}
@@ -572,22 +567,12 @@ func (n *Node) StatisticsFinish() chan bool {
 // SetAbaRowThreshold sets the number of columns covered by one root ABA batch.
 func (n *Node) SetAbaRowThreshold(threshold int) {
 	if threshold <= 0 {
-		threshold = 1
+		threshold = config.DefaultOctopusBatchWidth
 	}
 	n.Lock.Lock()
 	defer n.Lock.Unlock()
 	n.abaRowThreshold = threshold
-	n.payloadRetention = max(n.producerSpace, uint64(2*threshold))
-	if n.payloadRetention == 0 {
-		n.payloadRetention = 1
-	}
-	producerEnd := n.producerEnd()
-	admitted := n.ledger.H + n.producerSpace
-	newLimit := min(admitted, producerEnd)
-	if newLimit < n.producerBroadcastCurHeight {
-		newLimit = n.producerBroadcastCurHeight
-	}
-	n.producerBroadcastLimit = newLimit
+	n.producerBroadcastLimit = max(n.producerBroadcastCurHeight, min(n.ledger.H+n.producerSpace, n.producerEnd()))
 }
 
 // EnsurePendingBlocksMap ensures the pendingBlocks sub-map for a given height exists

@@ -43,5 +43,13 @@ func decodeProposal(data []byte, block *Block) error {
 		return errors.New("unsupported Octopus proposal encoding")
 	}
 	dec := codec.NewDecoder(bytes.NewReader(data[len(proposalCodecMagic):]), newProposalCodecHandle())
-	return dec.Decode(block)
+	if err := dec.Decode(block); err != nil {
+		return err
+	}
+	// Check before voting as well as on recovery. A valid empty block
+	// encodes an empty array, while nil is reserved for missing data.
+	if block.Transactions == nil {
+		return errors.New("missing Octopus transaction array")
+	}
+	return nil
 }

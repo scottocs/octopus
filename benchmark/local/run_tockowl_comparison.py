@@ -281,6 +281,7 @@ def main():
     if oversubscribed and not args.allow_oversubscription:
         raise SystemExit("Host resources are below the requested matrix; reduce --nodes, increase Docker resources, or explicitly pass --allow-oversubscription.")
     global DockerLocalBench,LogParser,PathMaker
+    from benchmark.config import DEFAULT_OCTOPUS_WIDTH, DEFAULT_OCTOPUS_WINDOW
     from benchmark.docker_local import DockerLocalBench
     from benchmark.logs import LogParser
     from benchmark.utils import PathMaker
@@ -315,7 +316,7 @@ def main():
     else:
         metadata = dict(nodes=args.nodes, batch_sizes=args.batch_sizes, protocols=args.protocols, rounds=args.rounds, runs=args.runs,
                         tx_size=250, faults=args.faults, threshold_crypto=True, host_oversubscribed=oversubscribed, gomaxprocs=1,
-                        octopus_batch_width=1, octopus_producer_space=4, application_cbc_pacing=False,
+                        octopus_batch_width=DEFAULT_OCTOPUS_WIDTH, octopus_producer_space=DEFAULT_OCTOPUS_WINDOW, application_cbc_pacing=False,
                         cpus_per_node=1, memory_per_node="1g", go_memory_limit="256MiB", bandwidth=bandwidth,
                         octopus_aba_input_zero_delay_ms=octopus_delay_ms,
                         wait_seconds=10, image_base=build_base, runtime_base_id=runtime_base_id, binary_sha256=binary_hash,
@@ -396,7 +397,8 @@ def main():
                             continue
                         print(f"RUN rep={rep} n={n} faults={faults} batch={batch} protocol={protocol}", flush=True)
                         params = dict(nodes=n, tx_size=250, faults=faults, faulty_nodes=list(range(n-faults,n)), duration=args.timeout, runs=1, protocol=protocol,
-                                      batch_size=batch, round=args.rounds, log_level=3, octopus_root_only_best_case=False, aba_row_threshold=1, producer_space=4,
+                                      batch_size=batch, round=args.rounds, log_level=3, octopus_root_only_best_case=False, aba_row_threshold=DEFAULT_OCTOPUS_WIDTH if protocol == "octopus" else 1,
+                                      producer_space=DEFAULT_OCTOPUS_WINDOW,
                                       use_threshold_crypto=True)
                         sim = dict(topology_csvs=[str(topology)], intra_region_rtt_ms=1, intra_region_jitter_ms=0,
                                    bandwidth=bandwidth, cpus="1", memory="1g", wait_seconds=10, max_run_seconds=args.timeout - 15,

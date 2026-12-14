@@ -22,7 +22,7 @@ faulty_number: 0
 protocol: octopus
 use_threshold_crypto: true
 tx_size: 200  # Transaction size in bytes
-aba_row_threshold: 40  # Columns per Octopus root ABA
-producer_space: 90  # Octopus producer window in columns
+aba_row_threshold: 2  # Columns per Octopus root ABA
+producer_space: 4  # Octopus producer window in columns
 octopus_root_only_best_case: false  # Root-only experiment
 alea_queue_size: 1  # Per-proposer pipeline depth

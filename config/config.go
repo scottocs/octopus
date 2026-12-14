@@ -39,10 +39,10 @@ type Config struct {
 	Protocol                string
 	UseThresholdCrypto      bool // whether to use threshold signatures (default: true)
 	TxSize                  int  // transaction size in bytes (default: 200)
-	AbaRowThreshold         int  // octopus: number of consecutive columns in one root ABA (default: 1)
+	AbaRowThreshold         int  // octopus: number of consecutive columns in one root ABA (default: 2)
 	OctopusLookahead        int  // benchmark ablation, default 1
 	OctopusZeroDelayMS      *int // nil keeps the Octopus package default
-	ProducerSpace           int  // octopus: producer broadcast space window (default: abaRowThreshold + 50)
+	ProducerSpace           int  // octopus: production window in columns (default: 4, enlarged if needed)
 	OctopusRootOnlyBestCase bool // octopus experiment: force eligible root ABAs to true and disable row ABAs
 	AleaQueueSize           int  // aleabft: maximum locally delivered, not-yet-committed proposals per proposer (default: 1)
 }
@@ -73,6 +73,40 @@ func New(name string, maxPool int, clusterIndex map[string]int, clusterAddr map[
 		TxSize:               txSize,
 		AleaQueueSize:        1,
 	}
+}
+
+const DefaultOctopusBatchWidth = 2
+
+// ReadProducerWindow keeps generation and node startup on the same defaults.
+// Even the first batch must have space for its look-ahead without any delivery.
+func ReadProducerWindow(v *viper.Viper) (width, space, ahead int, err error) {
+	width, space = v.GetInt("aba_row_threshold"), v.GetInt("producer_space")
+	if !strings.EqualFold(v.GetString("protocol"), "octopus") {
+		if width <= 0 {
+			width = 1
+		}
+		if space <= 0 {
+			space = width + 50
+		}
+		return width, space, 0, nil
+	}
+	if !v.IsSet("aba_row_threshold") {
+		width = DefaultOctopusBatchWidth
+	}
+	ahead = 1
+	if v.IsSet("octopus_lookahead") {
+		ahead = v.GetInt("octopus_lookahead")
+	}
+	if ahead < 1 || ahead > width {
+		return 0, 0, 0, errors.New("Octopus requires 1 <= octopus_lookahead <= aba_row_threshold")
+	}
+	if !v.IsSet("producer_space") {
+		space = max(4, width+ahead)
+	}
+	if space < width || space-width < ahead {
+		return 0, 0, 0, errors.New("Octopus requires producer_space >= aba_row_threshold + octopus_lookahead")
+	}
+	return width, space, ahead, nil
 }
 
 // LoadConfig loads configuration files by package viper.
@@ -153,25 +187,11 @@ func LoadConfig(configPrefix, configName string, configPath ...string) (*Config,
 		conf.AleaQueueSize = 1
 	}
 
-	// Octopus-specific parameters
-	conf.AbaRowThreshold = viperConfig.GetInt("aba_row_threshold")
-	if conf.AbaRowThreshold <= 0 {
-		conf.AbaRowThreshold = 1
+	conf.AbaRowThreshold, conf.ProducerSpace, conf.OctopusLookahead, err = ReadProducerWindow(viperConfig)
+	if err != nil {
+		return nil, err
 	}
-	conf.ProducerSpace = viperConfig.GetInt("producer_space")
-	if conf.ProducerSpace <= 0 {
-		conf.ProducerSpace = conf.AbaRowThreshold + 50
-	}
-
 	if strings.EqualFold(conf.Protocol, "octopus") {
-		conf.OctopusLookahead = 1
-		if viperConfig.IsSet("octopus_lookahead") {
-			conf.OctopusLookahead = viperConfig.GetInt("octopus_lookahead")
-			if conf.OctopusLookahead < 1 || conf.OctopusLookahead > conf.AbaRowThreshold ||
-				conf.ProducerSpace < conf.AbaRowThreshold+conf.OctopusLookahead {
-				return nil, errors.New("invalid Octopus lookahead or insufficient producer space")
-			}
-		}
 		if viperConfig.IsSet("octopus_zero_delay_ms") {
 			delay := viperConfig.GetInt("octopus_zero_delay_ms")
 			if delay < 0 {

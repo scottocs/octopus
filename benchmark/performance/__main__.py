@@ -1,6 +1,8 @@
 import argparse
 from pathlib import Path
 
+from benchmark.config import DEFAULT_OCTOPUS_WIDTH, DEFAULT_OCTOPUS_WINDOW
+
 from .plan import PROTOCOLS, SIZES, STUDIES, build_plan, write_json
 from .report import report
 from .runner import run
@@ -16,8 +18,8 @@ def main():
     p.add_argument("--protocols", nargs="+", choices=PROTOCOLS, default=PROTOCOLS)
     p.add_argument("--reps", type=int, default=3)
     p.add_argument("--rounds", type=int, default=120)
-    p.add_argument("--ell", type=int, default=1)
-    p.add_argument("--window", type=int, default=4)
+    p.add_argument("--ell", type=int, default=DEFAULT_OCTOPUS_WIDTH)
+    p.add_argument("--window", type=int, default=DEFAULT_OCTOPUS_WINDOW)
     p.add_argument("--queue", type=int, default=1)
     r = sub.add_parser("run")
     r.add_argument("--plan", required=True, type=Path)

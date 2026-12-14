@@ -35,7 +35,8 @@ def test_full_grid_reuses_measurements_and_rotates_failures():
         and "scale" in c["studies"]
     ]
     assert len(primary) == 3
-    assert set(primary[0]["studies"]) == {"scale", "batch", "faults", "sensitivity"}
+    assert set(primary[0]["studies"]) == {"scale", "batch", "faults", "sensitivity", "ablation"}
+    assert all((c["ell"], c["window"], c["lookahead"], c["delay_ms"]) == (2, 4, 1, 15) for c in primary)
     assert all(c["delay_ms"] is None and c["lookahead"] is None for c in cases if c["protocol"] != "octopus")
 
 
@@ -53,7 +54,7 @@ def test_invalid_matrix_inputs():
 
 
 def test_finite_window_hash_and_dummy_counts():
-    c = build_plan(nodes=[4], protocols=["octopus"], studies=["scale"], rounds=1, reps=1)["runs"][1]
+    c = build_plan(nodes=[4], protocols=["octopus"], studies=["scale"], rounds=1, reps=1, ell=1)["runs"][1]
     order = [{"id": i, "hash": f"b{i}", "kind": "normal"} for i in range(3)]
     full = order + [{"id": 3, "hash": "dummy", "kind": "dummy"}]
     d = {

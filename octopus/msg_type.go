@@ -23,28 +23,28 @@ const (
 	PullResponseTag
 )
 
-// PullRequestMsg is sent when ABA decides but the block is missing
-// Corresponds to Algorithm 2: upon pull(i, k)
+// PullRequestMsg requests the RQC by slot, or the block by certified digest.
 type PullRequestMsg struct {
+	DataHash   []byte // empty for a certificate lookup
 	Sender     string // node sending the pull request
 	ProposerID uint64 // proposer index i
 	Epoch      uint64 // block height k (epoch)
 }
 
 // PullResponseMsg is sent in response to a PullRequestMsg
-// Contains either RQC with block data or DQC with empty data
+// A certificate and its matching payload may arrive from different peers.
 type PullResponseMsg struct {
 	Sender       string // node responding to the pull request
 	ProposerID   uint64 // proposer index i
 	Epoch        uint64 // block height k (epoch)
 	ResponseType uint8  // RQC or DQC
-	BlockData    []byte // encoded Block (nil if DQC)
+	BlockData    []byte // optional encoded block
 	DataHash     []byte // hash of the original CBC proposal payload
-	RQC          []byte // RQC signature (if ResponseType is RQC)
+	RQC          []byte // optional quorum signature
 }
 
 const (
-	PullResponseRQC uint8 = iota // response contains RQC and block data
+	PullResponseRQC uint8 = iota // certificate, payload, or both
 	PullResponseDQC              // response contains DQC (no block data)
 )
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/hashicorp/go-hclog"
 	"github.com/scottocs/octopus/broadcast_primitive/aba"
+	"github.com/scottocs/octopus/broadcast_primitive/cbc"
 	"github.com/scottocs/octopus/common/base"
 	"github.com/scottocs/octopus/common/quorum"
 	"github.com/scottocs/octopus/common/utils"
@@ -114,26 +115,28 @@ func cleanupOctopus(nodes []*Node) {
 
 func newRowConsensusTestNode(nodeNum, rowThreshold int) *Node {
 	clusterIndex := make(map[string]uint64, nodeNum)
+	names := make(map[uint64]string)
 	for i := 0; i < nodeNum; i++ {
-		clusterIndex[fmt.Sprintf("node%d", i)] = uint64(i)
+		names[uint64(i)] = fmt.Sprintf("node%d", i)
+		clusterIndex[names[uint64(i)]] = uint64(i)
 	}
 	return &Node{
 		BaseNode: &base.BaseNode{
 			NodeNum:      nodeNum,
 			QuorumNum:    nodeNum - (nodeNum-1)/3,
-			ClusterIndex: clusterIndex,
-			Logger:       hclog.NewNullLogger(),
+			ClusterIndex: clusterIndex, ClusterName: names,
+			Logger: hclog.NewNullLogger(),
 		},
-		abaRowThreshold:  rowThreshold,
-		ledger:           base.NewCommonLedger(),
-		pendingBlocks:    make(map[uint64]map[uint64]*Block),
-		rqcDigests:       make(map[uint64][]byte),
-		resolvedBlocks:   make(map[uint64]uint8),
-		producerSpace:    uint64(rowThreshold + 1),
-		payloadRetention: uint64(rowThreshold + 1),
-		roundNumber:      100,
-		stats:            base.NewStatistics(),
-		abaStarted:       make(map[uint64]bool),
+		abaRowThreshold: rowThreshold,
+		ledger:          base.NewCommonLedger(),
+		pendingBlocks:   make(map[uint64]map[uint64]*Block),
+		rqcDigests:      make(map[uint64][]byte),
+		resolvedBlocks:  make(map[uint64]uint8),
+		producerSpace:   uint64(rowThreshold + 1),
+
+		roundNumber: 100,
+		stats:       base.NewStatistics(),
+		abaStarted:  make(map[uint64]bool),
 	}
 }
 
@@ -292,13 +295,13 @@ func TestRootOnlyBestCaseEnablesPerPeerNetworkBackpressure(t *testing.T) {
 		AbaRowThreshold:         1,
 		OctopusRootOnlyBestCase: true,
 	}
-	node := NewNode(conf, 1)
+	node := NewNode(conf, 2)
 	if got := node.MaxActiveConnsPerTarget; got != rootOnlyMaxActiveConnsPerTarget {
 		t.Fatalf("root-only active connections per peer = %d, want %d", got, rootOnlyMaxActiveConnsPerTarget)
 	}
 
 	conf.OctopusRootOnlyBestCase = false
-	node = NewNode(conf, 1)
+	node = NewNode(conf, 2)
 	if got := node.MaxActiveConnsPerTarget; got != 0 {
 		t.Fatalf("production Octopus unexpectedly enabled a connection cap: %d", got)
 	}
@@ -422,6 +425,7 @@ func TestABATrueDecisionUsesRootAndRowLayouts(t *testing.T) {
 
 func TestAdvanceViewCommitsOutOfOrderBatchesAsOnePrefix(t *testing.T) {
 	node := newRowConsensusTestNode(4, 1)
+	node.producerBroadcastLimit = node.producerSpace
 	for epoch := uint64(0); epoch < 2; epoch++ {
 		for proposerID := uint64(0); proposerID < 4; proposerID++ {
 			addTestRQC(node, epoch, proposerID)
@@ -430,7 +434,7 @@ func TestAdvanceViewCommitsOutOfOrderBatchesAsOnePrefix(t *testing.T) {
 
 	// Resolve the second column first. It must remain internal to the consumer.
 	node.onABADecided(aba.Decision{Start: 4, End: 7, Value: true})
-	if node.consumerView != 0 || len(node.ledger.Blocks) != 0 {
+	if node.consumerView != 0 || len(node.ledger.Blocks) != 0 || node.producerBroadcastLimit != node.producerSpace {
 		t.Fatalf("future batch became visible: view=%d ledger=%v", node.consumerView, node.ledger.Blocks)
 	}
 
@@ -438,6 +442,9 @@ func TestAdvanceViewCommitsOutOfOrderBatchesAsOnePrefix(t *testing.T) {
 	node.onABADecided(aba.Decision{Start: 0, End: 3, Value: true})
 	if node.consumerView != 8 {
 		t.Fatalf("view = %d, want 8", node.consumerView)
+	}
+	if node.producerBroadcastLimit != node.producerSpace+2 {
+		t.Fatalf("window did not advance by two columns: limit=%d", node.producerBroadcastLimit)
 	}
 	if node.ledger.H != 2 {
 		t.Fatalf("ledger column height = %d, want 2", node.ledger.H)
@@ -553,7 +560,7 @@ func TestEmptyRQCTombstoneCannotReplacePulledPayload(t *testing.T) {
 	}
 }
 
-func TestPullRecoveryRetriesUntilPayloadBecomesAvailable(t *testing.T) {
+func TestPullRecoveryServesEarlyCertificateRequest(t *testing.T) {
 	cluster := setupOctopusNodes(3, 4, 0, 1, 1, false, 32, 1, 3)
 	defer cleanupOctopus(cluster)
 	for _, node := range cluster {
@@ -566,75 +573,44 @@ func TestPullRecoveryRetriesUntilPayloadBecomesAvailable(t *testing.T) {
 	requester.Lock.Unlock()
 	requester.startPullRecovery(0, 0)
 
-	// Let the first request reach every peer before any of them has the block.
-	time.Sleep(pullRetryInterval + 250*time.Millisecond)
+	// All certificate queries can arrive before the only holder installs FINAL.
 	source := cluster[0]
-	source.Lock.Lock()
-	if source.pendingBlocks[0] == nil {
-		source.pendingBlocks[0] = make(map[uint64]*Block)
+	waitForPull(t, func() bool {
+		source.Lock.RLock()
+		defer source.Lock.RUnlock()
+		return source.certWaiters[0][requester.Name]
+	})
+	block := source.NewBlock(0, 0)
+	data, err := encodeProposal(block)
+	if err != nil {
+		t.Fatal(err)
 	}
-	source.pendingBlocks[0][0] = &Block{
-		Proposer:     "node0",
-		ProposerID:   0,
-		Epoch:        0,
-		Timestamp:    1,
-		Transactions: [][]byte{{1}},
-		RQC:          []byte{1},
-		BlockStatus:  UnresolvedRQC,
-	}
-	source.Lock.Unlock()
-
-	deadline := time.Now().Add(4 * pullRetryInterval)
-	for time.Now().Before(deadline) {
+	source.onCBCDelivered(cbc.Decision{DataSN: 0, Proposer: source.Name, Data: data, DataHash: utils.GenMsgHashSum(data), FinalSig: []byte{1}})
+	waitForPull(t, func() bool {
 		requester.Lock.RLock()
-		status := requester.ledger.BlockStatus[0][0]
-		view := requester.consumerView
-		active := requester.pullRecoveries[0]
-		requester.Lock.RUnlock()
-		if status == ResolvedRQC && view == 1 && !active {
-			return
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-
-	requester.Lock.RLock()
-	defer requester.Lock.RUnlock()
-	t.Fatalf("PULL retry did not recover delayed payload: view=%d status=%d active=%t",
-		requester.consumerView, requester.ledger.BlockStatus[0][0], requester.pullRecoveries[0])
+		defer requester.Lock.RUnlock()
+		return requester.ledger.BlockStatus[0][0] == ResolvedRQC &&
+			requester.consumerView == 1 && requester.pullRecoveries[0] == nil
+	})
 }
 
-func TestPullRecoveryCandidatesPreferProposerAndSuccessfulPeer(t *testing.T) {
-	node := newRowConsensusTestNode(8, 0)
+func TestPullRecoveryProbesEveryPeerOnce(t *testing.T) {
+	node := newRowConsensusTestNode(8, 1)
 	node.Name = "node7"
-	node.ClusterAddr = make(map[string]string, node.NodeNum)
+	node.ClusterAddr = map[string]string{}
 	for name := range node.ClusterIndex {
-		node.ClusterAddr[name] = "127.0.0.1"
+		node.ClusterAddr[name] = "localhost"
 	}
-	node.pullPreferredPeers = map[uint64]string{2: "node5"}
-
-	candidates := node.pullRecoveryCandidates(18, 2)
-	if len(candidates) != 7 {
-		t.Fatalf("candidate count = %d, want 7: %v", len(candidates), candidates)
+	peers := node.pullRecoveryCandidates()
+	if len(peers) != 7 {
+		t.Fatalf("peers=%v", peers)
 	}
-	if candidates[0] != "node2" || candidates[1] != "node5" {
-		t.Fatalf("candidate priority = %v, want proposer node2 then preferred node5", candidates)
-	}
-	seen := make(map[string]bool)
-	for _, candidate := range candidates {
-		if candidate == node.Name || seen[candidate] {
-			t.Fatalf("invalid candidate ordering: %v", candidates)
+	seen := map[string]bool{node.Name: true}
+	for _, p := range peers {
+		if seen[p] {
+			t.Fatalf("repeated or local peer: %v", peers)
 		}
-		seen[candidate] = true
-	}
-}
-
-func TestPullRecoveryFanoutExpandsAndCapsAtFPlusOne(t *testing.T) {
-	node := newRowConsensusTestNode(8, 0)
-	wants := []int{1, 2, 3, 3, 3}
-	for attempt, want := range wants {
-		if got := node.pullRecoveryFanout(attempt+1, 7); got != want {
-			t.Fatalf("attempt %d fanout = %d, want %d", attempt+1, got, want)
-		}
+		seen[p] = true
 	}
 }
 
@@ -660,42 +636,34 @@ func TestRemoteRootABAParticipationRecordsAgreementStart(t *testing.T) {
 	}
 }
 
-func TestProducerCapacityRequiresOrderedDelivery(t *testing.T) {
-	node := newRowConsensusTestNode(4, 2)
-	node.Index = 2
-	node.roundNumber = 10
-	node.producerSpace = 3
-	node.producerBroadcastLimit = 3
-
-	own := &Block{ProposerID: 2, Epoch: 0, BlockStatus: UnresolvedRQC, Timestamp: 1, Transactions: [][]byte{{1}}}
-	node.receiveBlock(0, own)
-	if node.producerBroadcastLimit != 3 {
-		t.Fatalf("producer limit = %d after own RQC, want 3", node.producerBroadcastLimit)
+func TestProducerCapacityTracksFullyDeliveredColumns(t *testing.T) {
+	n := newRowConsensusTestNode(4, 2)
+	n.Index = 2
+	n.producerSpace, n.producerBroadcastLimit = 4, 4
+	n.roundNumber = 4 // The final look-ahead column makes the exclusive limit 5.
+	cert := cbc.Certificate{DataSN: 2, Proposer: "node2", DataHash: []byte{1}, FinalSig: []byte{1}}
+	n.onCBCCertified(cert)
+	n.onCBCCertified(cert)
+	n.markBlockAsDQC(6)
+	n.onCBCCertified(cbc.Certificate{DataSN: 6, Proposer: "node2", DataHash: []byte{3}, FinalSig: []byte{3}})
+	if n.producerBroadcastLimit != 4 || n.pendingBlocks[1][2].BlockStatus != ResolvedDQC {
+		t.Fatal("certification released capacity or replaced a dummy")
 	}
-	for proposerID := uint64(0); proposerID < 4; proposerID++ {
-		if proposerID != node.Index {
-			addTestRQC(node, 0, proposerID)
-		}
-		addTestRQC(node, 1, proposerID)
+	for _, sn := range []uint64{0, 1, 2} {
+		n.markBlockAsDQC(sn)
 	}
-
-	// An independently completed future epoch is retained out of order and must
-	// not open the producer window past an unresolved prefix.
-	node.onABADecided(aba.Decision{Start: 4, End: 7, Value: true})
-	if node.consumerView != 0 || node.producerBroadcastLimit != 3 {
-		t.Fatalf("future decision advanced producer: view=%d limit=%d",
-			node.consumerView, node.producerBroadcastLimit)
+	if n.consumerView != 3 || n.producerBroadcastLimit != 4 {
+		t.Fatalf("partial column: view=%d limit=%d", n.consumerView, n.producerBroadcastLimit)
 	}
-
-	// Resolving the prefix exposes two completed columns and releases exactly two
-	// producer slots, preserving the configured three-column look-ahead window.
-	node.onABADecided(aba.Decision{Start: 0, End: 3, Value: true})
-	if node.consumerView != 8 || node.ledger.H != 2 {
-		t.Fatalf("ordered prefix = view %d, height %d; want 8, 2",
-			node.consumerView, node.ledger.H)
+	n.markBlockAsDQC(3)
+	if n.consumerView != 4 || n.producerBroadcastLimit != 5 {
+		t.Fatalf("complete column: view=%d limit=%d", n.consumerView, n.producerBroadcastLimit)
 	}
-	if node.producerBroadcastLimit != 5 {
-		t.Fatalf("producer limit = %d after two ordered columns, want 5", node.producerBroadcastLimit)
+	for _, sn := range []uint64{4, 5, 7} {
+		n.markBlockAsDQC(sn)
+	}
+	if n.consumerView != 8 || n.producerBroadcastLimit != 5 {
+		t.Fatalf("measurement cap: view=%d limit=%d", n.consumerView, n.producerBroadcastLimit)
 	}
 }
 
@@ -743,34 +711,20 @@ func TestCommitStatisticsCountOnlyMeasuredActivePayloadRQC(t *testing.T) {
 	}
 }
 
-func TestOctopusPrunesPayloadButRetainsResolutionStatus(t *testing.T) {
-	node := newRowConsensusTestNode(4, 1)
-	node.payloadRetention = 2
-	for height := uint64(0); height < 4; height++ {
-		node.commitBlockLocked(height, &Block{
-			Proposer:     "node0",
-			ProposerID:   0,
-			Epoch:        height,
-			Transactions: [][]byte{{byte(height)}},
-			BlockStatus:  ResolvedRQC,
-		})
+func TestLateRequesterCanRecoverCommittedBlock(t *testing.T) {
+	n := newRowConsensusTestNode(4, 1)
+	data, err := encodeProposal(&Block{Proposer: "node0", Transactions: [][]byte{{1}}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	node.ledger.H = 4
-	node.pruneLedgerPayloadsLocked()
-
-	if _, ok := node.ledger.Blocks[0]; ok {
-		t.Fatal("oldest payload column survived retention pruning")
-	}
-	if _, ok := node.ledger.Blocks[1]; ok {
-		t.Fatal("payload outside retention window survived pruning")
-	}
-	if node.ledger.Blocks[2][0] == nil || node.ledger.Blocks[3][0] == nil {
-		t.Fatal("recent recovery payload was pruned")
-	}
-	for height := uint64(0); height < 4; height++ {
-		if node.ledger.BlockStatus[height][0] != ResolvedRQC {
-			t.Fatalf("resolution status for height %d was lost", height)
-		}
+	hash := utils.GenMsgHashSum(data)
+	n.onCBCDelivered(cbc.Decision{Proposer: "node0", Data: data, DataHash: hash, FinalSig: []byte{1}})
+	n.onABADecided(aba.Decision{Start: 0, End: 0, Value: true})
+	n.ledger.H = 40
+	cert := n.pullReply(&PullRequestMsg{Sender: "node1"})
+	block := n.pullReply(&PullRequestMsg{Sender: "node1", DataHash: hash})
+	if cert == nil || len(cert.RQC) == 0 || block == nil || string(block.BlockData) != string(data) {
+		t.Fatal("committed position not recoverable")
 	}
 }
 
@@ -778,10 +732,12 @@ func TestOctopusExactWindowWithSilentFault(t *testing.T) {
 	const (
 		nodes     = 4
 		faults    = 1
-		rounds    = 2
+		rounds    = 4
 		batchSize = 4
+		width     = 2
 	)
-	cluster := setupOctopusNodes(3, nodes, faults, batchSize, rounds, true, 32, 1, 3)
+	// Exercise two batches with the minimum live window and one silent proposer.
+	cluster := setupOctopusNodes(3, nodes, faults, batchSize, rounds, true, 32, width, width+1)
 	defer cleanupOctopus(cluster)
 	_ = cluster[0].Trans.Close()
 
@@ -947,6 +903,7 @@ func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 func TestLookaheadAblationRequiresContiguousPrefix(t *testing.T) {
 	n := newRowConsensusTestNode(4, 2)
 	n.lookahead = 2
+	n.producerSpace = 4
 	if got := n.producerEnd(); got != 102 {
 		t.Fatalf("producer end = %d", got)
 	}

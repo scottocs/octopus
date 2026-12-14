@@ -5,6 +5,9 @@ import yaml
 
 from benchmark.utils import PathMaker
 
+DEFAULT_OCTOPUS_WIDTH = 2
+DEFAULT_OCTOPUS_WINDOW = 4
+
 
 class ConfigError(Exception):
     pass
@@ -100,8 +103,12 @@ class BenchParameters:
             self.batch_size = int(json.get('batch_size', 500))
             self.round = int(json.get('round', 50))
             self.log_level = int(json.get('log_level', 1))
-            self.aba_row_threshold = int(json.get('aba_row_threshold', 1))
-            self.producer_space = int(json.get('producer_space', self.aba_row_threshold + 50))
+            octopus = self.protocol == 'octopus'
+            self.aba_row_threshold = int(json.get('aba_row_threshold', DEFAULT_OCTOPUS_WIDTH if octopus else 1))
+            space = max(DEFAULT_OCTOPUS_WINDOW, self.aba_row_threshold + 1) if octopus else self.aba_row_threshold + 50
+            self.producer_space = int(json.get('producer_space', space))
+            if octopus and not 1 <= self.aba_row_threshold < self.producer_space:
+                raise ConfigError('Octopus requires 1 <= aba_row_threshold < producer_space')
             self.octopus_root_only_best_case = _to_bool(
                 json.get('octopus_root_only_best_case', False), default=False
             )

@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/scottocs/octopus/common/quorum"
+	"github.com/scottocs/octopus/config"
 	"github.com/scottocs/octopus/sign"
 	"github.com/spf13/viper"
 )
@@ -218,13 +219,9 @@ func main() {
 	if txSize == 0 {
 		txSize = 200 // default value
 	}
-	abaRowThreshold := viperRead.GetInt("aba_row_threshold")
-	if abaRowThreshold <= 0 {
-		abaRowThreshold = 1
-	}
-	producerSpace := viperRead.GetInt("producer_space")
-	if producerSpace <= 0 {
-		producerSpace = abaRowThreshold + 50
+	abaRowThreshold, producerSpace, _, err := config.ReadProducerWindow(viperRead)
+	if err != nil {
+		panic(err)
 	}
 	octopusRootOnlyBestCase := viperRead.GetBool("octopus_root_only_best_case")
 	aleaQueueSize := viperRead.GetInt("alea_queue_size")
@@ -289,7 +286,7 @@ func main() {
 			viperWrite.Set("producer_space", producerSpace)
 			viperWrite.Set("octopus_root_only_best_case", octopusRootOnlyBestCase)
 			viperWrite.Set("alea_queue_size", aleaQueueSize)
-			if protocol == "octopus" {
+			if strings.EqualFold(protocol, "octopus") {
 				for _, key := range []string{"octopus_lookahead", "octopus_zero_delay_ms"} {
 					if viperRead.IsSet(key) {
 						viperWrite.Set(key, viperRead.GetInt(key))
