@@ -1,0 +1,119 @@
+"""One physical run may contribute to multiple figures."""
+
+import hashlib
+import json
+from collections import defaultdict
+from itertools import product
+from pathlib import Path
+
+from local.run_tockowl_comparison import PROTOCOLS, protocol_order
+
+ROOT = Path(__file__).resolve().parents[2]
+SIZES = (4, 8, 16, 32, 64)
+BATCHES = (200, 600, 1000, 1400, 1800, 2200)
+STUDIES = ("batch", "scale", "faults", "sensitivity", "ablation")
+FAULTS = {16: range(6), 32: (0, 1, 2, 4, 6, 8, 10)}
+
+
+def write_json(path, obj):
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(obj, indent=2, sort_keys=True, allow_nan=False) + "\n")
+    tmp.replace(path)
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def active(case):
+    return [i for i in range(case["nodes"]) if i not in case["silent"]]
+
+
+def build_plan(
+    studies=STUDIES, nodes=SIZES, protocols=PROTOCOLS, reps=3, rounds=120, ell=1, window=4, queue=1
+):
+    if reps < 1 or rounds < 1 or queue < 1 or ell < 1 or window < ell + 1:
+        raise ValueError("invalid repetition, rounds, queue or producer window")
+    if len(set(protocols)) != len(protocols) or set(protocols) - set(PROTOCOLS):
+        raise ValueError("duplicate or unsupported protocol")
+    points = defaultdict(set)
+
+    def add(tag, n, s, b, width=ell, space=window, ahead=1, delay=15):
+        if tag not in studies:
+            return
+        for protocol in protocols:
+            if tag in ("sensitivity", "ablation") and protocol != "octopus":
+                continue
+            params = (width, space, ahead, delay) if protocol == "octopus" else (None,) * 4
+            if protocol == "octopus" and rounds % width:
+                raise ValueError("rounds must be divisible by every measured batch width")
+            points[n, s, b, protocol, params].add(tag)
+
+    for n in sorted(set(nodes)):
+        if n not in SIZES:
+            raise ValueError("unsupported committee size")
+        f = (n - 1) // 3
+        if n <= 32:
+            for b in BATCHES:
+                add("batch", n, 0, b)
+            for s, width, space in product((0, f), (1, 2, 3), (4, 8, 12)):
+                add("sensitivity", n, s, 1000, width, space)
+        for s in (0, 1, f):
+            add("scale", n, s, 1000)
+        for s in FAULTS.get(n, ()):
+            add("faults", n, s, 1000)
+        if n in FAULTS:
+            for s, ahead, delay in product((0, f), (1, 2), (0, 15)):
+                add("ablation", n, s, 1000, 2, 4, ahead, delay)
+    if not points:
+        raise ValueError("empty study selection")
+    result = []
+    for rep in range(1, reps + 1):
+        order = protocol_order(list(protocols), rep, reps)
+
+        def position(k, order=order):
+            n, s, b, p, params = k
+            extra = not (points[k] & {"batch", "scale", "faults"})
+            return n, s, b, extra, order.index(p), params
+
+        for key in sorted(points, key=position):
+            n, s, b, p, (width, space, ahead, delay) = key
+            # Rotate the missing regions together across all protocols, retaining logical IDs.
+            silent = sorted((n - 1 - i + (rep - 1) * 3) % n for i in range(s))
+            name = f"n{n}-s{s}-b{b}-{p}"
+            if p == "octopus":
+                name += f"-e{width}-w{space}-a{ahead}-d{delay}"
+            if p == "aleabft":
+                name += f"-q{queue}"
+            result.append(
+                {
+                    "id": f"{name}-r{rep:02}",
+                    "group": name,
+                    "studies": sorted(points[key]),
+                    "nodes": n,
+                    "faults": s,
+                    "silent": silent,
+                    "quorum": n - (n - 1) // 3,
+                    "batch_size": b,
+                    "tx_size": 250,
+                    "rounds": rounds,
+                    "protocol": p,
+                    "ell": width,
+                    "window": space,
+                    "lookahead": ahead,
+                    "delay_ms": delay,
+                    "queue": queue if p == "aleabft" else None,
+                    "rep": rep,
+                }
+            )
+    options = {
+        "studies": list(studies),
+        "nodes": list(nodes),
+        "protocols": list(protocols),
+        "reps": reps,
+        "rounds": rounds,
+        "ell": ell,
+        "window": window,
+        "queue": queue,
+    }
+    return {"version": 1, "repetitions": reps, "options": options, "runs": result}

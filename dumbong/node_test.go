@@ -4,8 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"fmt"
-	"os/exec"
-	"runtime"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -412,33 +411,12 @@ func TestDumboNG4NodesBasic(t *testing.T) {
 		}
 	}
 
-	// Create stats directory if it doesn't exist
-	_, errDir := exec.Command("mkdir", "-p", "./stats").Output()
-	if errDir != nil {
-		t.Logf("Warning: Failed to create stats directory: %v", errDir)
+	dir := t.TempDir()
+	if err := nodes[statsNode].stats.ExportTimingDataToCSV(filepath.Join(dir, "timing.csv")); err != nil {
+		t.Fatal(err)
 	}
-	// Export timing data to CSV
-	csvFile := fmt.Sprintf("./stats/dumbo_data_node%d.csv", statsNode)
-	err := nodes[statsNode].stats.ExportTimingDataToCSV(csvFile)
-	logFile := fmt.Sprintf("./stats/dumbo_data_node%d.log", statsNode)
-	errLog := nodes[statsNode].stats.ExportMetricsToLog(logFile, batchSize)
-	if err != nil || errLog != nil {
-		t.Logf("Warning: Failed to export timing or metrics data: %v, %v", err, errLog)
-	} else {
-		fmt.Printf("Timing data exported to %s and metrics data exported to %s\n", csvFile, logFile)
-
-		// Automatically run Python plotting script
-		pythonPath := "../benchmark/.venv/bin/python"
-		if runtime.GOOS == "windows" {
-			pythonPath = "../benchmark/.venv/Scripts/python.exe"
-		}
-		cmd := exec.Command(pythonPath, "../benchmark/local/plot_timing.py", csvFile)
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Logf("Warning: Failed to run plotting script: %v\n%s", err, string(output))
-		} else {
-			fmt.Printf("Plot generated successfully:\n%s\n", string(output))
-		}
+	if err := nodes[statsNode].stats.ExportMetricsToLog(filepath.Join(dir, "metrics.log"), batchSize); err != nil {
+		t.Fatal(err)
 	}
 
 	cleanupDumboNG(nodes)

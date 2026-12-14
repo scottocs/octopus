@@ -24,21 +24,25 @@ const rootOnlyMaxActiveConnsPerTarget = 4
 var ABAInputZeroDelay = 15 * time.Millisecond
 
 type octopusDiagnostics struct {
-	rootInputTrue       atomic.Uint64
-	rootInputFalse      atomic.Uint64
-	rootDecisionFalse   atomic.Uint64
-	rowABAStarts        atomic.Uint64
-	refinementABAStarts atomic.Uint64
-	dqcBlocks           atomic.Uint64
-	missingAfterTrue    atomic.Uint64
-	pullAttempts        atomic.Uint64
+	rootInputTrue         atomic.Uint64
+	rootInputFalse        atomic.Uint64
+	rootDecisionTrue      atomic.Uint64
+	rootDecisionFalse     atomic.Uint64
+	payloadRecoveries     atomic.Uint64
+	certificateRecoveries atomic.Uint64
+	rowABAStarts          atomic.Uint64
+	refinementABAStarts   atomic.Uint64
+	dqcBlocks             atomic.Uint64
+	missingAfterTrue      atomic.Uint64
+	pullAttempts          atomic.Uint64
 }
 
 type Node struct {
 	orderedResolutions []resolutionEntry
 	*base.BaseNode     // Embedded base node with common fields
 
-	useThresholdCrypto bool          // whether to use threshold crypto
+	useThresholdCrypto bool // whether to use threshold crypto
+	lookahead          uint64
 	abaRowThreshold    int           // number of consecutive columns covered by one root ABA batch
 	rootOnlyBestCase   bool          // experiment mode: force eligible root ABAs true and disable row ABAs
 	abaInputZeroDelay  time.Duration // snapshot of ABAInputZeroDelay
@@ -123,6 +127,11 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 		n.abaRowThreshold = 1
 	}
 
+	n.lookahead = uint64(max(1, conf.OctopusLookahead))
+	if conf.OctopusZeroDelayMS != nil {
+		n.abaInputZeroDelay = time.Duration(*conf.OctopusZeroDelayMS) * time.Millisecond
+	}
+
 	// Initialize protocol-specific fields
 	n.ledger = base.NewCommonLedger()
 	n.pendingBlocks = make(map[uint64]map[uint64]*Block)
@@ -133,8 +142,7 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 	n.roundNumber = uint64(conf.Round)
 	n.producerSpace = producerSpace
 	n.producerBroadcastCurHeight = 0
-	producerEnd := n.roundNumber + uint64(n.abaRowThreshold)
-	n.producerBroadcastLimit = min(n.producerSpace, producerEnd)
+	n.producerBroadcastLimit = min(n.producerSpace, n.producerEnd())
 	n.payloadRetention = max(n.producerSpace, uint64(2*n.abaRowThreshold))
 	if n.payloadRetention == 0 {
 		n.payloadRetention = 1
@@ -156,6 +164,20 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 
 	n.abaTransport = control.New(n.BaseNode, "Octopus", reflectedTypesMap, func(tag uint8, _ interface{}) bool { return tag >= ABA_BVALTag && tag <= ABA_FINISHTag })
 	return &n
+}
+
+// producerEnd is exclusive. Complete the final batch even if the measurement
+// ends partway through it, then produce the look-ahead columns (one by default).
+func (n *Node) producerEnd() uint64 {
+	if n.roundNumber == 0 {
+		return 0
+	}
+	width := uint64(n.abaRowThreshold)
+	return ((n.roundNumber-1)/width+1)*width + n.lookaheadColumns()
+}
+
+func (n *Node) lookaheadColumns() uint64 {
+	return max(1, n.lookahead)
 }
 
 // RunLoop broadcasts within the producer window and waits for ordered delivery.
@@ -183,7 +205,7 @@ func (n *Node) RunLoop() {
 				time.Sleep(10 * time.Millisecond)
 				// Check if we've truly finished
 				n.Lock.RLock()
-				done := n.producerBroadcastCurHeight >= n.roundNumber+uint64(n.abaRowThreshold)
+				done := n.producerBroadcastCurHeight >= n.producerEnd()
 				n.Lock.RUnlock()
 				if done {
 					producerDone <- true
@@ -334,6 +356,10 @@ func (n *Node) receiveBlock(height uint64, block *Block) {
 	n.Lock.Lock()
 	defer n.Lock.Unlock()
 
+	n.receiveBlockLocked(height, block)
+}
+
+func (n *Node) receiveBlockLocked(height uint64, block *Block) {
 	// Ensure maps exist for this height
 	if _, exists := n.pendingBlocks[height]; !exists {
 		n.pendingBlocks[height] = make(map[uint64]*Block)
@@ -555,7 +581,7 @@ func (n *Node) SetAbaRowThreshold(threshold int) {
 	if n.payloadRetention == 0 {
 		n.payloadRetention = 1
 	}
-	producerEnd := n.roundNumber + uint64(threshold)
+	producerEnd := n.producerEnd()
 	admitted := n.ledger.H + n.producerSpace
 	newLimit := min(admitted, producerEnd)
 	if newLimit < n.producerBroadcastCurHeight {

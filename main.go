@@ -151,6 +151,7 @@ func runOctopus(conf *config.Config, statsDir string) {
 
 func runDumboNG(conf *config.Config, statsDir string) {
 	node := dumbong.NewNode(conf)
+	defer node.Stop()
 	exporter := newStatsExporter(func() *base.Statistics { return node.Stats() }, conf.BatchSize, conf.Name, statsDir)
 
 	if conf.IsFaulty {
@@ -199,7 +200,7 @@ func runAleaBFT(conf *config.Config, statsDir string) {
 	}
 
 	fmt.Println("Waiting for peer connections...")
-	time.Sleep(shutdownGraceTime)
+	time.Sleep(waitTime)
 	go node.EstablishP2PConns()
 	time.Sleep(waitTime)
 
@@ -207,9 +208,13 @@ func runAleaBFT(conf *config.Config, statsDir string) {
 	node.Start() // blocks until initial run loop completes
 	<-node.StatisticsFinish()
 
+	if err := node.ExportDetails(statsDir); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	exporter.export("protocol completed")
 	fmt.Println("Alea-BFT protocol completed.")
-	time.Sleep(waitTime)
+	time.Sleep(shutdownGraceTime)
 }
 
 func sleepForever() {

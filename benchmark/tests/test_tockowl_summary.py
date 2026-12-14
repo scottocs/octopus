@@ -14,6 +14,31 @@ def module():
     return runner
 
 
+def test_silent_fault_cases_use_committee_bound_and_deduplicate(module):
+    assert module.fault_cases([4, 8, 12], [1, "max"]) == [
+        (4, 1), (8, 1), (8, 2), (12, 1), (12, 3)
+    ]
+    assert module.fault_cases([12], [0, 1, 3, "max"]) == [(12, 0), (12, 1), (12, 3)]
+    for invalid in (-1, 4):
+        with pytest.raises(ValueError, match="0..3 silent faults"):
+            module.fault_cases([12], [invalid])
+
+
+@pytest.mark.parametrize("n,q", [(8, 6), (12, 9)])
+def test_tockowl_needs_quorum_of_owners_but_all_active_decisions(module, n, q):
+    # One silent node. A slow owner can still decide using certificates from peers.
+    reports = [dict(events=dict(coin_recovered=1, best_sent=1, decisions=1,
+                                qc1=1, qc2=1, qc3=int(i < q))) for i in range(n-1)]
+    module.validate_tockowl_phases(reports, q)
+    reports[0]["events"]["qc3"] = 0
+    with pytest.raises(ValueError, match="quorum"):
+        module.validate_tockowl_phases(reports, q)
+    reports[0]["events"]["qc3"] = 1
+    reports[-1]["events"]["decisions"] = 0
+    with pytest.raises(ValueError, match="agreement"):
+        module.validate_tockowl_phases(reports, q)
+
+
 def test_five_protocol_schedule_balances_mean_position(module):
     protocols = list(module.PROTOCOLS)
     orders = [module.protocol_order(protocols, rep, 3) for rep in (1, 2, 3)]

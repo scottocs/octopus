@@ -3,8 +3,7 @@ package octopus
 import (
 	"crypto/ed25519"
 	"fmt"
-	"os/exec"
-	"runtime"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -198,21 +197,51 @@ func TestCollectABATriggerRequestsLockedStartsOptimisticRoot(t *testing.T) {
 	}
 }
 
-func TestCollectABATriggerRequestsLockedUsesLookAheadQuorum(t *testing.T) {
-	node := newRowConsensusTestNode(4, 3)
-	for epoch := uint64(3); epoch < 6; epoch++ {
-		for proposerID := uint64(0); proposerID < 3; proposerID++ {
-			addTestRQC(node, epoch, proposerID)
-		}
+func TestCollectABATriggerRequestsLockedUsesOnlyFirstLookAheadColumn(t *testing.T) {
+	node := newRowConsensusTestNode(8, 3) // n-f = 6, while 2f+1 = 5.
+	for proposerID := uint64(0); proposerID < 6; proposerID++ {
+		addTestRQC(node, 4, proposerID)
 	}
+	if got := node.collectABATriggerRequestsLocked(4); len(got) != 0 {
+		t.Fatalf("out-of-order second column triggered root: %+v", got)
+	}
+	for proposerID := uint64(0); proposerID < 5; proposerID++ {
+		addTestRQC(node, 3, proposerID)
+	}
+	if got := node.collectABATriggerRequestsLocked(3); len(got) != 0 {
+		t.Fatalf("sub-quorum column triggered root: %+v", got)
+	}
+	addTestRQC(node, 3, 5)
+	requests := node.collectABATriggerRequestsLocked(3)
+	if len(requests) != 1 || requests[0].start != 0 || requests[0].end != 23 || requests[0].value {
+		t.Fatalf("unexpected look-ahead root request: %+v", requests)
+	}
+	if got := node.collectABATriggerRequestsLocked(3); len(got) != 0 {
+		t.Fatalf("duplicate look-ahead trigger: %+v", got)
+	}
+}
 
-	requests := node.collectABATriggerRequestsLocked(5)
-	if len(requests) != 1 {
-		t.Fatalf("expected one previous-batch root request, got %d", len(requests))
-	}
-	request := requests[0]
-	if request.instanceHeight != 0 || request.start != 0 || request.end != 11 || request.value {
-		t.Fatalf("unexpected look-ahead root request: %+v", request)
+func TestProducerEndsAfterOneLookAheadColumn(t *testing.T) {
+	for _, tc := range []struct {
+		rounds, end uint64
+		width       int
+	}{{30, 31, 1}, {30, 31, 2}, {30, 31, 3}, {31, 34, 3}, {32, 34, 3}, {0, 0, 3}} {
+		node := newRowConsensusTestNode(4, tc.width)
+		node.roundNumber = tc.rounds
+		if got := node.producerEnd(); got != tc.end {
+			t.Fatalf("rounds=%d width=%d: producer end = %d, want %d", tc.rounds, tc.width, got, tc.end)
+		}
+		if tc.rounds == 0 {
+			continue
+		}
+		last := tc.end - 1
+		for id := uint64(0); id < 4; id++ {
+			addTestRQC(node, last, id)
+		}
+		got := node.collectABATriggerRequestsLocked(last)
+		if len(got) != 1 || got[0].start != (last-uint64(tc.width))*4 || got[0].end != last*4-1 || got[0].value {
+			t.Fatalf("width=%d: expected only the final measured root, got %+v", tc.width, got)
+		}
 	}
 }
 
@@ -220,14 +249,11 @@ func TestRootOnlyBestCaseUsesNormalEligibilityAndStartsOnlyRootTrue(t *testing.T
 	node := newRowConsensusTestNode(4, 3)
 	node.rootOnlyBestCase = true
 
-	// A full look-ahead quorum makes the incomplete prior batch eligible, but
-	// best-case mode forces its root input to true instead of starting rows.
-	for epoch := uint64(3); epoch < 6; epoch++ {
-		for proposerID := uint64(0); proposerID < 3; proposerID++ {
-			addTestRQC(node, epoch, proposerID)
-		}
+	// One column is sufficient in best-case mode too, which forces input true.
+	for proposerID := uint64(0); proposerID < 3; proposerID++ {
+		addTestRQC(node, 3, proposerID)
 	}
-	requests := node.collectABATriggerRequestsLocked(5)
+	requests := node.collectABATriggerRequestsLocked(3)
 	if len(requests) != 1 || requests[0].start != 0 || requests[0].end != 11 || !requests[0].value {
 		t.Fatalf("unexpected look-ahead root-only request: %+v", requests)
 	}
@@ -247,7 +273,7 @@ func TestRootOnlyBestCaseUsesNormalEligibilityAndStartsOnlyRootTrue(t *testing.T
 			addTestRQC(node, epoch, proposerID)
 		}
 	}
-	requests = node.collectABATriggerRequestsLocked(8)
+	requests = node.collectABATriggerRequestsLocked(6)
 	if len(requests) != 2 ||
 		requests[0].start != 12 || requests[0].end != 23 || !requests[0].value ||
 		requests[1].start != 24 || requests[1].end != 35 || !requests[1].value {
@@ -464,6 +490,9 @@ func TestTrueABADecisionWaitsForPulledPayload(t *testing.T) {
 		RQC:          []byte{1},
 	})
 
+	if node.diagnostics.payloadRecoveries.Load() != 1 || node.diagnostics.certificateRecoveries.Load() != 1 {
+		t.Fatal("expected recovery of both missing payload and certificate")
+	}
 	if node.consumerView != 4 {
 		t.Fatalf("view = %d after pulled payload arrives, want 4", node.consumerView)
 	}
@@ -504,7 +533,8 @@ func TestEmptyRQCTombstoneCannotReplacePulledPayload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode pulled block: %v", err)
 	}
-	node.handlePullResponse(&PullResponseMsg{
+	node.rqcDigests[1] = utils.GenMsgHashSum(encoded)
+	response := &PullResponseMsg{
 		Sender:       "node1",
 		ProposerID:   1,
 		Epoch:        0,
@@ -512,7 +542,12 @@ func TestEmptyRQCTombstoneCannotReplacePulledPayload(t *testing.T) {
 		BlockData:    encoded,
 		DataHash:     utils.GenMsgHashSum(encoded),
 		RQC:          []byte{1},
-	})
+	}
+	node.handlePullResponse(response)
+	node.handlePullResponse(response)
+	if node.diagnostics.payloadRecoveries.Load() != 1 || node.diagnostics.certificateRecoveries.Load() != 0 {
+		t.Fatal("expected a single payload-only recovery")
+	}
 	if node.consumerView != 4 {
 		t.Fatalf("view = %d after real payload arrives, want 4", node.consumerView)
 	}
@@ -898,34 +933,34 @@ func TestOctopus4NodesWithSpaceLogic(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	// Create stats directory if it doesn't exist
-	_, errDir := exec.Command("mkdir", "-p", "./stats").Output()
-	if errDir != nil {
-		t.Logf("Warning: Failed to create stats directory: %v", errDir)
+	dir := t.TempDir()
+	if err := nodes[statsNode].stats.ExportTimingDataToCSV(filepath.Join(dir, "timing.csv")); err != nil {
+		t.Fatal(err)
 	}
-	// Export timing data to CSV and generate plots
-	csvFile := fmt.Sprintf("./stats/octopus_data_node%d.csv", statsNode)
-	err := nodes[statsNode].stats.ExportTimingDataToCSV(csvFile)
-	logFile := fmt.Sprintf("./stats/octopus_data_node%d.log", statsNode)
-	errLog := nodes[statsNode].stats.ExportMetricsToLog(logFile, batchSize)
-	if err != nil || errLog != nil {
-		t.Logf("Warning: Failed to export to %s or %s: %v, %v", csvFile, logFile, err, errLog)
-	} else {
-		fmt.Printf("Timing data exported to %s and metrics exported to %s\n", csvFile, logFile)
-
-		// Automatically run Python plotting script
-		pythonPath := "../benchmark/.venv/bin/python"
-		if runtime.GOOS == "windows" {
-			pythonPath = "../benchmark/.venv/Scripts/python.exe"
-		}
-		cmd := exec.Command(pythonPath, "../benchmark/local/plot_timing.py", csvFile)
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Logf("Warning: Failed to run plotting script: %v\n%s", err, string(output))
-		} else {
-			fmt.Printf("Plot generated successfully:\n%s\n", string(output))
-		}
+	if err := nodes[statsNode].stats.ExportMetricsToLog(filepath.Join(dir, "metrics.log"), batchSize); err != nil {
+		t.Fatal(err)
 	}
 
 	cleanupOctopus(nodes)
+}
+
+func TestLookaheadAblationRequiresContiguousPrefix(t *testing.T) {
+	n := newRowConsensusTestNode(4, 2)
+	n.lookahead = 2
+	if got := n.producerEnd(); got != 102 {
+		t.Fatalf("producer end = %d", got)
+	}
+	for id := uint64(0); id < 3; id++ {
+		addTestRQC(n, 3, id)
+	}
+	if got := n.collectABATriggerRequestsLocked(3); len(got) != 0 {
+		t.Fatalf("missing first column: %+v", got)
+	}
+	for id := uint64(0); id < 3; id++ {
+		addTestRQC(n, 2, id)
+	}
+	got := n.collectABATriggerRequestsLocked(2)
+	if len(got) != 1 || got[0].value || got[0].end != 7 {
+		t.Fatalf("missing trigger after receiving first column last: %+v", got)
+	}
 }

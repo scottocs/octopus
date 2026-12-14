@@ -1,8 +1,12 @@
 package aleabft
 
 import (
+	"time"
+
 	"github.com/scottocs/octopus/broadcast_primitive/aba"
 	"github.com/scottocs/octopus/broadcast_primitive/cbc"
+	"github.com/scottocs/octopus/common/base"
+	"github.com/scottocs/octopus/common/utils"
 	"github.com/scottocs/octopus/conn"
 )
 
@@ -207,6 +211,16 @@ func (n *Node) onFiller(m FillerMsg) {
 	// Verify signature on the FinalSig if using threshold crypto.
 	// For now, the FinalSig is from VCBC delivery which was already verified.
 	// Additional validation could be added if needed.
+
+	// The recovered value may be the only local copy of a committed block.
+	var block base.Block
+	if utils.Decode(m.Value, &block) != nil || block.ProposerID != m.ProposerID ||
+		block.Epoch != m.Slot || block.Timestamp <= 0 || len(block.Transactions) != n.BatchSize {
+		return
+	}
+	id := block.Epoch*uint64(n.NodeNum) + block.ProposerID
+	n.stats.SetBroadcastStartTime(id, block.Timestamp)
+	n.stats.SetBroadcastEndTimeIfAbsent(id, time.Now().UnixNano())
 
 	// Enqueue the recovered value into the priority queue.
 	if !n.queues.Enqueue(m.ProposerID, m.Slot, m.Value) {

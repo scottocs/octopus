@@ -65,6 +65,20 @@ def percentile(values, p):
     return values[lo] + (values[hi] - values[lo]) * (pos - lo)
 
 
+def fault_cases(nodes, requested):
+    """Use the same bound as common/quorum.MaxFaults, keeping one run per (n, f)."""
+    cases = []
+    for n in nodes:
+        limit = (n - 1) // 3
+        for mode in requested:
+            faults = limit if mode == "max" else mode
+            if not 0 <= faults <= limit:
+                raise ValueError(f"{n} nodes support 0..{limit} silent faults, got {faults}")
+            if (n, faults) not in cases:
+                cases.append((n, faults))
+    return cases
+
+
 def protocol_order(protocols, rep, runs):
     if len(protocols) == 5 and runs == 3:
         # Positions sum to nine for each protocol across the three repetitions.
@@ -110,27 +124,58 @@ def summarize(records, output):
     (output / "REPORT.md").write_text("\n".join(text) + "\n")
 
 
+def validate_tockowl_phases(details, quorum):
+    # qc1..3 count certificates assembled by their owner, not those received.
+    # A lagging proposer can learn the coin and decide without producing its own QC3.
+    owners = 0
+    for replica in details:
+        events = replica["events"]
+        if any(events.get(k, 0) <= 0 for k in ("coin_recovered", "best_sent", "decisions")):
+            raise ValueError("TockOwl replica did not reach agreement")
+        if all(events.get(k, 0) > 0 for k in ("qc1", "qc2", "qc3")):
+            owners += 1
+    if owners < quorum:
+        raise ValueError("TockOwl lacks a quorum of distinct three-phase certificate owners")
+
+
 def validate(folder, protocol, n, batch, rounds, faults=0):
     sets, hashes, details = [], [], []
     import yaml
     provenance = folder / "container-provenance.json"
     if not provenance.exists():
         raise ValueError("missing Docker resource/exit provenance")
-    if provenance.exists():
-        for container in json.loads(provenance.read_text()):
-            if container["State"].get("OOMKilled") or container["State"].get("ExitCode",0) not in (0,137,143):
-                raise ValueError("container OOM: the run is not a valid performance sample")
-            if container["HostConfig"]["NanoCpus"] != 1_000_000_000 or container["HostConfig"]["Memory"] != 1_073_741_824:
-                raise ValueError("container resource limits differ")
+    containers = json.loads(provenance.read_text())
+    if len(containers) != n:
+        raise ValueError("incomplete container provenance")
+    if faults:
+        live = json.loads((folder / "silent-at-stop.json").read_text())
+        if live != [c["Name"].lstrip("/") for c in containers[n-faults:]]:
+            raise ValueError("silent replicas exited before Docker cleanup")
+    quorum = n - (n - 1) // 3
     for i in range(n):
+        container = containers[i]
+        state = container["State"]
+        if state.get("OOMKilled") or state.get("Error"):
+            raise ValueError(f"node{i}: Docker error or OOM")
+        if container["HostConfig"]["NanoCpus"] != 1_000_000_000 or container["HostConfig"]["Memory"] != 1_073_741_824:
+            raise ValueError("container resource limits differ")
         conf = yaml.safe_load((folder / "config" / f"node{i}_0.yaml").read_text())
         if conf["protocol"] != protocol or conf["batch_size"] != batch or conf["round"] != rounds or not conf["use_threshold_crypto"]:
             raise ValueError("configuration mismatch")
-        if bool(conf["is_faulty"]) != (i >= n-faults):
+        if (conf["faulty_number"] != faults or conf["faulty_nodes"] != list(range(n-faults, n))
+                or bool(conf["is_faulty"]) != (i >= n-faults)):
             raise ValueError("silent-fault identity mismatch")
-        if conf["is_faulty"]:
-            continue
+        if len(json.loads(bytes.fromhex(conf["tspubkey"]))["CommitBytes"]) != quorum:
+            raise ValueError("threshold key does not match full committee quorum")
         log = (folder / "logs" / f"node-{i}.log").read_text()
+        if conf["is_faulty"]:
+            # Docker stops sleepers explicitly. A signal may produce exit code 2 on this runtime.
+            if (f"Starting {protocol} protocol as node{i} " not in log or "panic:" in log
+                    or "protocol completed." in log or any((folder / "stats").glob(f"node{i}_*"))):
+                raise ValueError(f"unexpected silent node{i} activity")
+            continue
+        if state["ExitCode"] not in (0, 137, 143):
+            raise ValueError(f"active node{i} exit code {state['ExitCode']}")
         if "protocol completed." not in log or "max run time reached" in log or "panic:" in log:
             raise ValueError(f"{protocol} node{i}: incomplete or failed run")
         for line in log.splitlines():
@@ -141,6 +186,8 @@ def validate(folder, protocol, n, batch, rounds, faults=0):
         with (folder / "stats" / f"node{i}_data.csv").open() as timings:
             blocks = list(csv.DictReader(timings))
         ids = frozenset(int(b["DataSN"]) for b in blocks)
+        if any(sn % n >= n-faults for sn in ids):
+            raise ValueError("committed a payload from a silent node")
         if len(ids) != len(blocks):
             raise ValueError("duplicate committed payload IDs")
         sets.append(ids)
@@ -149,7 +196,7 @@ def validate(folder, protocol, n, batch, rounds, faults=0):
             hashes.append(tuple(sequence))
         elif protocol in ("octopus", "dumbong", "tockowl", "fin"):
             d = json.loads((folder / "stats" / f"node{i}_protocol.json").read_text())
-            if d["quorum"] != n - (n - 1) // 3 or not d["threshold_crypto"]:
+            if d["quorum"] != quorum or not d["threshold_crypto"]:
                 raise ValueError("wrong quorum or simulated crypto")
             import re
             if any(int(v) for _,v in re.findall(r"(rejected|sendErrors)=(\d+)",d.get("control_transport",""))):
@@ -157,8 +204,6 @@ def validate(folder, protocol, n, batch, rounds, faults=0):
             events = d.get("events", {})
             if any(events.get(k, 0) for k in ("send_errors", "invalid_envelopes", "invalid_blocks", "invalid_vote_shares", "qc_reconstruction_errors", "coin_reconstruction_errors", "qc_errors", "coin_errors", "conflicting_decisions")):
                 raise ValueError(f"protocol validation errors: {events}")
-            if protocol=="tockowl" and (events.get("decisions",0)==0 or events.get("qc3",0)==0):
-                raise ValueError("TockOwl phases missing")
             order = d["order"]
             if protocol == "fin":
                 if any(x["transactions"] != batch or not 0 <= x["id"] < n * rounds for x in order):
@@ -186,6 +231,8 @@ def validate(folder, protocol, n, batch, rounds, faults=0):
                 raise ValueError("ordered-log hash does not bind the exported sequence")
             hashes.append(expected_hash)
             details.append(d)
+    if protocol == "tockowl":
+        validate_tockowl_phases(details, quorum)
     if len(set(sets)) != 1 or (hashes and len(set(hashes)) != 1):
         raise ValueError("replicas disagree on committed set or ordered payload log")
     if protocol in ("dumbong","tockowl") and len(sets[0]) != (n-faults) * rounds:
@@ -202,7 +249,8 @@ def main():
     p.add_argument("--batch-sizes", nargs="+", type=int, default=[500, 1000])
     p.add_argument("--rounds", type=int, default=30)
     p.add_argument("--runs", type=int, default=5)
-    p.add_argument("--faults", type=int, default=0)
+    p.add_argument("--faults", nargs="+", type=lambda x: x if x == "max" else int(x), default=[0],
+                   metavar="COUNT|max", help="silent replicas (highest IDs), e.g. --faults 1 max. max = floor((n-1)/3)")
     p.add_argument("--timeout", type=int, default=600)
     p.add_argument("--base-image", default="debian:bookworm-slim")
     p.add_argument("--runtime-base", help="use a cached native image already containing bash, iproute2, procps and stress-ng")
@@ -216,8 +264,12 @@ def main():
     output, topology = args.output.resolve(), args.topology.resolve()
     if output==PROJECT or PROJECT in output.parents:
         raise ValueError("output must be outside the source snapshot")
-    if args.faults<0 or any(args.faults>(n-1)//3 for n in args.nodes):
-        raise ValueError("fault count exceeds the committee fault bound")
+    try:
+        cases = fault_cases(args.nodes, args.faults)
+    except ValueError as exc:
+        p.error(str(exc))
+    if len(args.faults) == 1:  # Keep existing single-count campaign metadata compatible.
+        args.faults = args.faults[0]
     output.mkdir(parents=True, exist_ok=True)
     try:
         info = json.loads(command(["docker", "info", "--format", "{{json .}}"], capture_output=True).stdout)
@@ -319,23 +371,31 @@ def main():
             super()._collect_logs(containers, protocol, config_name)
         def _stop_containers(self, containers):
             deadline = time.monotonic() + 12
-            while self.last_completed_early and self._running_containers(containers) and time.monotonic() < deadline:
+            # Silent replicas sleep until Docker stops them. Only wait for active replicas to exit.
+            active = containers[:len(containers) - self.faults]
+            while self.last_completed_early and self._running_containers(active) and time.monotonic() < deadline:
                 time.sleep(.25)
+            if self.faults:
+                silent = containers[-self.faults:]
+                states = command(["docker", "inspect", "--format", "{{.State.Running}}", *silent],
+                                 capture_output=True).stdout.splitlines()
+                target = Path(PathMaker.benchmark_path(self.protocol, self.config_name))
+                dump(target / "silent-at-stop.json", [c for c, s in zip(silent, states) if s == "true"])
             super()._stop_containers(containers)
     os.chdir(PROJECT / "benchmark")
     records = json.loads((output / "runs.json").read_text()) if args.resume and (output / "runs.json").exists() else []
     (output / "READY").write_text("Configuration validated; beginning Docker runs.\n")
-    completed = {(r["nodes"], r["batch_size"], r["protocol"], r["repetition"]) for r in records}
+    completed = {(r["nodes"], r["faults"], r["batch_size"], r["protocol"], r["repetition"]) for r in records}
     try:
         for rep in range(1, args.runs + 1):
             protocols = protocol_order(args.protocols, rep, args.runs)
-            for n in args.nodes:
+            for n, faults in cases:
                 for batch in args.batch_sizes:
                     for protocol in protocols:
-                        if (n, batch, protocol, rep) in completed:
+                        if (n, faults, batch, protocol, rep) in completed:
                             continue
-                        print(f"RUN rep={rep} n={n} batch={batch} protocol={protocol}", flush=True)
-                        params = dict(nodes=n, tx_size=250, faults=args.faults, faulty_nodes=list(range(n-args.faults,n)), duration=args.timeout, runs=1, protocol=protocol,
+                        print(f"RUN rep={rep} n={n} faults={faults} batch={batch} protocol={protocol}", flush=True)
+                        params = dict(nodes=n, tx_size=250, faults=faults, faulty_nodes=list(range(n-faults,n)), duration=args.timeout, runs=1, protocol=protocol,
                                       batch_size=batch, round=args.rounds, log_level=3, octopus_root_only_best_case=False, aba_row_threshold=1, producer_space=4,
                                       use_threshold_crypto=True)
                         sim = dict(topology_csvs=[str(topology)], intra_region_rtt_ms=1, intra_region_jitter_ms=0,
@@ -345,32 +405,32 @@ def main():
                         try:
                             result = bench.run()
                         except Exception as exc:
-                            dump(output / "FAILED.json",dict(protocol=protocol,nodes=n,batch_size=batch,repetition=rep,error=str(exc),kind="benchmark failure"))
+                            dump(output / "FAILED.json",dict(protocol=protocol,nodes=n,faults=faults,batch_size=batch,repetition=rep,error=str(exc),kind="benchmark failure"))
                             raise
                         folder = Path(PathMaker.benchmark_path(protocol, bench.config_name))
                         try:
-                            details = validate(folder, protocol, n, batch, args.rounds,args.faults)
+                            details = validate(folder, protocol, n, batch, args.rounds, faults)
                             if protocol == "octopus" and any(d.get("aba_input_zero_delay_ms") != octopus_delay_ms for d in details):
                                 raise ValueError("Octopus runtime ABA delay differs from the recorded parameter")
                             if protocol != "octopus" and any("aba_input_zero_delay_ms" in d for d in details):
                                 raise ValueError("Octopus-only ABA delay leaked into another protocol")
                         except Exception as exc:
-                            dump(output / "FAILED.json",dict(protocol=protocol,nodes=n,batch_size=batch,repetition=rep,error=str(exc),kind="validation failure",raw=str(folder)))
+                            dump(output / "FAILED.json",dict(protocol=protocol,nodes=n,faults=faults,batch_size=batch,repetition=rep,error=str(exc),kind="validation failure",raw=str(folder)))
                             raise
                         stats = result.node_stats
                         latency = [sum(b[k] for k in ("broadcast_ms", "wait_ms", "agreement_ms")) / 1000 for ns in stats for b in ns.blocks]
                         switches = [d.get("events", {}).get("completed_switches", 0) for d in details]
                         align = [d.get("events", {}).get("height_alignment_ns", 0) / 1e9 / max(d.get("events", {}).get("completed_switches", 0), 1) for d in details]
-                        row = dict(nodes=n, faults=args.faults, batch_size=batch, protocol=protocol, repetition=rep,
+                        row = dict(nodes=n, faults=faults, batch_size=batch, protocol=protocol, repetition=rep,
                                    throughput_tps=statistics.mean(s.throughput for s in stats),
                                    latency_mean_s=statistics.mean(s.latency for s in stats),
                                    latency_p50_s=percentile(latency, .5), latency_p95_s=percentile(latency, .95), latency_p99_s=percentile(latency, .99),
-                                   payload_blocks=stats[0].valid_blocks, payload_fraction=stats[0].valid_blocks / ((n-args.faults) * args.rounds),
+                                   payload_blocks=stats[0].valid_blocks, payload_fraction=stats[0].valid_blocks / ((n-faults) * args.rounds),
                                    switches_mean=statistics.mean(switches) if switches else 0,
                                    alignment_mean_s=statistics.mean(align) if align else 0,
                                    config_name=bench.config_name, binary_sha256=binary_hash, source_provenance="current source", origin_campaign=str(output))
                         row["throughput_latency_ratio"] = row["throughput_tps"] / row["latency_mean_s"]
-                        dump(folder / "validation.json", dict(correct_replicas=n-args.faults, agreed_payloads=stats[0].valid_blocks,
+                        dump(folder / "validation.json", dict(correct_replicas=n-faults, agreed_payloads=stats[0].valid_blocks,
                                                                ordered_log_checked=bool(details), ordered_ids_checked=True,
                                                                real_crypto=True, completed=True))
                         records.append(row)

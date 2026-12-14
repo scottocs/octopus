@@ -39,7 +39,9 @@ type Config struct {
 	Protocol                string
 	UseThresholdCrypto      bool // whether to use threshold signatures (default: true)
 	TxSize                  int  // transaction size in bytes (default: 200)
-	AbaRowThreshold         int  // octopus: number of consecutive rows before triggering ABA (default: 1)
+	AbaRowThreshold         int  // octopus: number of consecutive columns in one root ABA (default: 1)
+	OctopusLookahead        int  // benchmark ablation, default 1
+	OctopusZeroDelayMS      *int // nil keeps the Octopus package default
 	ProducerSpace           int  // octopus: producer broadcast space window (default: abaRowThreshold + 50)
 	OctopusRootOnlyBestCase bool // octopus experiment: force eligible root ABAs to true and disable row ABAs
 	AleaQueueSize           int  // aleabft: maximum locally delivered, not-yet-committed proposals per proposer (default: 1)
@@ -159,6 +161,24 @@ func LoadConfig(configPrefix, configName string, configPath ...string) (*Config,
 	conf.ProducerSpace = viperConfig.GetInt("producer_space")
 	if conf.ProducerSpace <= 0 {
 		conf.ProducerSpace = conf.AbaRowThreshold + 50
+	}
+
+	if strings.EqualFold(conf.Protocol, "octopus") {
+		conf.OctopusLookahead = 1
+		if viperConfig.IsSet("octopus_lookahead") {
+			conf.OctopusLookahead = viperConfig.GetInt("octopus_lookahead")
+			if conf.OctopusLookahead < 1 || conf.OctopusLookahead > conf.AbaRowThreshold ||
+				conf.ProducerSpace < conf.AbaRowThreshold+conf.OctopusLookahead {
+				return nil, errors.New("invalid Octopus lookahead or insufficient producer space")
+			}
+		}
+		if viperConfig.IsSet("octopus_zero_delay_ms") {
+			delay := viperConfig.GetInt("octopus_zero_delay_ms")
+			if delay < 0 {
+				return nil, errors.New("negative Octopus zero delay")
+			}
+			conf.OctopusZeroDelayMS = &delay
+		}
 	}
 
 	peersP2PPortMapString := viperConfig.GetStringMap("peers_p2p_port")

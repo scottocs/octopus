@@ -1,4 +1,6 @@
 !/benchmark/
+!/performance/requirements.txt
+/performance/hosts.csv
 
 # Local configuration and experiment output
 /*.yaml

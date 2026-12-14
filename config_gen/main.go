@@ -289,6 +289,13 @@ func main() {
 			viperWrite.Set("producer_space", producerSpace)
 			viperWrite.Set("octopus_root_only_best_case", octopusRootOnlyBestCase)
 			viperWrite.Set("alea_queue_size", aleaQueueSize)
+			if protocol == "octopus" {
+				for _, key := range []string{"octopus_lookahead", "octopus_zero_delay_ms"} {
+					if viperRead.IsSet(key) {
+						viperWrite.Set(key, viperRead.GetInt(key))
+					}
+				}
+			}
 			viperWrite.Set("faulty_number", faultyNum)
 			viperWrite.Set("faulty_nodes", faultyNode)
 			if judgeWhetherInSlice(replicaId, faultyNode) {

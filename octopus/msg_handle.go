@@ -371,10 +371,8 @@ func (n *Node) onCBCDelivered(decision cbc.Decision) {
 	n.receiveBlock(block.Epoch, block)
 }
 
-// collectABATriggerRequestsLocked raises BatchReady for a root batch. A batch spans
-// abaRowThreshold consecutive columns (epochs), with NodeNum blocks in each column.
-// It is ready either when the whole batch has RQCs or when every column in the next
-// batch has an RQC quorum, matching the optimistic path in the paper.
+// collectABATriggerRequestsLocked raises BatchReady for a fully certified batch
+// or when the first column immediately following it reaches an RQC quorum.
 func (n *Node) collectABATriggerRequestsLocked(blockEpoch uint64) []abaStartRequest {
 	if n.abaRowThreshold <= 0 {
 		return nil
@@ -384,46 +382,31 @@ func (n *Node) collectABATriggerRequestsLocked(blockEpoch uint64) []abaStartRequ
 	currentStart := (blockEpoch / batchColumns) * batchColumns
 	currentEnd := currentStart + batchColumns - 1
 	requests := make([]abaStartRequest, 0, 2)
-	if n.rootOnlyBestCase {
-		// Preserve the normal root-window eligibility rules, but force every
-		// eligible root input to true. This isolates the root ABA fast path while
-		// keeping the same look-ahead schedule as the production algorithm.
-		if currentStart >= batchColumns && n.isRQCQuorumReceivedForEveryEpochLocked(currentStart, currentEnd) {
-			previousStart := currentStart - batchColumns
-			previousEnd := currentStart - 1
-			requests = append(requests, n.scheduleRootABAForEpochRangeLocked(
-				previousStart,
-				previousEnd,
-				true,
-			)...)
-		}
-		if n.isAllRQCReceivedInEpochRangeLocked(currentStart, currentEnd) {
-			requests = append(requests, n.scheduleRootABAForEpochRangeLocked(
-				currentStart,
-				currentEnd,
-				true,
-			)...)
-		}
-		return requests
-	}
 
-	// The current batch is the look-ahead window for the preceding batch.
-	if currentStart >= batchColumns && n.isRQCQuorumReceivedForEveryEpochLocked(currentStart, currentEnd) {
+	// Production uses just the first following column. The explicit benchmark
+	// ablation can require a longer contiguous prefix, in any arrival order.
+	if currentStart >= batchColumns && blockEpoch-currentStart < n.lookaheadColumns() &&
+		n.lookaheadReadyLocked(currentStart) {
 		previousStart := currentStart - batchColumns
 		previousEnd := currentStart - 1
-		requests = append(requests, n.scheduleRootABAForEpochRangeLocked(
-			previousStart,
-			previousEnd,
-			n.isAllRQCReceivedInEpochRangeLocked(previousStart, previousEnd),
-		)...)
+		value := n.rootOnlyBestCase || n.isAllRQCReceivedInEpochRangeLocked(previousStart, previousEnd)
+		requests = append(requests, n.scheduleRootABAForEpochRangeLocked(previousStart, previousEnd, value)...)
 	}
 
-	// A fully certified batch can take the optimistic path immediately.
-	if n.isAllRQCReceivedInEpochRangeLocked(currentStart, currentEnd) {
+	// The final look-ahead column does not start another measured batch.
+	if currentStart < n.roundNumber && n.isAllRQCReceivedInEpochRangeLocked(currentStart, currentEnd) {
 		requests = append(requests, n.scheduleRootABAForEpochRangeLocked(currentStart, currentEnd, true)...)
 	}
-
 	return requests
+}
+
+func (n *Node) lookaheadReadyLocked(start uint64) bool {
+	for i := uint64(0); i < n.lookaheadColumns(); i++ {
+		if n.countReceivedRQCLocked(start+i) < n.GetQuorumSize() {
+			return false
+		}
+	}
+	return true
 }
 
 func (n *Node) scheduleRootABAForEpochRangeLocked(startEpoch, endEpoch uint64, value bool) []abaStartRequest {
@@ -454,16 +437,6 @@ func (n *Node) isAllRQCReceivedLocked(blockEpoch uint64) bool {
 func (n *Node) isAllRQCReceivedInEpochRangeLocked(startEpoch, endEpoch uint64) bool {
 	for epoch := startEpoch; epoch <= endEpoch; epoch++ {
 		if !n.isAllRQCReceivedLocked(epoch) {
-			return false
-		}
-	}
-	return true
-}
-
-func (n *Node) isRQCQuorumReceivedForEveryEpochLocked(startEpoch, endEpoch uint64) bool {
-	quorum := n.GetQuorumSize()
-	for epoch := startEpoch; epoch <= endEpoch; epoch++ {
-		if n.countReceivedRQCLocked(epoch) < quorum {
 			return false
 		}
 	}
@@ -520,6 +493,9 @@ func (n *Node) onABADecided(decision aba.Decision) {
 		return
 	}
 
+	if n.isRootBatchRange(decision.Start, decision.End) {
+		n.diagnostics.rootDecisionTrue.Add(1)
+	}
 	step := n.decisionRangeStep(decision.Start, decision.End)
 
 	// ABA output true: record every locally available block as normal. A true
@@ -557,9 +533,9 @@ func (n *Node) onABADecided(decision aba.Decision) {
 		block.BlockStatus = ResolvedRQC
 		n.resolvedBlocks[dataSN] = ResolvedRQC
 	}
+	n.diagnostics.missingAfterTrue.Add(uint64(len(missing)))
 	n.advanceViewLocked()
 	n.Lock.Unlock()
-	n.diagnostics.missingAfterTrue.Add(uint64(len(missing)))
 
 	for _, ref := range missing {
 		go n.pullMissingBlocks(ref.epoch, ref.proposerID, ref.proposerID)
@@ -858,7 +834,7 @@ func (n *Node) advanceViewLocked() {
 // advanceProducerWindowLocked releases producer capacity only when the
 // consecutively ordered column prefix advances. The caller must hold n.Lock.
 func (n *Node) advanceProducerWindowLocked() {
-	producerEnd := n.roundNumber + uint64(n.abaRowThreshold)
+	producerEnd := n.producerEnd()
 	admitted := min(n.ledger.H+n.producerSpace, producerEnd)
 	if admitted > n.producerBroadcastLimit {
 		n.producerBroadcastLimit = admitted
@@ -1217,23 +1193,32 @@ func (n *Node) handlePullResponse(msg *PullResponseMsg) {
 				return
 			}
 		}
+		// CBC or another verified PULL may have won while we were checking
+		// the certificate. Count installations, never retries or late replies.
 		n.Lock.Lock()
+		if !n.pullRecoveryNeededLocked(dataSN, k, i) {
+			n.Lock.Unlock()
+			return
+		}
+		if digest := n.rqcDigests[dataSN]; len(digest) == 0 {
+			n.diagnostics.certificateRecoveries.Add(1)
+		} else if !bytes.Equal(digest, msg.DataHash) {
+			n.Lock.Unlock()
+			return
+		}
+		n.diagnostics.payloadRecoveries.Add(1)
 		if n.pullPreferredPeers == nil {
 			n.pullPreferredPeers = make(map[uint64]string)
 		}
 		n.pullPreferredPeers[i] = msg.Sender
-		n.Lock.Unlock()
 		block.RQC = msg.RQC
 		block.BlockStatus = UnresolvedRQC
-		n.Lock.Lock()
 		if n.rqcDigests == nil {
 			n.rqcDigests = make(map[uint64][]byte)
 		}
 		n.rqcDigests[dataSN] = append([]byte(nil), msg.DataHash...)
+		n.receiveBlockLocked(k, block)
 		n.Lock.Unlock()
-		n.stats.SetBroadcastEndTimeIfAbsent(dataSN, time.Now().UnixNano())
-
-		n.receiveBlock(k, block)
 		n.Logger.Debug("received block via pull", "height_k", k, "height_i", i, "from", msg.Sender)
 	}
 }

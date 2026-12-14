@@ -1,0 +1,9 @@
+node_id,ssh,address,region,instance_id,instance_type
+0,perf00,192.0.2.1,us-east-1,i-example00,replace-me
+1,perf01,192.0.2.2,us-west-2,i-example01,replace-me
+2,perf02,192.0.2.3,eu-central-1,i-example02,replace-me
+3,perf03,192.0.2.4,ap-southeast-1,i-example03,replace-me
+4,perf04,192.0.2.5,ap-northeast-1,i-example04,replace-me
+5,perf05,192.0.2.6,ap-southeast-2,i-example05,replace-me
+6,perf06,192.0.2.7,eu-west-1,i-example06,replace-me
+7,perf07,192.0.2.8,ap-south-1,i-example07,replace-me

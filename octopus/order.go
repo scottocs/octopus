@@ -47,7 +47,25 @@ func (n *Node) ExportDetails(dir string) error {
 	if n.abaTransport != nil {
 		counters = n.abaTransport.Snapshot()
 	}
-	out := map[string]interface{}{"protocol": "octopus", "quorum": n.QuorumNum, "threshold_crypto": n.useThresholdCrypto, "aba_input_zero_delay_ms": float64(n.abaInputZeroDelay) / float64(time.Millisecond), "order": payload, "ordered_log_hash": hex.EncodeToString(sum[:]), "resolved_positions": len(all), "control_transport": counters}
-	encoded, _ := json.Marshal(out)
+	d := &n.diagnostics
+	out := map[string]any{
+		"protocol": "octopus", "quorum": n.QuorumNum, "threshold_crypto": n.useThresholdCrypto,
+		"aba_input_zero_delay_ms": float64(n.abaInputZeroDelay) / float64(time.Millisecond),
+		"ell":                     n.abaRowThreshold, "producer_space": n.producerSpace, "lookahead": n.lookaheadColumns(),
+		"root_only_best_case": n.rootOnlyBestCase,
+		"order":               payload, "ordered_log_hash": hex.EncodeToString(sum[:]),
+		"resolved_positions": len(all), "control_transport": counters,
+		"events": map[string]uint64{
+			"root_true": d.rootDecisionTrue.Load(), "root_false": d.rootDecisionFalse.Load(),
+			"row_aba": d.rowABAStarts.Load(), "refinement_aba": d.refinementABAStarts.Load(),
+			"dummy": d.dqcBlocks.Load(), "missing_after_true": d.missingAfterTrue.Load(),
+			"pull_attempts": d.pullAttempts.Load(), "payload_recoveries": d.payloadRecoveries.Load(),
+			"certificate_recoveries": d.certificateRecoveries.Load(),
+		},
+	}
+	encoded, err := json.Marshal(out)
+	if err != nil {
+		return err
+	}
 	return os.WriteFile(filepath.Join(dir, n.Name+"_protocol.json"), encoded, 0644)
 }

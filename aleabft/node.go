@@ -26,7 +26,9 @@ type Node struct {
 	stats            *base.Statistics
 	statisticsFinish chan bool
 
-	queues *QueueManager
+	queues                *QueueManager
+	delivered             []delivery // owned by RunLoop until statisticsFinish
+	simulatedPlaceholders uint64
 
 	vcbcInstances map[uint64]*cbc.ConsistentBroadcaster
 	vcbcListeners map[uint64]bool
@@ -163,6 +165,9 @@ func (n *Node) RunLoop() {
 			n.Logger.Error("ABA round was released before proposal", "round", round)
 			continue
 		}
+		// Associate the proposal timestamp only with the round that actually
+		// delivered this slot. Earlier zero decisions may target the same slot.
+		agreementStart := time.Now().UnixNano()
 		abaInst.Propose(round, round, present)
 
 		decidedOne := n.waitRoundDecision(round)
@@ -173,7 +178,7 @@ func (n *Node) RunLoop() {
 		}
 		n.Logger.Debug("ABA decided 1", "round", round, "proposer", proposerID, "slot", slot)
 		dataSN := slot*uint64(n.NodeNum) + proposerID
-		n.stats.SetAgreementStartTime(dataSN, time.Now().UnixNano())
+		n.stats.SetAgreementStartTime(dataSN, agreementStart)
 
 		value, hasValue := n.waitForQueueValue(proposerID, slot, 4*time.Second)
 		if !hasValue {
@@ -197,6 +202,7 @@ func (n *Node) RunLoop() {
 		n.queues.DequeueEverywhere(value)
 		n.pruneRecovery(proposerID, n.queues.HeadSlot(proposerID))
 		n.stats.SetFinalCommitTime(dataSN, time.Now().UnixNano())
+		n.recordDelivery(dataSN, value)
 
 		// Notify BroadcastLoop that space is available on this proposer's queue
 		select {
@@ -245,6 +251,7 @@ func (n *Node) enqueueMissingBlockPlaceholder(proposerID, slot uint64) ([]byte, 
 		return nil, false
 	}
 
+	n.simulatedPlaceholders++
 	n.Logger.Debug("created block placeholder to simulate successful FILL-GAP",
 		"proposer", proposerID, "slot", slot)
 	return value, true
@@ -435,15 +442,15 @@ func (n *Node) onVCBCDelivered(cbcInst *cbc.ConsistentBroadcaster, decision cbc.
 		return
 	}
 	n.Logger.Debug("VCBC delivered", "proposer", block.ProposerID, "slot", block.Epoch)
+	dataSN := block.Epoch*uint64(n.NodeNum) + block.ProposerID
+	n.stats.SetBroadcastStartTime(dataSN, block.Timestamp)
+	n.stats.SetBroadcastEndTimeIfAbsent(dataSN, time.Now().UnixNano())
+
 	if !n.queues.Enqueue(block.ProposerID, block.Epoch, decision.Data) {
 		// Ignore duplicate/out-of-window enqueue; keep recovery cache update.
 	}
 
 	n.rememberRecoveryProof(block.ProposerID, block.Epoch, decision.FinalSig)
-
-	dataSN := block.Epoch*uint64(n.NodeNum) + block.ProposerID
-	n.stats.SetBroadcastStartTime(dataSN, block.Timestamp)
-	n.stats.SetBroadcastEndTime(dataSN, time.Now().UnixNano())
 
 	// Queue/recovery state now owns everything needed by Alea and FILL-GAP.
 	// Discard the CBC echo/value caches for this DataSN while retaining CBC's

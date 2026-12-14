@@ -1,0 +1,58 @@
+import argparse
+from pathlib import Path
+
+from .plan import PROTOCOLS, SIZES, STUDIES, build_plan, write_json
+from .report import report
+from .runner import run
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Octopus paper experiments")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("plan")
+    p.add_argument("--out", required=True, type=Path)
+    p.add_argument("--studies", nargs="+", choices=STUDIES, default=STUDIES)
+    p.add_argument("--nodes", nargs="+", type=int, choices=SIZES, default=SIZES)
+    p.add_argument("--protocols", nargs="+", choices=PROTOCOLS, default=PROTOCOLS)
+    p.add_argument("--reps", type=int, default=3)
+    p.add_argument("--rounds", type=int, default=120)
+    p.add_argument("--ell", type=int, default=1)
+    p.add_argument("--window", type=int, default=4)
+    p.add_argument("--queue", type=int, default=1)
+    r = sub.add_parser("run")
+    r.add_argument("--plan", required=True, type=Path)
+    r.add_argument("--out", required=True, type=Path)
+    mode = r.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--hosts", type=Path, help="pre-provisioned AWS host inventory")
+    mode.add_argument("--local", action="store_true", help="loopback validation only")
+    r.add_argument("--port", type=int, default=9000)
+    r.add_argument("--arch", choices=("amd64", "arm64"), default="amd64")
+    r.add_argument("--timeout", type=int, default=3600)
+    r.add_argument("--limit", type=int, default=1000000)
+    r.add_argument("--retry-failed", action="store_true")
+    r.add_argument("--keep-going", action="store_true")
+    for name in ("report", "plot"):
+        sub.add_parser(name).add_argument("--out", required=True, type=Path)
+    args = parser.parse_args()
+    if args.command == "plan":
+        opts = vars(args).copy()
+        del opts["command"], opts["out"]
+        plan = build_plan(**opts)
+        if args.out.exists():
+            parser.error("plan already exists, choose a fresh path")
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        write_json(args.out, plan)
+        print(f"{len(plan['runs']) // args.reps} settings × {args.reps} = {len(plan['runs'])} runs")
+    elif args.command == "run":
+        if not run(args):
+            raise SystemExit(1)
+    elif not report(args.out):
+        raise SystemExit("Incomplete campaign. See status.csv before interpreting summary.csv.")
+    elif args.command == "plot":
+        from .plots import plot
+
+        plot(args.out)
+
+
+if __name__ == "__main__":
+    main()
