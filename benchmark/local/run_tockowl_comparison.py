@@ -19,6 +19,8 @@ import time
 PROJECT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT / "benchmark"))
 
+from performance.agreement import agreement_metrics, summarize_metrics
+
 PROTOCOLS = ("octopus", "tockowl", "dumbong", "fin", "aleabft")
 REGIONS = ("us-east-1", "us-west-2", "eu-central-1", "ap-southeast-1")
 
@@ -53,7 +55,7 @@ def csv_write(path, rows):
     if not rows:
         return
     with path.open("w", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer = csv.DictWriter(stream, fieldnames=list(dict.fromkeys(k for row in rows for k in row)))
         writer.writeheader()
         writer.writerows(rows)
 
@@ -115,6 +117,7 @@ def summarize(records, output):
             row[name] = statistics.mean(vals)
             row[name + "_sd"] = statistics.stdev(vals) if len(vals) > 1 else 0.0
         row["throughput_latency_ratio"] = row["throughput_tps"] / row["latency_mean_s"]
+        row.update(summarize_metrics(group))
         rows.append(row)
     csv_write(output / "runs.csv", records)
     csv_write(output / "summary.csv", rows)
@@ -342,7 +345,7 @@ def main():
                     for f in PROJECT.rglob("*.go") if "archive" not in f.parts and ".git" not in f.parts}
         dump(output / "source-sha256.json", manifest)
         source = output / "source"
-        for name in [*manifest, "go.mod", "go.sum", "benchmark/benchmark/config.py", "benchmark/benchmark/utils.py", "benchmark/benchmark/docker_local.py", "benchmark/benchmark/logs.py", "benchmark/docker/local-entrypoint.sh", "benchmark/local/run_tockowl_comparison.py"]:
+        for name in [*manifest, "go.mod", "go.sum", "benchmark/benchmark/config.py", "benchmark/benchmark/utils.py", "benchmark/benchmark/docker_local.py", "benchmark/benchmark/logs.py", "benchmark/docker/local-entrypoint.sh", "benchmark/local/run_tockowl_comparison.py", "benchmark/performance/agreement.py"]:
             dest = source / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(PROJECT / name, dest)
@@ -412,6 +415,10 @@ def main():
                         folder = Path(PathMaker.benchmark_path(protocol, bench.config_name))
                         try:
                             details = validate(folder, protocol, n, batch, args.rounds, faults)
+                            # Docker assigns silent replicas the highest node IDs.
+                            agreement = agreement_metrics(
+                                folder / "stats", protocol, n, args.rounds, dict(enumerate(details))
+                            )
                             if protocol == "octopus" and any(d.get("aba_input_zero_delay_ms") != octopus_delay_ms for d in details):
                                 raise ValueError("Octopus runtime ABA delay differs from the recorded parameter")
                             if protocol != "octopus" and any("aba_input_zero_delay_ms" in d for d in details):
@@ -431,6 +438,7 @@ def main():
                                    switches_mean=statistics.mean(switches) if switches else 0,
                                    alignment_mean_s=statistics.mean(align) if align else 0,
                                    config_name=bench.config_name, binary_sha256=binary_hash, source_provenance="current source", origin_campaign=str(output))
+                        row.update(agreement)
                         row["throughput_latency_ratio"] = row["throughput_tps"] / row["latency_mean_s"]
                         dump(folder / "validation.json", dict(correct_replicas=n-faults, agreed_payloads=stats[0].valid_blocks,
                                                                ordered_log_checked=bool(details), ordered_ids_checked=True,

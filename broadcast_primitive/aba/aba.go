@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/hashicorp/go-hclog"
 	"github.com/scottocs/octopus/broadcast_primitive/utils"
@@ -77,6 +78,7 @@ type AsynchronousBinaryAgreement struct {
 	decided      map[ABAInstanceID]bool
 	released     map[ABAInstanceID]bool
 	decisionOnce map[ABAInstanceID]*sync.Once
+	proposedAt   map[ABAInstanceID]time.Time
 
 	// fast path: input unanimity
 	initFrom    map[ABAInstanceID]map[string]bool // inst -> sender -> value (input)
@@ -118,11 +120,13 @@ type AsynchronousBinaryAgreement struct {
 // REVIEW - ABA quorum number (n - f)
 func (a *AsynchronousBinaryAgreement) quorum() int { return a.n - a.f }
 
-// Decision carries the decided bit with its instance range.
+// Decision is local to this process. A remote input can lead to a decision
+// before the local replica proposes, leaving ProposedAt zero.
 type Decision struct {
-	Start uint64
-	End   uint64
-	Value bool
+	Start                 uint64
+	End                   uint64
+	Value                 bool
+	ProposedAt, DecidedAt time.Time
 }
 
 // ABAInstanceID identifies an ABA instance by its [start, end] block range.
@@ -158,6 +162,7 @@ func NewABA(
 		tsPriv:             tsPriv,
 		useThresholdCrypto: useThresholdCrypto,
 		decideCh:           make(chan Decision, n),
+		proposedAt:         make(map[ABAInstanceID]time.Time),
 		round:              make(map[ABAInstanceID]uint64),
 		est:                make(map[ABAInstanceID]bool),
 		decided:            make(map[ABAInstanceID]bool),
@@ -193,6 +198,13 @@ func NewABA(
 	}
 }
 
+// emitDecisionLocked snapshots both timestamps before channel scheduling and
+// ReleaseInstance. All decision paths call it under the instance lock and Once.
+func (a *AsynchronousBinaryAgreement) emitDecisionLocked(id ABAInstanceID, value bool) {
+	d := Decision{Start: id.Start, End: id.End, Value: value, ProposedAt: a.proposedAt[id], DecidedAt: time.Now()}
+	go func() { a.decideCh <- d }()
+}
+
 // ReturnDecisionChan exposes a channel that delivers the decided bit.
 func (a *AsynchronousBinaryAgreement) ReturnDecisionChan() chan Decision { return a.decideCh }
 
@@ -210,6 +222,7 @@ func (a *AsynchronousBinaryAgreement) ReleaseInstance(start, end uint64) {
 	delete(a.initFrom, id)
 	delete(a.initValues, id)
 	delete(a.initSent, id)
+	delete(a.proposedAt, id)
 	delete(a.finishFrom, id)
 	delete(a.finishSent, id)
 	delete(a.finishValue, id)
@@ -263,6 +276,7 @@ func (a *AsynchronousBinaryAgreement) Propose(start, end uint64, v bool) {
 	// Fast path: broadcast INIT message with our input
 	if !a.initSent[id] {
 		a.initSent[id] = true
+		a.proposedAt[id] = time.Now()
 		a.lock.Unlock()
 		a.broadcastINIT(id, v)
 		a.lock.Lock()
@@ -795,8 +809,7 @@ func (a *AsynchronousBinaryAgreement) tryCompleteRound(id ABAInstanceID, r uint6
 				a.decisionOnce[id] = &sync.Once{}
 			}
 			a.decisionOnce[id].Do(func() {
-				d := Decision{Start: id.Start, End: id.End, Value: val}
-				go func() { a.decideCh <- d }()
+				a.emitDecisionLocked(id, val)
 				a.logger.Debug("finalized", "decision", val, "for ABA instance", fmt.Sprintf("[%d|%d,%d]", r, id.Start, id.End))
 			})
 			a.lock.Unlock()
@@ -901,8 +914,7 @@ func (a *AsynchronousBinaryAgreement) HandleDECIDE(msg *DECIDEMsg) {
 		a.decisionOnce[id] = &sync.Once{}
 	}
 	a.decisionOnce[id].Do(func() {
-		d := Decision{Start: id.Start, End: id.End, Value: val}
-		go func() { a.decideCh <- d }()
+		a.emitDecisionLocked(id, val)
 		a.logger.Debug("finalized from DECIDE", "decision", val, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
 	})
 	a.lock.Unlock()
@@ -990,8 +1002,7 @@ func (a *AsynchronousBinaryAgreement) HandleFINISHMsg(msg *FINISHMsg) {
 				a.decisionOnce[id] = &sync.Once{}
 			}
 			a.decisionOnce[id].Do(func() {
-				d := Decision{Start: id.Start, End: id.End, Value: val}
-				go func() { a.decideCh <- d }()
+				a.emitDecisionLocked(id, val)
 				a.logger.Debug("finalized via fast path", "decision", val, "for ABA instance", fmt.Sprintf("[%d,%d]", id.Start, id.End))
 			})
 		}

@@ -11,6 +11,7 @@ from statistics import mean, stdev
 from benchmark.logs import LogParser, ParseError
 from local.run_tockowl_comparison import alea_order, percentile, validate_tockowl_phases
 
+from .agreement import agreement_metrics, summarize_metrics
 from .plan import active, build_plan, digest
 
 
@@ -137,7 +138,7 @@ def resources(path, node):
     }
 
 
-def check_run(folder, c, remote):
+def check_run(folder, c, remote, *, allow_legacy=False):
     nodes = active(c)
     p, n, r, b = c["protocol"], c["nodes"], c["rounds"], c["batch_size"]
     stats, logs = folder / "stats", folder / "logs"
@@ -233,6 +234,8 @@ def check_run(folder, c, remote):
         min_proposer_inclusion=min(x["included"] for x in per_proposer) / r,
         tps_per_latency=per_node["tps"] / per_node["latency_s"],
     )
+    by_node = {row["node_id"]: d for row, d in zip(replicas, details, strict=True)}
+    per_node.update(agreement_metrics(stats, p, n, r, by_node, allow_legacy=allow_legacy))
     return per_node, replicas, per_proposer
 
 
@@ -259,7 +262,10 @@ def report(out):
                         read(folder / "case.json") == c and state["binary"] == meta["binary"],
                         "different build or configuration",
                     )
-                    values = check_run(folder, c, meta["mode"] == "aws")
+                    values = check_run(
+                        folder, c, meta["mode"] == "aws",
+                        allow_legacy="benchmark/performance/agreement.py" not in meta.get("collector", {}),
+                    )
                     valid.append(values)
                 except (
                     ParseError,
@@ -293,7 +299,9 @@ def report(out):
             failed_attempts=sum(s != "complete" for s in attempts[group]),
         )
         if rows:
-            for k in sorted(rows[0].keys() - c.keys()):
+            agreement = summarize_metrics(rows)
+            summary_row.update(agreement)
+            for k in sorted(rows[0].keys() - c.keys() - agreement.keys()):
                 values = [x[k] for x in rows]
                 summary_row[k] = mean(values)
                 if k in ("tps", "latency_s", "inclusion", "latency_p95_s"):

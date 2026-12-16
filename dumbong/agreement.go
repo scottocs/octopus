@@ -13,6 +13,7 @@ import (
 	"github.com/scottocs/octopus/broadcast_primitive/le"
 	"github.com/scottocs/octopus/broadcast_primitive/pb"
 	primitive "github.com/scottocs/octopus/broadcast_primitive/utils"
+	"github.com/scottocs/octopus/common/base"
 	"github.com/scottocs/octopus/common/utils"
 	"github.com/scottocs/octopus/sign"
 )
@@ -47,11 +48,11 @@ type ngView struct {
 	votes                                  map[string]*VOTEMsg
 }
 type ngAgreement struct {
-	epoch, view uint64
-	baseline    map[uint64]uint64
-	views       map[uint64]*ngView
-	decided     bool
-	started     int64
+	epoch, view       uint64
+	baseline          map[uint64]uint64
+	views             map[uint64]*ngView
+	decided           bool
+	started, proposed time.Time
 }
 
 func (n *Node) agreementStatement(epoch, view, leader uint64, kind string, value []byte) []byte {
@@ -275,12 +276,12 @@ func (n *Node) ensureAgreement() *ngAgreement {
 	if a := n.safety.agreement; a != nil && a.epoch == epoch {
 		return a
 	}
-	a := &ngAgreement{epoch: epoch, baseline: base, views: map[uint64]*ngView{}, started: time.Now().UnixNano()}
+	a := &ngAgreement{epoch: epoch, baseline: base, views: map[uint64]*ngView{}, started: time.Now()}
 	n.safety.agreement = a
 	inst := n.getOrCreateMVBAInstance(epoch)
 	if inst != nil {
 		n.mvbaLock.Lock()
-		inst.AgreementStartTime = a.started
+		inst.AgreementStartTime = a.started.UnixNano()
 		n.mvbaLock.Unlock()
 	}
 	pending := n.safety.future[epoch]
@@ -311,6 +312,11 @@ func (n *Node) proposeAgreement(a *ngAgreement, view uint64, value, proof []byte
 	v := a.at(n, view)
 	if v.input != nil {
 		return
+	}
+	// Keep the first accepted input across view changes. A replica may
+	// learn a decision from HALT without ever proposing locally.
+	if a.proposed.IsZero() {
+		a.proposed = time.Now()
 	}
 	v.input = &spbInput{bytes.Clone(value), bytes.Clone(proof)}
 	m := pb.VALMsg{Pbname: fmt.Sprintf("DumboNG-r%d-v%d-smvba-pb1-%s", a.epoch, view, n.Name), Proposer: n.Name, DataSN: a.epoch*uint64(n.NodeNum) + n.Index, Data: value, Proof: proof}
@@ -584,9 +590,11 @@ func (n *Node) decideAgreement(a *ngAgreement, m *HALTMsg) {
 		return
 	}
 	a.decided = true
+	timing := base.AgreementTiming{Kind: "mvba", Start: a.epoch, End: a.epoch, View: m.View,
+		Entered: a.started, Proposed: a.proposed, Decided: time.Now()}
 	m.Proposer = n.Name
 	_ = n.broadcastHaltMsg(m)
-	n.CommitBlocksFromWi(a.epoch, m.V)
+	n.commitBlocksFromWi(a.epoch, m.V, timing)
 }
 func (n *Node) retransmitAgreement() {
 	a := n.safety.agreement

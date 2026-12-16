@@ -7,6 +7,7 @@ import (
 
 	"github.com/scottocs/octopus/broadcast_primitive/aba"
 	"github.com/scottocs/octopus/broadcast_primitive/cbc"
+	"github.com/scottocs/octopus/common/base"
 	"github.com/scottocs/octopus/common/utils"
 	"github.com/scottocs/octopus/conn"
 )
@@ -278,16 +279,17 @@ func (n *Node) recordAgreementStartForRange(start, end uint64) {
 	rangeID := aba.ABAInstanceID{Start: start, End: end}
 	n.abaLock.Lock()
 	if n.agreementRanges == nil {
-		n.agreementRanges = make(map[aba.ABAInstanceID]bool)
+		n.agreementRanges = make(map[aba.ABAInstanceID]time.Time)
 	}
-	if n.agreementRanges[rangeID] {
+	if _, ok := n.agreementRanges[rangeID]; ok {
 		n.abaLock.Unlock()
 		return
 	}
-	n.agreementRanges[rangeID] = true
+	entered := time.Now()
+	n.agreementRanges[rangeID] = entered
 	n.abaLock.Unlock()
 
-	startedAt := time.Now().UnixNano()
+	startedAt := entered.UnixNano()
 	step := n.decisionRangeStep(start, end)
 	measurementEnd := n.roundNumber * uint64(n.NodeNum)
 	for dataSN := start; dataSN <= end; dataSN += step {
@@ -513,6 +515,18 @@ func (n *Node) countReceivedRQCLocked(blockHeight uint64) int {
 func (n *Node) onABADecided(decision aba.Decision) {
 	n.abaLock.Lock()
 	n.abaInstanceNum++
+	kind := "aba_refinement"
+	if n.isRootBatchRange(decision.Start, decision.End) {
+		kind = "aba_root"
+	} else if decision.End-decision.Start == uint64(n.abaRowThreshold-1)*uint64(n.NodeNum) {
+		// With ell=1, each first-level row is itself a singleton.
+		kind = "aba_row"
+	}
+	id := aba.ABAInstanceID{Start: decision.Start, End: decision.End}
+	n.abaTimings = append(n.abaTimings, base.AgreementTiming{
+		Kind: kind, Start: id.Start, End: id.End, Bit: decision.Value,
+		Entered: n.agreementRanges[id], Proposed: decision.ProposedAt, Decided: decision.DecidedAt,
+	})
 	n.abaLock.Unlock()
 
 	if !decision.Value {

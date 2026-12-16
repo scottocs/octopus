@@ -12,6 +12,7 @@ import (
 	"time"
 
 	primitive "github.com/scottocs/octopus/broadcast_primitive/utils"
+	"github.com/scottocs/octopus/common/base"
 	"github.com/scottocs/octopus/common/utils"
 	"github.com/scottocs/octopus/sign"
 )
@@ -36,6 +37,7 @@ type orderedPayload struct {
 type decidedVector struct {
 	Value   []byte
 	Started int64
+	Timing  base.AgreementTiming
 }
 
 type cachedVote struct {
@@ -60,6 +62,7 @@ type safetyState struct {
 	decisions     map[uint64]decidedVector
 	orderedHashes map[uint64][]byte
 	order         []orderedPayload
+	timings       []base.AgreementTiming // measured epochs only, protected by broadcastLock
 	ready         chan struct{}
 	delivery      chan struct{}
 	progress      chan struct{}
@@ -528,6 +531,10 @@ func (n *Node) PrepareWiData(_ uint64) ([]byte, error) {
 	return data, nil
 }
 func (n *Node) CommitBlocksFromWi(epoch uint64, data []byte) {
+	n.commitBlocksFromWi(epoch, data, base.AgreementTiming{})
+}
+
+func (n *Node) commitBlocksFromWi(epoch uint64, data []byte, timing base.AgreementTiming) {
 	n.broadcastLock.Lock()
 	if epoch != n.currentMVBAEpoch {
 		n.broadcastLock.Unlock()
@@ -549,7 +556,7 @@ func (n *Node) CommitBlocksFromWi(epoch uint64, data []byte) {
 	n.mvbaLock.RUnlock()
 	n.broadcastLock.Lock()
 	if old, ok := n.safety.decisions[epoch]; !ok {
-		n.safety.decisions[epoch] = decidedVector{bytes.Clone(data), started}
+		n.safety.decisions[epoch] = decidedVector{Value: bytes.Clone(data), Started: started, Timing: timing}
 	} else if !bytes.Equal(old.Value, data) {
 		n.Logger.Error("conflicting decided vector", "epoch", epoch)
 	}
@@ -647,6 +654,7 @@ func (s *safetyState) tryDeliver() bool {
 		n.broadcastLock.Unlock()
 		return false
 	}
+	before := len(s.order)
 	for _, checked := range blocks {
 		b := checked.block
 		id := b.Epoch*uint64(n.NodeNum) + b.ProposerID
@@ -665,6 +673,11 @@ func (s *safetyState) tryDeliver() bool {
 			s.orderedHashes[pid] = bytes.Clone(e.Digest)
 		}
 	}
+	// Do not count a speculative or drain epoch without measured payloads.
+	if !d.Timing.Decided.IsZero() && len(s.order) > before {
+		d.Timing.Payloads = uint64(len(s.order) - before)
+		s.timings = append(s.timings, d.Timing)
+	}
 	delete(s.decisions, epoch)
 	n.currentMVBAEpoch = epoch + 1
 	n.pruneCommittedPayloadsLocked()
@@ -680,6 +693,7 @@ func (s *safetyState) tryDeliver() bool {
 func (n *Node) ExportDetails(dir string) error {
 	n.broadcastLock.RLock()
 	order := append([]orderedPayload(nil), n.safety.order...)
+	timings := append([]base.AgreementTiming(nil), n.safety.timings...)
 	n.broadcastLock.RUnlock()
 	data, _ := json.Marshal(order)
 	sum := sha256.Sum256(data)
@@ -687,6 +701,11 @@ func (n *Node) ExportDetails(dir string) error {
 	if n.tockowlMode {
 		out["agreement"] = "TockOwl Algorithms 1-2; NG composition Section 6"
 		out["events"] = n.tockowlCounters()
+	} else {
+		if err := base.ExportAgreements(dir, n.Name, timings); err != nil {
+			return err
+		}
+		out["agreement_instances"] = len(timings)
 	}
 	encoded, _ := json.Marshal(out)
 	return os.WriteFile(filepath.Join(dir, n.Name+"_protocol.json"), encoded, 0644)

@@ -45,7 +45,7 @@ cd benchmark
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r performance/requirements.txt
-python -m pytest -q tests/test_performance.py tests/test_logs.py tests/test_config.py tests/test_tockowl_summary.py
+python -m pytest -q tests/test_agreement.py tests/test_performance.py tests/test_logs.py tests/test_config.py tests/test_tockowl_summary.py
 export STUDY="$HOME/octopus-wan-study"
 mkdir -p "$STUDY"
 python -m performance plan --out "$STUDY/plan.json"
@@ -139,12 +139,51 @@ python -m performance plot --out "$STUDY/aws"
 
 逐副本检查完整日志、无 watchdog、无重复数据编号、无静默节点载荷、计时样本与交付集合一致、阶段之和及 TPS 与日志一致。五协议重算并比较有序日志哈希。Octopus 还要求完整的 nR 个决定位置，两个 NG 实现要求全部活跃载荷，FIN 每轮至少 q 个，Alea 另核对 AC-DELIVER 顺序。若任一 Alea 副本使用模拟的 FILL-GAP 占位值，则整次运行无效。所有验证仅针对本次执行。
 
+## Octopus ABA 与 Dumbo-NG MVBA 的实例时延
+
+两个协议单独导出每个副本从**首次本地提议到首次本地决定**的耗时。Octopus 在首次发送 INIT 前开始计时，在 ABA 输出决定、交给消费者之前停止。Dumbo-NG 在首次接受本地输入、准备发送 PB1 时开始计时，跨视图保留起点，在本地决定、广播 HALT 和恢复数据之前停止。只纳入交付了测量载荷的 MVBA epoch，每个 epoch 计一次。
+
+原有 `agreement_s` 按已交付块计，起点取广播完成和共识开始中较晚的一刻，终点为本地按序交付。它可包含多个 ABA、恢复及等待前序高度的时间。同一个 MVBA 决定涉及的区块越多，在这个指标中的权重就越大。比较单个协议实例时使用 `aba_root_ms` 和 `mvba_ms`。
+
+### 本地 Docker WAN 补测
+
+2026 年 12 月 17 日，以提交 `69b68ee3e72a` 的独立计时副本补测。n=12，s=0，B=2000，R=30，250 B/笔，ℓ=2，L=4，前瞻 1 列，输入 0 前等待 15 ms。四地区网络模拟，真实门限签名，每容器 1 CPU、1 GiB 内存，12 个容器共享 10 个 Docker CPU。以下结果单列，不并入 AWS 矩阵。
+
+| 计时对象（ms） | 运行 1 | 运行 2 | 运行 3 | 均值 ± 样本标准差 | 有效配对 / 副本观测 |
+|---|---:|---:|---:|---:|---:|
+| Octopus 根 ABA | 156.7 | 169.2 | 172.3 | 166.1 ± 8.2 | 540 / 540 |
+| Octopus 行 ABA | 161.3 | 148.5 | 174.2 | 161.3 ± 12.9 | 1,728 / 1,728 |
+| Octopus 递归细分 ABA | 214.4 | — | — | 214.4（单次） | 144 / 144 |
+| Octopus 全部 ABA 实例 | 166.4 | 154.6 | 173.5 | 164.8 ± 9.6 | 2,412 / 2,412 |
+| Octopus 根提议至整批最后一个必要决定 | 350.3 | 199.7 | 197.4 | 249.1 ± 87.6 | 540 / 540 |
+| Dumbo-NG MVBA | 734.4 | 673.3 | 678.9 | 695.5 ± 33.8 | 479 / 480 |
+
+本组 MVBA 实例的平均时延约为根 ABA 的 **4.19 倍**。根 ABA 覆盖 24 个槽。若根输出 0，还要等待并行的行 ABA 和必要的递归细分。整批耗时取各槽最终决定时间的最大值减去根提议时间，包含空槽，不能将并行实例的耗时相加。MVBA 每次选定的载荷数可变，倍数仅适用于此处的实现和负载。
+
+三次运行各有 15 个根 ABA，分别有 8、12、13 个输出 1，合计 **33/45（73.3%）**。算上 144 个行 ABA 和 12 个递归细分 ABA，共 **201 个逻辑 ABA 实例**，平均每列 2.23 个。Dumbo-NG 共 40 个纳入测量的 MVBA epoch。一个副本在本地提议前就已决定，对应时延留空。预检缺少提议时间的记录已排除，运行 1 与主机 Go 测试重叠后用相同二进制重测了两个协议。所有纳入的运行均通过交付集合及有序日志校验。
+
+### 统计及复核
+
+- 原始文件为每个活跃副本的 `stats/node<i>_agreement.csv`。`start,end` 是 ABA 的闭区间端点，行内步长为 n。MVBA 两列均为 epoch，`view` 为决定视图，`payloads` 为本次实际纳入的块数。ABA 的 `bit` 是决定值。`enter_ns` 记录首次参与该 ABA 或创建 MVBA 状态的时间。`propose_ns`、`decide_ns` 是同一进程单调时钟的偏移量，不能跨节点相减。
+- 单次运行在所有有效副本与实例配对上求均值。没有先行本地提议时，`propose_ns` 和 `propose_to_decide_ms` 均留空，仍计入决定数。跨运行等权求均值及样本标准差，未执行的类别不补零。
+- 在 `runs.csv` 查看 `aba_instances`、`mvba_instances`（每次运行的逻辑实例数）、`fast_path_rate` 和 `aba_per_column`。每个 Octopus 副本日志中的 `ABA Instance count` 应等于协议 JSON 的 `events` 内 `root_true + root_false + row_aba + refinement_aba`。根输出 1 的比例为 `root_true / (root_true + root_false)`，不对副本数求和。
+- 时延字段为 `aba_root_ms`、`aba_row_ms`、`aba_refinement_ms`、`aba_all_ms`、`aba_batch_ms` 和 `mvba_ms`。同一前缀的 `_pairs` 和 `_observations` 分别给出有效配对及全部副本观测数。`summary.csv` 另列 `_ms_sd` 和 `_ms_runs`。旧归档仍可复算原有指标，缺少逐实例记录时无法追溯该项时延。
+
+从 `benchmark/` 执行以下命令可在独立目录采集相同规模的 Docker 对比。上文的回环检查和 AWS 采集也会自动输出实例计时。
+
+```sh
+python local/run_tockowl_comparison.py --topology experiments/four-region-rtt.csv \
+  --output "$STUDY/docker-aba-mvba" --protocols octopus dumbong \
+  --nodes 12 --batch-sizes 2000 --rounds 30 --runs 3 --faults 0 \
+  --allow-oversubscription
+```
+
 ## 输出清单
 
 | 文件 | 用途 |
 |---|---|
 | plan.json、campaign.json | 去重后的运行表、静默编号、协议参数、程序和清单哈希、架构及超时 |
-| 每个运行目录下的 attempt-NNN/ | 单次尝试的 case.json、status.json、日志、逐块时间 CSV、协议 JSON，AWS 另有主机信息和资源采样 |
+| 每个运行目录下的 attempt-NNN/ | 单次尝试的 case.json、status.json、日志、逐块时间 CSV、Octopus 或 Dumbo-NG 的逐实例时间 CSV、协议 JSON，AWS 另有主机信息和资源采样 |
 | status.csv | 等待、失败、中断、无效和成功记录 |
 | runs.csv、summary.csv | 独立试验结果、分组均值和标准差、已完成与失败次数 |
 | replicas.csv、producers.csv | 副本级数据与生产者级纳入率，通过 id 关联运行 |

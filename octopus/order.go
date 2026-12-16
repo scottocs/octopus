@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/scottocs/octopus/common/base"
 )
 
 type resolutionEntry struct {
@@ -35,6 +37,12 @@ func (n *Node) ExportDetails(dir string) error {
 	n.Lock.RLock()
 	all := append([]resolutionEntry(nil), n.orderedResolutions...)
 	n.Lock.RUnlock()
+	n.abaLock.RLock()
+	timings := append([]base.AgreementTiming(nil), n.abaTimings...)
+	n.abaLock.RUnlock()
+	if err := base.ExportAgreements(dir, n.Name, timings); err != nil {
+		return err
+	}
 	data, _ := json.Marshal(all)
 	sum := sha256.Sum256(data)
 	payload := []resolutionEntry{}
@@ -49,7 +57,8 @@ func (n *Node) ExportDetails(dir string) error {
 	}
 	d := &n.diagnostics
 	out := map[string]any{
-		"protocol": "octopus", "quorum": n.QuorumNum, "threshold_crypto": n.useThresholdCrypto,
+		"agreement_instances": len(timings),
+		"protocol":            "octopus", "quorum": n.QuorumNum, "threshold_crypto": n.useThresholdCrypto,
 		"aba_input_zero_delay_ms": float64(n.abaInputZeroDelay) / float64(time.Millisecond),
 		"ell":                     n.abaRowThreshold, "producer_space": n.producerSpace, "lookahead": n.lookaheadColumns(),
 		"root_only_best_case": n.rootOnlyBestCase,

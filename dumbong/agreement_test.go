@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/scottocs/octopus/broadcast_primitive/le"
 	"github.com/scottocs/octopus/broadcast_primitive/pb"
@@ -84,12 +85,14 @@ func TestSafetyMVBAReorderingAndByzantineMessages(t *testing.T) {
 					queue = append(queue, packet{idx, tag, m})
 				}
 			}
+			firstProposal := make(map[*Node]time.Time)
 			for i, n := range nodes {
 				value := data0
 				if i%2 != 0 {
 					value = data1
 				}
 				n.proposeAgreement(n.ensureAgreement(), 0, value, nil)
+				firstProposal[n] = n.safety.agreement.proposed
 			}
 			// A Byzantine identity can authenticate its own DONE and invalid proof
 			// messages, but cannot forge any correct replica's threshold share.
@@ -163,6 +166,11 @@ func TestSafetyMVBAReorderingAndByzantineMessages(t *testing.T) {
 				}
 				if a.view > 0 {
 					advancedViews++
+				}
+				timing := n.safety.decisions[epoch].Timing
+				if timing.Proposed.IsZero() || timing.Proposed != firstProposal[n] ||
+					timing.Entered.After(timing.Proposed) || timing.Decided.Before(timing.Proposed) {
+					t.Fatalf("lost first MVBA proposal across view changes: %+v", timing)
 				}
 				result := n.safety.decisions[epoch].Value
 				if !bytes.Equal(result, data0) && !bytes.Equal(result, data1) {

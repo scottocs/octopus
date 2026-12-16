@@ -609,3 +609,35 @@ func TestConcurrentCoinShareSignedAndSentOnce(t *testing.T) {
 		t.Fatal("released instance sent another share")
 	}
 }
+
+func TestDecisionTimingIsPerRangeAndSurvivesRelease(t *testing.T) {
+	a := newPendingMessageTestABA(t, "timing")
+	a.SetBroadcaster(func(uint8, interface{}) error { return nil })
+	id := ABAInstanceID{Start: 0, End: 7}
+	a.Propose(id.Start, id.End, true)
+	first := a.proposedAt[id]
+	a.Propose(id.Start, id.End, true)
+	for i := 0; i < 3; i++ {
+		a.HandleFINISHMsg(&FINISHMsg{Abaname: "timing-node1", Sender: strconv.Itoa(i), Start: id.Start, End: id.End, Value: true})
+	}
+	select {
+	case d := <-a.ReturnDecisionChan():
+		a.ReleaseInstance(d.Start, d.End)
+		if first.IsZero() || d.ProposedAt != first || d.DecidedAt.Before(first) || len(a.proposedAt) != 0 {
+			t.Fatalf("wrong first proposal or decision time after release: %+v", d)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing local decision")
+	}
+
+	// Another range with the same start can decide before a local proposal.
+	a.HandleDECIDE(&DECIDEMsg{Abaname: "timing-node1", Start: 0, End: 4, Value: false})
+	select {
+	case d := <-a.ReturnDecisionChan():
+		if d.End != 4 || !d.ProposedAt.IsZero() || d.DecidedAt.IsZero() {
+			t.Fatalf("remote-only decision inherited a proposal: %+v", d)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing remote decision")
+	}
+}

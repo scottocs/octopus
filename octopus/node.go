@@ -75,10 +75,11 @@ type Node struct {
 	// Each container may host multiple [start,end] refinement instances.
 	abaInstances    map[uint64]*aba.AsynchronousBinaryAgreement
 	abaLock         sync.RWMutex
-	abaListeners    map[uint64]bool            // track if listener is started
-	abaStarted      map[uint64]bool            // track blocks whose root batch ABA has been started
-	agreementRanges map[aba.ABAInstanceID]bool // timing initialized once per ABA range
-	abaLocalInputs  map[aba.ABAInstanceID]bool // reserved local inputs, including pending timers; protected by abaLock
+	abaListeners    map[uint64]bool                 // track if listener is started
+	abaStarted      map[uint64]bool                 // track blocks whose root batch ABA has been started
+	abaTimings      []base.AgreementTiming          // completed local decisions, protected by abaLock
+	agreementRanges map[aba.ABAInstanceID]time.Time // timing initialized once per ABA range
+	abaLocalInputs  map[aba.ABAInstanceID]bool      // reserved local inputs, including pending timers; protected by abaLock
 	diagnostics     octopusDiagnostics
 	abaTransport    *control.Transport
 }
@@ -154,7 +155,7 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 	n.abaInstances = make(map[uint64]*aba.AsynchronousBinaryAgreement)
 	n.abaListeners = make(map[uint64]bool)
 	n.abaStarted = make(map[uint64]bool)
-	n.agreementRanges = make(map[aba.ABAInstanceID]bool)
+	n.agreementRanges = make(map[aba.ABAInstanceID]time.Time)
 	n.abaLocalInputs = make(map[aba.ABAInstanceID]bool)
 
 	n.abaTransport = control.New(n.BaseNode, "Octopus", reflectedTypesMap, func(tag uint8, _ interface{}) bool { return tag >= ABA_BVALTag && tag <= ABA_FINISHTag })
@@ -284,7 +285,10 @@ func (n *Node) calculateAndLogStatistics() {
 	if resolvedNum > 0 {
 		dqcRate = float64(dqcNum) / float64(resolvedNum) * 100
 	}
-	n.Logger.Info(fmt.Sprintf("ABA Instance count: %d", n.abaInstanceNum))
+	n.abaLock.RLock()
+	count := n.abaInstanceNum
+	n.abaLock.RUnlock()
+	n.Logger.Info(fmt.Sprintf("ABA Instance count: %d", count))
 	n.Logger.Info(fmt.Sprintf("DQC rate: %.2f%% (%d/%d)", dqcRate, dqcNum, resolvedNum))
 
 	var cbcDiagnostics cbc.Diagnostics
