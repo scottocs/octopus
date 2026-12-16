@@ -2,17 +2,17 @@ package octopus
 
 import (
 	"fmt"
-	"github.com/scottocs/octopus/common/control"
+	"octopus/common/control"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/scottocs/octopus/broadcast_primitive/aba"
-	"github.com/scottocs/octopus/broadcast_primitive/cbc"
-	"github.com/scottocs/octopus/common/base"
-	"github.com/scottocs/octopus/common/utils"
-	"github.com/scottocs/octopus/config"
+	"octopus/broadcast_primitive/aba"
+	"octopus/broadcast_primitive/cbc"
+	"octopus/common/base"
+	"octopus/common/utils"
+	"octopus/config"
 )
 
 const rootOnlyMaxActiveConnsPerTarget = 4

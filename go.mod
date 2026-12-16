@@ -1,4 +1,4 @@
-module github.com/scottocs/octopus
+module octopus
 
 go 1.25
 

@@ -7,10 +7,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/scottocs/octopus/broadcast_primitive/pisa"
-	"github.com/scottocs/octopus/broadcast_primitive/utils"
-	"github.com/scottocs/octopus/common/base"
-	"github.com/scottocs/octopus/common/replica"
+	"octopus/broadcast_primitive/pisa"
+	"octopus/broadcast_primitive/utils"
+	"octopus/common/base"
+	"octopus/common/replica"
 )
 
 func (n *Node) handle(m replica.Message) {

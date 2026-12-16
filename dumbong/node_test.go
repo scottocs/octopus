@@ -10,12 +10,12 @@ import (
 	"time"
 
 	"github.com/hashicorp/go-hclog"
-	"github.com/scottocs/octopus/common/base"
-	"github.com/scottocs/octopus/common/smvba"
-	"github.com/scottocs/octopus/common/testutil"
-	"github.com/scottocs/octopus/config"
-	"github.com/scottocs/octopus/conn"
-	"github.com/scottocs/octopus/sign"
+	"octopus/common/base"
+	"octopus/common/smvba"
+	"octopus/common/testutil"
+	"octopus/config"
+	"octopus/conn"
+	"octopus/sign"
 )
 
 // setupDumboNGNodes initializes nodes and networking for Dumbo-NG

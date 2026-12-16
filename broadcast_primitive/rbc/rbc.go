@@ -8,9 +8,9 @@ import (
 	"sync"
 
 	"github.com/hashicorp/go-hclog"
-	"github.com/scottocs/octopus/broadcast_primitive/utils"
-	"github.com/scottocs/octopus/conn"
-	"github.com/scottocs/octopus/sign"
+	"octopus/broadcast_primitive/utils"
+	"octopus/conn"
+	"octopus/sign"
 )
 
 // Bracha Broadcast[Bracha, 1987]

@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"github.com/hashicorp/go-hclog"
-	"github.com/scottocs/octopus/broadcast_primitive/utils"
-	"github.com/scottocs/octopus/conn"
-	"github.com/scottocs/octopus/sign"
 	"go.dedis.ch/kyber/v3/share"
+	"octopus/broadcast_primitive/utils"
+	"octopus/conn"
+	"octopus/sign"
 )
 
 // Cobalt ABA (From PACE 2022):

@@ -6,7 +6,7 @@ import (
 	"math/rand/v2"
 	"time"
 
-	"github.com/scottocs/octopus/broadcast_primitive/cbc"
+	"octopus/broadcast_primitive/cbc"
 )
 
 // A decision for 1 needs a certificate even if this peer never received FINAL.

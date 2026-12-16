@@ -2,10 +2,10 @@ package testutil
 
 import (
 	"crypto/ed25519"
-	"github.com/scottocs/octopus/common/quorum"
-	"github.com/scottocs/octopus/config"
-	"github.com/scottocs/octopus/sign"
 	"net"
+	"octopus/common/quorum"
+	"octopus/config"
+	"octopus/sign"
 	"strconv"
 	"testing"
 )

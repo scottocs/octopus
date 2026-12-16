@@ -3,9 +3,9 @@ package fin
 import (
 	"encoding/hex"
 
-	"github.com/scottocs/octopus/broadcast_primitive/pisa"
-	"github.com/scottocs/octopus/broadcast_primitive/utils"
-	"github.com/scottocs/octopus/common/replica"
+	"octopus/broadcast_primitive/pisa"
+	"octopus/broadcast_primitive/utils"
+	"octopus/common/replica"
 )
 
 func (n *Node) begin() {

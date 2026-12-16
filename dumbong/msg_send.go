@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"github.com/scottocs/octopus/common/control"
-	"github.com/scottocs/octopus/sign"
+	"octopus/common/control"
+	"octopus/sign"
 
-	"github.com/scottocs/octopus/common/network"
+	"octopus/common/network"
 )
 
 // broadcastMessage is a helper function to broadcast a message to all nodes

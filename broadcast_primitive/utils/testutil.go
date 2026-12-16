@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scottocs/octopus/conn"
-	"github.com/scottocs/octopus/sign"
 	"go.dedis.ch/kyber/v3/share"
+	"octopus/conn"
+	"octopus/sign"
 )
 
 // TestConfig holds common test configuration parameters.

@@ -1,8 +1,8 @@
 package dumbong
 
 import (
-	"github.com/scottocs/octopus/common/base"
-	"github.com/scottocs/octopus/common/smvba"
+	"octopus/common/base"
+	"octopus/common/smvba"
 )
 
 // Block is an alias for base.Block

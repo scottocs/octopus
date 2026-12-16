@@ -6,9 +6,9 @@ import (
 
 	"go.dedis.ch/kyber/v3/share"
 
-	"github.com/scottocs/octopus/broadcast_primitive/le"
-	"github.com/scottocs/octopus/broadcast_primitive/pb"
-	"github.com/scottocs/octopus/conn"
+	"octopus/broadcast_primitive/le"
+	"octopus/broadcast_primitive/pb"
+	"octopus/conn"
 )
 
 // ComponentConfig holds the configuration for creating SMVBA components

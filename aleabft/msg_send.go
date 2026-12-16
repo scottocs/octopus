@@ -1,6 +1,6 @@
 package aleabft
 
-import "github.com/scottocs/octopus/common/network"
+import "octopus/common/network"
 
 func (n *Node) broadcastMessage(msg interface{}, msgTag uint8) error {
 	return network.BroadcastMessage(msg, msgTag, n.PrivateKey, n.ClusterAddr, n.ClusterPort, n.Trans)

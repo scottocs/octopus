@@ -3,7 +3,7 @@ package smvba
 import (
 	"testing"
 
-	"github.com/scottocs/octopus/conn"
+	"octopus/conn"
 )
 
 func TestResetViewStatePreservesLockedValue(t *testing.T) {

@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scottocs/octopus/broadcast_primitive/le"
-	"github.com/scottocs/octopus/broadcast_primitive/pb"
-	"github.com/scottocs/octopus/config"
-	"github.com/scottocs/octopus/sign"
+	"octopus/broadcast_primitive/le"
+	"octopus/broadcast_primitive/pb"
+	"octopus/config"
+	"octopus/sign"
 )
 
 // No listening sockets are needed for this authenticated-boundary integration

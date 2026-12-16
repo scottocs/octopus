@@ -6,8 +6,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/scottocs/octopus/broadcast_primitive/utils"
-	"github.com/scottocs/octopus/sign"
+	"octopus/broadcast_primitive/utils"
+	"octopus/sign"
 )
 
 // PB message type tags (refactored version)

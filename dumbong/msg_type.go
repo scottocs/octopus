@@ -1,11 +1,11 @@
 package dumbong
 
 import (
-	"github.com/scottocs/octopus/common/control"
+	"octopus/common/control"
 	"reflect"
 
-	"github.com/scottocs/octopus/broadcast_primitive/le"
-	"github.com/scottocs/octopus/broadcast_primitive/pb"
+	"octopus/broadcast_primitive/le"
+	"octopus/broadcast_primitive/pb"
 )
 
 type MeasurementDoneMsg struct{ Sender string }

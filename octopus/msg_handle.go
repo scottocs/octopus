@@ -5,11 +5,11 @@ import (
 	"errors"
 	"time"
 
-	"github.com/scottocs/octopus/broadcast_primitive/aba"
-	"github.com/scottocs/octopus/broadcast_primitive/cbc"
-	"github.com/scottocs/octopus/common/base"
-	"github.com/scottocs/octopus/common/utils"
-	"github.com/scottocs/octopus/conn"
+	"octopus/broadcast_primitive/aba"
+	"octopus/broadcast_primitive/cbc"
+	"octopus/common/base"
+	"octopus/common/utils"
+	"octopus/conn"
 )
 
 type abaStartRequest struct {

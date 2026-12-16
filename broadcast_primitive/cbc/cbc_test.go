@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/scottocs/octopus/broadcast_primitive/utils"
+	"octopus/broadcast_primitive/utils"
 )
 
 // CBC message type tags

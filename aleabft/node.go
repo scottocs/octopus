@@ -5,12 +5,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/scottocs/octopus/broadcast_primitive/aba"
-	"github.com/scottocs/octopus/broadcast_primitive/cbc"
-	"github.com/scottocs/octopus/common/base"
-	"github.com/scottocs/octopus/common/control"
-	"github.com/scottocs/octopus/common/utils"
-	"github.com/scottocs/octopus/config"
+	"octopus/broadcast_primitive/aba"
+	"octopus/broadcast_primitive/cbc"
+	"octopus/common/base"
+	"octopus/common/control"
+	"octopus/common/utils"
+	"octopus/config"
 )
 
 type Node struct {

@@ -1,17 +1,17 @@
 package dumbong
 
 import (
-	"github.com/scottocs/octopus/common/control"
+	"octopus/common/control"
 	"os"
 	"sync"
 	"time"
 
-	"github.com/scottocs/octopus/broadcast_primitive/pb"
-	"github.com/scottocs/octopus/common/base"
-	"github.com/scottocs/octopus/common/smvba"
-	"github.com/scottocs/octopus/common/utils"
-	"github.com/scottocs/octopus/config"
-	"github.com/scottocs/octopus/conn"
+	"octopus/broadcast_primitive/pb"
+	"octopus/common/base"
+	"octopus/common/smvba"
+	"octopus/common/utils"
+	"octopus/config"
+	"octopus/conn"
 )
 
 const (

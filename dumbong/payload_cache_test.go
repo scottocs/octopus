@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scottocs/octopus/common/utils"
-	"github.com/scottocs/octopus/sign"
+	"octopus/common/utils"
+	"octopus/sign"
 )
 
 func TestRecentProposalBoundAndRecovery(t *testing.T) {

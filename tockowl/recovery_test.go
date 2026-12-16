@@ -8,7 +8,7 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/scottocs/octopus/sign"
+	"octopus/sign"
 )
 
 // This probe starts every engine normally. The scheduler only delays original

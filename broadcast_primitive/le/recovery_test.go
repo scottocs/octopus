@@ -5,7 +5,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/scottocs/octopus/sign"
+	"octopus/sign"
 )
 
 func TestLeaderElectionRetriesFailedRecovery(t *testing.T) {

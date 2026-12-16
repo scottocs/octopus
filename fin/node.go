@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/scottocs/octopus/broadcast_primitive/pisa"
-	"github.com/scottocs/octopus/common/replica"
-	"github.com/scottocs/octopus/config"
+	"octopus/broadcast_primitive/pisa"
+	"octopus/common/replica"
+	"octopus/config"
 )
 
 type Node struct {

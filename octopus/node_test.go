@@ -9,13 +9,13 @@ import (
 	"time"
 
 	"github.com/hashicorp/go-hclog"
-	"github.com/scottocs/octopus/broadcast_primitive/aba"
-	"github.com/scottocs/octopus/broadcast_primitive/cbc"
-	"github.com/scottocs/octopus/common/base"
-	"github.com/scottocs/octopus/common/quorum"
-	"github.com/scottocs/octopus/common/utils"
-	"github.com/scottocs/octopus/config"
-	"github.com/scottocs/octopus/sign"
+	"octopus/broadcast_primitive/aba"
+	"octopus/broadcast_primitive/cbc"
+	"octopus/common/base"
+	"octopus/common/quorum"
+	"octopus/common/utils"
+	"octopus/config"
+	"octopus/sign"
 )
 
 // setupOctopusNodes initializes nodes, networking, CBC, and ABA

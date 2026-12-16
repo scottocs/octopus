@@ -9,8 +9,8 @@ import (
 	"sort"
 	"time"
 
-	"github.com/scottocs/octopus/sign"
-	"github.com/scottocs/octopus/tockowl"
+	"octopus/sign"
+	"octopus/tockowl"
 )
 
 type TockOwlMsg struct {

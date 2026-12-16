@@ -8,9 +8,9 @@ import (
 	"math/rand"
 	"sync"
 
-	"github.com/scottocs/octopus/sign"
 	"go.dedis.ch/kyber/v3/share"
 	"go.dedis.ch/kyber/v3/sign/tbls"
+	"octopus/sign"
 )
 
 // ABA common coin using TBLS (sign_tools.go): nodes sign a shared coin message;

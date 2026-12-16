@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scottocs/octopus/broadcast_primitive/pb"
-	"github.com/scottocs/octopus/common/testutil"
-	"github.com/scottocs/octopus/common/utils"
-	"github.com/scottocs/octopus/config"
-	"github.com/scottocs/octopus/sign"
+	"octopus/broadcast_primitive/pb"
+	"octopus/common/testutil"
+	"octopus/common/utils"
+	"octopus/config"
+	"octopus/sign"
 )
 
 func safetyTestNode(t *testing.T, n, index, rounds int) (*Node, []*config.Config) {

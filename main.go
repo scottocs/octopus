@@ -9,12 +9,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/scottocs/octopus/aleabft"
-	"github.com/scottocs/octopus/common/base"
-	"github.com/scottocs/octopus/config"
-	"github.com/scottocs/octopus/dumbong"
-	"github.com/scottocs/octopus/fin"
-	"github.com/scottocs/octopus/octopus"
+	"octopus/aleabft"
+	"octopus/common/base"
+	"octopus/config"
+	"octopus/dumbong"
+	"octopus/fin"
+	"octopus/octopus"
 )
 
 var waitTime = 10 * time.Second

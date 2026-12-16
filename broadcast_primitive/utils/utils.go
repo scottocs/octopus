@@ -8,7 +8,7 @@ import (
 	"errors"
 	"math"
 
-	"github.com/scottocs/octopus/common/utils"
+	"octopus/common/utils"
 )
 
 // return the ceiling number for a two-power of N

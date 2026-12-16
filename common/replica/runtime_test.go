@@ -1,7 +1,7 @@
 package replica
 
 import (
-	"github.com/scottocs/octopus/common/base"
+	"octopus/common/base"
 	"testing"
 )
 

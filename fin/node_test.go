@@ -1,8 +1,8 @@
 package fin
 
 import (
-	"github.com/scottocs/octopus/broadcast_primitive/pisa"
-	"github.com/scottocs/octopus/common/testutil"
+	"octopus/broadcast_primitive/pisa"
+	"octopus/common/testutil"
 	"testing"
 	"time"
 )

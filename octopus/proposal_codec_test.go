@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/scottocs/octopus/common/utils"
+	"octopus/common/utils"
 )
 
 func TestProposalCodecRoundTripIsDeterministicAndCompact(t *testing.T) {

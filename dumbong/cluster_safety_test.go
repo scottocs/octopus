@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scottocs/octopus/common/testutil"
+	"octopus/common/testutil"
 )
 
 func TestSafetyClusterOrderedLogs(t *testing.T) {

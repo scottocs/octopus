@@ -15,10 +15,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/scottocs/octopus/common/quorum"
-	"github.com/scottocs/octopus/config"
-	"github.com/scottocs/octopus/sign"
 	"github.com/spf13/viper"
+	"octopus/common/quorum"
+	"octopus/config"
+	"octopus/sign"
 )
 
 func judgeWhetherInSlice(i int, b []int) bool {

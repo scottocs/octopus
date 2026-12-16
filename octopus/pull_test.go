@@ -5,11 +5,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scottocs/octopus/broadcast_primitive/aba"
-	"github.com/scottocs/octopus/broadcast_primitive/cbc"
-	primitiveutils "github.com/scottocs/octopus/broadcast_primitive/utils"
-	"github.com/scottocs/octopus/common/utils"
-	"github.com/scottocs/octopus/sign"
+	"octopus/broadcast_primitive/aba"
+	"octopus/broadcast_primitive/cbc"
+	primitiveutils "octopus/broadcast_primitive/utils"
+	"octopus/common/utils"
+	"octopus/sign"
 )
 
 func waitForPull(t *testing.T, done func() bool) {

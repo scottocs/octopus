@@ -5,11 +5,11 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/scottocs/octopus/broadcast_primitive/cbc"
-	primitiveutils "github.com/scottocs/octopus/broadcast_primitive/utils"
-	"github.com/scottocs/octopus/common/network"
-	"github.com/scottocs/octopus/conn"
-	"github.com/scottocs/octopus/sign"
+	"octopus/broadcast_primitive/cbc"
+	primitiveutils "octopus/broadcast_primitive/utils"
+	"octopus/common/network"
+	"octopus/conn"
+	"octopus/sign"
 )
 
 // sendMessage is a helper function to send a message to a specific node

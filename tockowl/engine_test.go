@@ -6,8 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"github.com/scottocs/octopus/sign"
 	"math/rand"
+	"octopus/sign"
 	"sort"
 	"testing"
 )

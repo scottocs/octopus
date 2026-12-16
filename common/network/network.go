@@ -4,9 +4,9 @@ import (
 	"crypto/ed25519"
 	"strconv"
 
-	"github.com/scottocs/octopus/common/utils"
-	"github.com/scottocs/octopus/conn"
-	"github.com/scottocs/octopus/sign"
+	"octopus/common/utils"
+	"octopus/conn"
+	"octopus/sign"
 )
 
 // BroadcastMessage broadcasts a message to all nodes in the cluster

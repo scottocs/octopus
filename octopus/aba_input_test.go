@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scottocs/octopus/broadcast_primitive/aba"
+	"octopus/broadcast_primitive/aba"
 )
 
 type observedABAInput struct {

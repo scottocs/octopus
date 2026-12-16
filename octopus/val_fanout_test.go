@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/scottocs/octopus/common/base"
+	"octopus/common/base"
 )
 
 func TestOctopusVALTargetsRotateWithoutIncludingSelf(t *testing.T) {

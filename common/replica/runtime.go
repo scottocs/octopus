@@ -18,13 +18,13 @@ import (
 
 	"github.com/hashicorp/go-msgpack/codec"
 
-	"github.com/scottocs/octopus/broadcast_primitive/utils"
-	"github.com/scottocs/octopus/common/base"
-	"github.com/scottocs/octopus/common/control"
-	"github.com/scottocs/octopus/config"
-	"github.com/scottocs/octopus/conn"
-	"github.com/scottocs/octopus/sign"
 	"go.dedis.ch/kyber/v3/sign/tbls"
+	"octopus/broadcast_primitive/utils"
+	"octopus/common/base"
+	"octopus/common/control"
+	"octopus/config"
+	"octopus/conn"
+	"octopus/sign"
 )
 
 const WireTag uint8 = 240

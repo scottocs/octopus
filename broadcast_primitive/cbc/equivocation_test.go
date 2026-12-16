@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scottocs/octopus/broadcast_primitive/utils"
-	"github.com/scottocs/octopus/sign"
+	"octopus/broadcast_primitive/utils"
+	"octopus/sign"
 )
 
 func TestCBCRejectsConflictingValuesBeforeSigning(t *testing.T) {

@@ -1,6 +1,6 @@
 package fin
 
-import "github.com/scottocs/octopus/common/base"
+import "octopus/common/base"
 
 type group struct {
 	echoes map[string]bool

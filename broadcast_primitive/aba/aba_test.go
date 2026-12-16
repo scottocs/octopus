@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scottocs/octopus/broadcast_primitive/utils"
-	"github.com/scottocs/octopus/sign"
 	"go.dedis.ch/kyber/v3/pairing/bn256"
 	"go.dedis.ch/kyber/v3/sign/tbls"
+	"octopus/broadcast_primitive/utils"
+	"octopus/sign"
 )
 
 func TestFastPathUsesCoreQuorumForNonThreeFPlusOneCommittee(t *testing.T) {

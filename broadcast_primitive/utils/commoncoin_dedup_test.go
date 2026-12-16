@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/scottocs/octopus/sign"
+	"octopus/sign"
 )
 
 func TestCoinConcurrentRecoveryOnce(t *testing.T) {

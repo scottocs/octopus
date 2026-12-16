@@ -5,8 +5,8 @@ import (
 	"crypto/ed25519"
 	"testing"
 
-	"github.com/scottocs/octopus/broadcast_primitive/utils"
-	"github.com/scottocs/octopus/sign"
+	"octopus/broadcast_primitive/utils"
+	"octopus/sign"
 )
 
 func TestCachedCBCFinalStillDeliversLatePayloadAndRejectsAlteredProof(t *testing.T) {

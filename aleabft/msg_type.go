@@ -1,11 +1,11 @@
 package aleabft
 
 import (
-	"github.com/scottocs/octopus/common/control"
+	"octopus/common/control"
 	"reflect"
 
-	"github.com/scottocs/octopus/broadcast_primitive/aba"
-	"github.com/scottocs/octopus/broadcast_primitive/cbc"
+	"octopus/broadcast_primitive/aba"
+	"octopus/broadcast_primitive/cbc"
 )
 
 const (

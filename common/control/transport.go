@@ -11,10 +11,10 @@ import (
 	"time"
 
 	"github.com/hashicorp/go-msgpack/codec"
-	"github.com/scottocs/octopus/common/base"
-	"github.com/scottocs/octopus/common/utils"
-	"github.com/scottocs/octopus/conn"
-	"github.com/scottocs/octopus/sign"
+	"octopus/common/base"
+	"octopus/common/utils"
+	"octopus/conn"
+	"octopus/sign"
 )
 
 var ErrItemTooLarge = errors.New("oversized ABA control message")

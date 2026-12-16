@@ -2,7 +2,7 @@ package octopus
 
 import (
 	"encoding/json"
-	"github.com/scottocs/octopus/broadcast_primitive/aba"
+	"octopus/broadcast_primitive/aba"
 	"os"
 	"path/filepath"
 	"testing"

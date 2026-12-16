@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scottocs/octopus/broadcast_primitive/aba"
-	"github.com/scottocs/octopus/common/base"
-	"github.com/scottocs/octopus/common/testutil"
-	"github.com/scottocs/octopus/config"
-	"github.com/scottocs/octopus/sign"
+	"octopus/broadcast_primitive/aba"
+	"octopus/common/base"
+	"octopus/common/testutil"
+	"octopus/config"
+	"octopus/sign"
 )
 
 func setupAleaNodes(logLevel int, n int, f int, batchSize int, rounds int, useThresholdCrypto bool, txSize int) []*Node {

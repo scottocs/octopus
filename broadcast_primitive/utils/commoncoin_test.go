@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/scottocs/octopus/sign"
+	"octopus/sign"
 )
 
 // Test the common coin with n=4, f=1 (t=n-f=3) where one node is crashed.

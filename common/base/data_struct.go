@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/scottocs/octopus/common/utils"
+	"octopus/common/utils"
 )
 
 // Block represents a transaction block used across all BFT protocols

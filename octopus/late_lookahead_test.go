@@ -3,8 +3,8 @@ package octopus
 import (
 	"testing"
 
-	"github.com/scottocs/octopus/broadcast_primitive/aba"
-	"github.com/scottocs/octopus/broadcast_primitive/cbc"
+	"octopus/broadcast_primitive/aba"
+	"octopus/broadcast_primitive/cbc"
 )
 
 // P4 is silent. Column 3 can enable the root for column 2 before column 2

@@ -1,10 +1,10 @@
 package dumbong
 
 import (
-	"github.com/scottocs/octopus/conn"
+	"octopus/conn"
 
-	"github.com/scottocs/octopus/broadcast_primitive/le"
-	"github.com/scottocs/octopus/broadcast_primitive/pb"
+	"octopus/broadcast_primitive/le"
+	"octopus/broadcast_primitive/pb"
 )
 
 // HandleMsgLoop is the main message handling loop

@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/scottocs/octopus/common/base"
+	"octopus/common/base"
 )
 
 type resolutionEntry struct {

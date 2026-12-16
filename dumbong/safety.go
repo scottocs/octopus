@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	primitive "github.com/scottocs/octopus/broadcast_primitive/utils"
-	"github.com/scottocs/octopus/common/base"
-	"github.com/scottocs/octopus/common/utils"
-	"github.com/scottocs/octopus/sign"
+	primitive "octopus/broadcast_primitive/utils"
+	"octopus/common/base"
+	"octopus/common/utils"
+	"octopus/sign"
 )
 
 type signedProposal struct {

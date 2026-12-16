@@ -9,12 +9,12 @@ import (
 	"time"
 
 	"github.com/hashicorp/go-hclog"
-	"github.com/scottocs/octopus/common/quorum"
-	"github.com/scottocs/octopus/common/utils"
-	"github.com/scottocs/octopus/config"
-	"github.com/scottocs/octopus/conn"
-	"github.com/scottocs/octopus/sign"
 	"go.dedis.ch/kyber/v3/share"
+	"octopus/common/quorum"
+	"octopus/common/utils"
+	"octopus/config"
+	"octopus/conn"
+	"octopus/sign"
 )
 
 // BaseNode contains common fields shared across all BFT protocol implementations

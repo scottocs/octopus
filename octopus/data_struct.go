@@ -1,6 +1,6 @@
 package octopus
 
-import "github.com/scottocs/octopus/common/base"
+import "octopus/common/base"
 
 // Block is an alias for base.Block for octopus protocol
 type Block = base.Block

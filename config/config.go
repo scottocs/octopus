@@ -11,9 +11,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/scottocs/octopus/sign"
 	"github.com/spf13/viper"
 	"go.dedis.ch/kyber/v3/share"
+	"octopus/sign"
 )
 
 // Config defines a type to describe the configuration.

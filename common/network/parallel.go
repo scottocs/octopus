@@ -5,9 +5,9 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/scottocs/octopus/common/utils"
-	"github.com/scottocs/octopus/conn"
-	"github.com/scottocs/octopus/sign"
+	"octopus/common/utils"
+	"octopus/conn"
+	"octopus/sign"
 )
 
 // BroadcastMessageParallel shares the same authenticated wire format and single

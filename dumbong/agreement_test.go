@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scottocs/octopus/broadcast_primitive/le"
-	"github.com/scottocs/octopus/broadcast_primitive/pb"
-	"github.com/scottocs/octopus/common/testutil"
-	"github.com/scottocs/octopus/common/utils"
+	"octopus/broadcast_primitive/le"
+	"octopus/broadcast_primitive/pb"
+	"octopus/common/testutil"
+	"octopus/common/utils"
 )
 
 // Authenticated message-boundary scheduling with a silent elected proposer and

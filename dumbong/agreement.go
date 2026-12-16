@@ -10,12 +10,12 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/scottocs/octopus/broadcast_primitive/le"
-	"github.com/scottocs/octopus/broadcast_primitive/pb"
-	primitive "github.com/scottocs/octopus/broadcast_primitive/utils"
-	"github.com/scottocs/octopus/common/base"
-	"github.com/scottocs/octopus/common/utils"
-	"github.com/scottocs/octopus/sign"
+	"octopus/broadcast_primitive/le"
+	"octopus/broadcast_primitive/pb"
+	primitive "octopus/broadcast_primitive/utils"
+	"octopus/common/base"
+	"octopus/common/utils"
+	"octopus/sign"
 )
 
 type agreementEvent struct {

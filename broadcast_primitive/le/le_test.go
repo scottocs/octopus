@@ -5,8 +5,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/scottocs/octopus/broadcast_primitive/utils"
-	"github.com/scottocs/octopus/sign"
+	"octopus/broadcast_primitive/utils"
+	"octopus/sign"
 )
 
 // LE message type tags
