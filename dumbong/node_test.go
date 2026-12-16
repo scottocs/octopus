@@ -176,18 +176,18 @@ func TestPayloadRetentionBudgetAndPruning(t *testing.T) {
 	}
 
 	node := &Node{
-		orderedIndices:   map[uint64]uint64{0: 10, 1: 5},
+		orderedIndices:   map[uint64]uint64{},
 		payloadRetention: 3,
 		fixedTX: FixedTXRecord{
 			0: {7: &Block{}, 8: &Block{}},
 			1: {2: &Block{}, 3: &Block{}},
 		},
-		receivedBlocks: map[uint64]map[uint64]*Block{
-			2: {1: &Block{}},
-			7: {0: &Block{}},
-			8: {0: &Block{}},
-		},
+		recentProposals: make(map[uint64][]signedProposal),
 	}
+	for _, b := range []*Block{{Epoch: 2, ProposerID: 1}, {Epoch: 7}, {Epoch: 8}} {
+		node.rememberProposalLocked(signedProposal{Block: b})
+	}
+	node.orderedIndices = map[uint64]uint64{0: 10, 1: 5}
 	node.pruneCommittedPayloadsLocked()
 
 	if _, ok := node.fixedTX[0][7]; ok {
@@ -196,10 +196,10 @@ func TestPayloadRetentionBudgetAndPruning(t *testing.T) {
 	if node.fixedTX[0][8] == nil || node.fixedTX[1][3] == nil {
 		t.Fatal("payload inside retention window was pruned")
 	}
-	if _, ok := node.receivedBlocks[7]; ok {
+	if node.recentProposalLocked(0, 7).Block != nil {
 		t.Fatal("received payload outside retention window survived")
 	}
-	if node.receivedBlocks[8][0] == nil {
+	if node.recentProposalLocked(0, 8).Block == nil {
 		t.Fatal("recent received payload was pruned")
 	}
 }
@@ -245,7 +245,7 @@ func TestBroadcastVoteStateReleasedAfterCertification(t *testing.T) {
 	node := NewNode(confs[0])
 	defer node.Stop()
 	block := node.NewBlockWithSlot(5, nil)
-	node.receivedBlocks[5] = map[uint64]*Block{0: block}
+	node.safety.ownDigests[5] = proposalHash(block)
 	statement := broadcastStatement(0, 5, proposalHash(block))
 	for _, i := range []int{0, 1, 2} {
 		node.handleBroadcastVote(&BroadcastVoteMsg{Proposer: confs[i].Name, Epoch: 5, ProposerID: 0, SigShare: sign.SignTSPartial(confs[i].TsPrivateKey, statement)})
@@ -327,8 +327,8 @@ func TestCertifiedVectorReferencesPreviousPayload(t *testing.T) {
 	}
 	second := node.NewBlockWithSlot(2, certificate)
 	second.PrevDigest = hash
-	node.receivedBlocks[1] = map[uint64]*Block{0: first}
-	node.receivedBlocks[2] = map[uint64]*Block{0: second}
+	node.rememberProposalLocked(signedProposal{Block: first})
+	node.rememberProposalLocked(signedProposal{Block: second})
 	node.updateCertifiedVector(0, 2)
 	entry := node.currentCertVector[0]
 	if entry == nil || entry.Current != 1 || !bytes.Equal(entry.Digest, hash) || !bytes.Equal(entry.ThresholdSig, certificate) {

@@ -36,15 +36,15 @@ func (n *Node) broadcastMessage(msg interface{}, msgTag uint8) error {
 func (n *Node) broadcastProposal(block *Block, prev []byte) error {
 	block.PrevThresholdSig = bytes.Clone(prev)
 	sig := sign.SignEd25519(n.PrivateKey, authorStatement(block))
-	if err := n.safety.store(signedProposal{block, sig}); err != nil {
+	digest, err := n.safety.store(signedProposal{block, sig})
+	if err != nil {
 		return err
 	}
 	n.broadcastLock.Lock()
-	if n.receivedBlocks[block.Epoch] == nil {
-		n.receivedBlocks[block.Epoch] = map[uint64]*Block{}
-	}
-	n.receivedBlocks[block.Epoch][n.Index] = block
-	n.safety.ownDigests[block.Epoch] = proposalHash(block)
+	n.rememberProposalLocked(signedProposal{block, sig})
+	// The previous slot already has its QC and its digest is in this block.
+	delete(n.safety.ownDigests, block.Epoch-1)
+	n.safety.ownDigests[block.Epoch] = digest
 	n.broadcastLock.Unlock()
 	n.stats.SetBroadcastStartTime(block.Epoch*uint64(n.NodeNum)+n.Index, block.Timestamp)
 	return n.broadcastMessage(&BroadcastProposalMsg{Proposer: n.Name, Epoch: block.Epoch, Block: block, PrevThresholdSig: prev, AuthorSignature: sig}, BroadcastProposalTag)

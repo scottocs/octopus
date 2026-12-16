@@ -53,7 +53,7 @@ type Node struct {
 
 	// Broadcast Process State
 	broadcastLock      sync.RWMutex
-	receivedBlocks     map[uint64]map[uint64]*Block            // Epoch -> proposer -> block
+	recentProposals    map[uint64][]signedProposal             // proposer -> bounded ring, protected by broadcastLock
 	broadcastVotes     map[uint64]map[uint64]map[string]bool   // Epoch -> proposer -> voter -> voted
 	broadcastVoteSigs  map[uint64]map[uint64]map[string][]byte // Epoch -> proposer -> voter -> sig share
 	thresholdSigs      map[uint64]map[uint64][]byte            // Epoch -> proposer -> threshold sig (aggregated)
@@ -62,7 +62,7 @@ type Node struct {
 	fixedTX            FixedTXRecord                           // fixed-TX_j[slot]: fixed transaction batches
 	voteReady          map[uint64]chan struct{}                // Epoch -> channel to signal votes ready
 	broadcastCertified map[uint64]bool                         // own slots whose vote state has been released
-	payloadRetention   uint64                                  // committed slots retained per proposer for PULL
+	payloadRetention   uint64                                  // decoded proposal slots per producer
 
 	// Agreement Process State (SMVBA instances)
 	mvbaInstances map[uint64]*MVBAInstance
@@ -130,7 +130,7 @@ func NewNode(conf *config.Config) *Node {
 	n.safety = newSafetyState(&n)
 
 	// Initialize broadcast process state
-	n.receivedBlocks = make(map[uint64]map[uint64]*Block)
+	n.recentProposals = make(map[uint64][]signedProposal, nodeNum)
 	n.broadcastVotes = make(map[uint64]map[uint64]map[string]bool)
 	n.broadcastVoteSigs = make(map[uint64]map[uint64]map[string][]byte)
 	n.thresholdSigs = make(map[uint64]map[uint64][]byte)

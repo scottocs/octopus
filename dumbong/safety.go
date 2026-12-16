@@ -99,9 +99,12 @@ func broadcastStatement(pid, slot uint64, digest []byte) []byte {
 	return b
 }
 func authorStatement(b *Block) []byte {
-	return append([]byte("DumboNG/proposal/v2\x00"), proposalBytes(b)...)
+	return authorStatementBytes(proposalBytes(b))
 }
-func (n *Node) validProposal(p signedProposal) bool {
+func authorStatementBytes(data []byte) []byte {
+	return append([]byte("DumboNG/proposal/v2\x00"), data...)
+}
+func (n *Node) validProposal(p signedProposal, expected []byte) bool {
 	b := p.Block
 	if b == nil || b.Epoch == 0 || b.ProposerID >= uint64(n.NodeNum) || n.ClusterName[b.ProposerID] != b.Proposer || b.Timestamp <= 0 {
 		return false
@@ -125,7 +128,12 @@ func (n *Node) validProposal(p signedProposal) bool {
 	} else if !n.verifyBroadcastQC(b.ProposerID, b.Epoch-1, b.PrevDigest, b.PrevThresholdSig) {
 		return false
 	}
-	ok, err := sign.VerifySignEd25519(n.PublicKeyMap[b.Proposer], authorStatement(b), p.Signature)
+	// Use one canonical encoding for the selected digest and author signature.
+	data := proposalBytes(b)
+	if expected != nil && !bytes.Equal(utils.GenMsgHashSum(data), expected) {
+		return false
+	}
+	ok, err := sign.VerifySignEd25519(n.PublicKeyMap[b.Proposer], authorStatementBytes(data), p.Signature)
 	return err == nil && ok
 }
 func (n *Node) verifyBroadcastQC(pid, slot uint64, digest, sig []byte) bool {
@@ -138,21 +146,22 @@ func (n *Node) verifyBroadcastQC(pid, slot uint64, digest, sig []byte) bool {
 	ok, err := sign.VerifyTS(n.TsPublicKey, broadcastStatement(pid, slot, digest), sig)
 	return err == nil && ok
 }
-func (s *safetyState) store(p signedProposal) error {
+func (s *safetyState) store(p signedProposal) ([]byte, error) {
 	data, err := json.Marshal(p)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	key := hex.EncodeToString(proposalHash(p.Block))
+	digest := proposalHash(p.Block)
+	key := hex.EncodeToString(digest)
 	s.storeMu.Lock()
 	defer s.storeMu.Unlock()
 	path := filepath.Join(s.dir, key)
 	if _, err = os.Stat(path); err == nil {
-		return nil
+		return digest, nil
 	}
 	f, err := os.CreateTemp(s.dir, "writing-")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	name := f.Name()
 	defer os.Remove(name)
@@ -161,12 +170,12 @@ func (s *safetyState) store(p signedProposal) error {
 	_, err = f.Write(data)
 	closeErr := f.Close()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if closeErr != nil {
-		return closeErr
+		return nil, closeErr
 	}
-	return os.Rename(name, path)
+	return digest, os.Rename(name, path)
 }
 func (s *safetyState) load(digest []byte) (signedProposal, bool) {
 	if len(digest) != sha256.Size {
@@ -189,14 +198,15 @@ func (n *Node) handleBroadcastProposal(m *BroadcastProposalMsg) {
 	n.acceptProposal(signedProposal{m.Block, m.AuthorSignature})
 }
 func (n *Node) acceptProposal(p signedProposal) {
-	if !n.validProposal(p) {
+	if !n.validProposal(p, nil) {
 		return
 	}
-	if err := n.safety.store(p); err != nil {
+	digest, err := n.safety.store(p)
+	if err != nil {
 		n.Logger.Error("cannot retain broadcast prefix", "error", err)
 		return
 	}
-	hash := hex.EncodeToString(proposalHash(p.Block))
+	hash := hex.EncodeToString(digest)
 	n.broadcastLock.Lock()
 	// The block itself is authenticated and archived. Its ancestors may
 	// still be missing, which blocks voting but does not require another copy.
@@ -207,7 +217,7 @@ func (n *Node) acceptProposal(p signedProposal) {
 		n.safety.pending[hash] = p
 	}
 	n.broadcastLock.Unlock()
-	if alreadyAvailable && cached.Slot == p.Block.Epoch && bytes.Equal(cached.Digest, proposalHash(p.Block)) {
+	if alreadyAvailable && cached.Slot == p.Block.Epoch && bytes.Equal(cached.Digest, digest) {
 		_ = n.sendVoteToProposer(cached.Slot, p.Block.ProposerID, cached.Share)
 	}
 	n.drainProposals()
@@ -230,12 +240,7 @@ func (n *Node) drainProposals() {
 			// All ancestors are authenticated, certified and retained before any vote.
 			n.safety.available[hash] = true
 			delete(n.safety.pending, hash)
-			if n.receivedBlocks[b.Epoch] == nil {
-				n.receivedBlocks[b.Epoch] = map[uint64]*Block{}
-			}
-			if n.receivedBlocks[b.Epoch][b.ProposerID] == nil {
-				n.receivedBlocks[b.Epoch][b.ProposerID] = b
-			}
+			n.rememberProposalLocked(p)
 			if b.Epoch > 1 {
 				current := n.currentCertVector[b.ProposerID]
 				if current == nil || current.Current < b.Epoch-1 {
@@ -246,7 +251,7 @@ func (n *Node) drainProposals() {
 			n.stats.SetBroadcastStartTime(b.Epoch*uint64(n.NodeNum)+b.ProposerID, b.Timestamp)
 			if b.Epoch > n.safety.voted[b.ProposerID] {
 				n.safety.voted[b.ProposerID] = b.Epoch
-				hashBytes := proposalHash(b)
+				hashBytes, _ := hex.DecodeString(hash) // key is the archived proposal digest
 				share := n.thresholdSign(broadcastStatement(b.ProposerID, b.Epoch, hashBytes))
 				n.safety.lastVotes[b.ProposerID] = cachedVote{b.Epoch, bytes.Clone(hashBytes), bytes.Clone(share)}
 				jobs = append(jobs, voteJob{b, share})
@@ -277,11 +282,13 @@ func (n *Node) handleBroadcastVote(m *BroadcastVoteMsg) {
 	if n.broadcastCertified[m.Epoch] {
 		return
 	}
-	b := n.receivedBlocks[m.Epoch][n.Index]
-	if b == nil {
+	// Bind every vote to the exact digest saved by broadcastProposal.
+	// The decoded payload need not remain resident while votes arrive.
+	digest := n.safety.ownDigests[m.Epoch]
+	if len(digest) != sha256.Size {
 		return
 	}
-	statement := broadcastStatement(n.Index, m.Epoch, proposalHash(b))
+	statement := broadcastStatement(n.Index, m.Epoch, digest)
 	if n.useThresholdCrypto {
 		ok, err := sign.VerifyTSPartial(n.TsPublicKey, int(idx), statement, m.SigShare)
 		if err != nil || !ok {
@@ -356,10 +363,10 @@ func (n *Node) waitForVoteShares(epoch uint64) {
 // updateCertifiedVector is also used when an authenticated recovery completes.
 func (n *Node) updateCertifiedVector(pid, epoch uint64) {
 	n.broadcastLock.RLock()
-	b := n.receivedBlocks[epoch][pid]
+	b := n.recentProposalLocked(pid, epoch).Block
 	var previous *Block
 	if epoch > 1 {
-		previous = n.receivedBlocks[epoch-1][pid]
+		previous = n.recentProposalLocked(pid, epoch-1).Block
 	}
 	n.broadcastLock.RUnlock()
 	if b == nil || previous == nil || !bytes.Equal(proposalHash(previous), b.PrevDigest) || !n.verifyBroadcastQC(pid, epoch-1, b.PrevDigest, b.PrevThresholdSig) {
@@ -562,6 +569,27 @@ func (s *safetyState) deliveryLoop() {
 		s.tryDeliver()
 	}
 }
+
+// deliveryProposal checks the exact digest selected by the certificate or
+// predecessor link. Never hold broadcastLock during hashing, I/O or verification.
+func (s *safetyState) deliveryProposal(pid, slot uint64, digest []byte) (signedProposal, bool) {
+	if len(digest) != sha256.Size {
+		return signedProposal{}, false
+	}
+	n := s.n
+	n.broadcastLock.RLock()
+	p := n.recentProposalLocked(pid, slot)
+	n.broadcastLock.RUnlock()
+	if p.Block != nil && n.validProposal(p, digest) {
+		return p, true
+	}
+	p, ok := s.load(digest) // load checks the archived block against digest.
+	if !ok || p.Block.ProposerID != pid || p.Block.Epoch != slot || !n.validProposal(p, nil) {
+		return signedProposal{}, false
+	}
+	return p, true
+}
+
 func (s *safetyState) tryDeliver() bool {
 	n := s.n
 	n.broadcastLock.RLock()
@@ -581,7 +609,11 @@ func (s *safetyState) tryDeliver() bool {
 	if !ok {
 		return false
 	}
-	blocks := []*Block{}
+	type checkedBlock struct {
+		block  *Block
+		digest []byte
+	}
+	blocks := []checkedBlock{}
 	for pi, e := range vector {
 		pid := uint64(pi)
 		if e.Current <= base[pid] {
@@ -589,18 +621,15 @@ func (s *safetyState) tryDeliver() bool {
 		}
 		cursor := e.Current
 		hash := e.Digest
-		row := []*Block{}
+		row := []checkedBlock{}
 		for cursor > base[pid] {
-			p, have := s.load(hash)
+			p, have := s.deliveryProposal(pid, cursor, hash)
 			if !have {
 				n.requestChain(pid, cursor, hash)
 				return false
 			}
 			b := p.Block
-			if b.ProposerID != pid || b.Epoch != cursor || !n.validProposal(p) {
-				return false
-			}
-			row = append(row, b)
+			row = append(row, checkedBlock{b, hash})
 			hash = b.PrevDigest
 			cursor--
 		}
@@ -618,14 +647,15 @@ func (s *safetyState) tryDeliver() bool {
 		n.broadcastLock.Unlock()
 		return false
 	}
-	for _, b := range blocks {
+	for _, checked := range blocks {
+		b := checked.block
 		id := b.Epoch*uint64(n.NodeNum) + b.ProposerID
 		n.stats.SetBroadcastStartTime(id, b.Timestamp)
 		n.stats.SetBroadcastEndTimeIfAbsent(id, time.Now().UnixNano())
 		n.stats.SetAgreementStartTime(id, d.Started)
 		n.commitBlock(b.Epoch, b)
 		if len(b.Transactions) > 0 && b.Epoch <= uint64(n.rounds) {
-			s.order = append(s.order, orderedPayload{id, hex.EncodeToString(proposalHash(b))})
+			s.order = append(s.order, orderedPayload{id, hex.EncodeToString(checked.digest)})
 		}
 	}
 	for i, e := range vector {

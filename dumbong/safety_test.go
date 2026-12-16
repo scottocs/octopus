@@ -98,7 +98,7 @@ func TestSafetyRejectsForgedCertificateIdentityAndGapVotes(t *testing.T) {
 	}
 	wrong := BroadcastProposalMsg{Proposer: "node2", Epoch: 1, Block: chain[0].Block, AuthorSignature: chain[0].Signature}
 	n.handleBroadcastProposal(&wrong)
-	if _, ok := n.receivedBlocks[1][2]; ok {
+	if n.recentProposalLocked(2, 1).Block != nil {
 		t.Fatal("identity mismatch stored")
 	}
 }
@@ -106,7 +106,7 @@ func TestSafetyInvalidVoteCannotPanicOrPoisonRecovery(t *testing.T) {
 	n, cs := safetyTestNode(t, 4, 0, 2)
 	p, _ := certifiedChain(t, n, cs, 0, 1)
 	b := p[0].Block
-	n.receivedBlocks[1] = map[uint64]*Block{0: b}
+	n.safety.ownDigests[1] = proposalHash(b)
 	statement := broadcastStatement(0, 1, proposalHash(b))
 	for _, i := range []int{0, 1} {
 		n.handleBroadcastVote(&BroadcastVoteMsg{Proposer: cs[i].Name, Epoch: 1, ProposerID: 0, SigShare: sign.SignTSPartial(cs[i].TsPrivateKey, statement)})
@@ -166,14 +166,14 @@ func TestSafetyDeliveryWaitsForEntireDecidedRange(t *testing.T) {
 	data, all := vectorFixture(t, n, cs)
 	n.CommitBlocksFromWi(0, data)
 	for _, p := range all[1:] {
-		if err := n.safety.store(p); err != nil {
+		if _, err := n.safety.store(p); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if n.safety.tryDeliver() || n.stats.CommittedBlockCount() != 0 || n.currentMVBAEpoch != 0 || n.isMVBARetired(0) {
 		t.Fatal("partial decided epoch became visible")
 	}
-	if err := n.safety.store(all[0]); err != nil {
+	if _, err := n.safety.store(all[0]); err != nil {
 		t.Fatal(err)
 	}
 	if !n.safety.tryDeliver() || n.stats.CommittedBlockCount() != 4 || n.currentMVBAEpoch != 1 {
