@@ -83,9 +83,24 @@ def test_inventory_clock_and_resources(tmp_path):
     inventory = tmp_path / "hosts.csv"
     inventory.write_text(
         "node_id,ssh,address,region,instance_id,instance_type\n"
-        + "".join(f"{i},ec{i},192.0.2.{i + 1},r{i},i-{i},same\n" for i in range(4))
+        + "".join(f"{i},ec{i},192.0.2.{i + 1},r{i % 4},i-{i},same\n" for i in range(16))
     )
     assert len(hosts.load_hosts(inventory, 4)) == 4
+    assert len(hosts.load_hosts(inventory, 8)) == 8
+    assert len(hosts.load_hosts(inventory, 16)) == 16
+    inv8 = tmp_path / "hosts8.csv"
+    inv8.write_text(
+        "node_id,ssh,address,region,instance_id,instance_type\n"
+        + "".join(f"{i},ec{i},192.0.2.{i + 1},r{i % 8},i-{i},same\n" for i in range(16))
+    )
+    assert len(hosts.load_hosts(inv8, 16)) == 16
+    bad_cycle = tmp_path / "hosts_bad.csv"
+    bad_cycle.write_text(
+        "node_id,ssh,address,region,instance_id,instance_type\n"
+        + "".join(f"{i},ec{i},192.0.2.{i + 1},r{i % 2},i-{i},same\n" for i in range(8))
+    )
+    with pytest.raises(ValueError):
+        hosts.load_hosts(bad_cycle, 8)
     inventory.write_text(inventory.read_text().replace("ec2,", "ec1,"))
     with pytest.raises(ValueError):
         hosts.load_hosts(inventory, 4)

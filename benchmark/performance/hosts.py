@@ -19,6 +19,9 @@ def load_hosts(path, n):
     with path.open() as f:
         hosts = list(csv.DictReader(f))[:n]
     require(len(hosts) == n, "inventory too small")
+    cycle = len({h["region"] for h in hosts})
+    require(cycle in (min(n, 4), min(n, 8)), "regions must form a 4- or 8-region cycle")
+    require(len({h["region"] for h in hosts[:cycle]}) == cycle, "regions must be distinct within each cycle")
     for i, h in enumerate(hosts):
         require(
             int(h["node_id"]) == i
@@ -28,10 +31,9 @@ def load_hosts(path, n):
             "invalid inventory row",
         )
         ipaddress.IPv4Address(h["address"])
-        require(h["region"] == hosts[i % 8]["region"], "region mapping must repeat every 8 nodes")
+        require(h["region"] == hosts[i % cycle]["region"], f"region mapping must repeat every {cycle} nodes")
     for k in ("ssh", "address", "instance_id"):
         require(len({h[k] for h in hosts}) == n, "duplicate " + k)
-    require(len({h["region"] for h in hosts}) == min(n, 8), "regions must be distinct within each cycle")
     require(
         len({h["instance_type"] for h in hosts}) == 1 and hosts[0]["instance_type"] not in ("", "replace-me"),
         "mixed or missing instance types",

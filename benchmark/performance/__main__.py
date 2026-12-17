@@ -3,7 +3,7 @@ from pathlib import Path
 
 from benchmark.config import DEFAULT_OCTOPUS_WIDTH, DEFAULT_OCTOPUS_WINDOW
 
-from .plan import PROTOCOLS, SIZES, STUDIES, build_plan, write_json
+from .plan import BATCHES, PROTOCOLS, SENSITIVITY_WINDOWS, SIZES, STUDIES, build_plan, write_json
 from .report import report
 from .runner import run
 
@@ -21,6 +21,8 @@ def main():
     p.add_argument("--ell", type=int, default=DEFAULT_OCTOPUS_WIDTH)
     p.add_argument("--window", type=int, default=DEFAULT_OCTOPUS_WINDOW)
     p.add_argument("--queue", type=int, default=1)
+    p.add_argument("--batches", nargs="+", type=int, default=list(BATCHES))
+    p.add_argument("--sensitivity-windows", nargs="+", type=int, default=list(SENSITIVITY_WINDOWS))
     r = sub.add_parser("run")
     r.add_argument("--plan", required=True, type=Path)
     r.add_argument("--out", required=True, type=Path)

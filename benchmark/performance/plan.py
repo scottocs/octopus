@@ -12,6 +12,7 @@ from local.run_tockowl_comparison import PROTOCOLS, protocol_order
 ROOT = Path(__file__).resolve().parents[2]
 SIZES = (4, 8, 16, 32, 64)
 BATCHES = (200, 600, 1000, 1400, 1800, 2200)
+SENSITIVITY_WINDOWS = (4, 8, 12)
 STUDIES = ("batch", "scale", "faults", "sensitivity", "ablation")
 FAULTS = {16: range(6), 32: (0, 1, 2, 4, 6, 8, 10)}
 
@@ -32,10 +33,17 @@ def active(case):
 
 def build_plan(
     studies=STUDIES, nodes=SIZES, protocols=PROTOCOLS, reps=3, rounds=120,
-    ell=DEFAULT_OCTOPUS_WIDTH, window=DEFAULT_OCTOPUS_WINDOW, queue=1
+    ell=DEFAULT_OCTOPUS_WIDTH, window=DEFAULT_OCTOPUS_WINDOW, queue=1,
+    batches=BATCHES, sensitivity_windows=SENSITIVITY_WINDOWS,
 ):
+    batches = tuple(dict.fromkeys(int(b) for b in batches))
+    sensitivity_windows = tuple(dict.fromkeys(int(w) for w in sensitivity_windows))
     if reps < 1 or rounds < 1 or queue < 1 or ell < 1 or window < ell + 1:
         raise ValueError("invalid repetition, rounds, queue or producer window")
+    if not batches or any(b < 1 for b in batches):
+        raise ValueError("invalid batch sizes")
+    if not sensitivity_windows or any(w < 4 for w in sensitivity_windows):
+        raise ValueError("invalid sensitivity windows (must be >= 4 for ell up to 3)")
     if len(set(protocols)) != len(protocols) or set(protocols) - set(PROTOCOLS):
         raise ValueError("duplicate or unsupported protocol")
     points = defaultdict(set)
@@ -56,9 +64,9 @@ def build_plan(
             raise ValueError("unsupported committee size")
         f = (n - 1) // 3
         if n <= 32:
-            for b in BATCHES:
+            for b in batches:
                 add("batch", n, 0, b)
-            for s, width, space in product((0, f), (1, 2, 3), (4, 8, 12)):
+            for s, width, space in product((0, f), (1, 2, 3), sensitivity_windows):
                 add("sensitivity", n, s, 1000, width, space)
         for s in (0, 1, f):
             add("scale", n, s, 1000)
@@ -118,4 +126,8 @@ def build_plan(
         "window": window,
         "queue": queue,
     }
+    if batches != BATCHES:
+        options["batches"] = list(batches)
+    if sensitivity_windows != SENSITIVITY_WINDOWS:
+        options["sensitivity_windows"] = list(sensitivity_windows)
     return {"version": 1, "repetitions": reps, "options": options, "runs": result}
