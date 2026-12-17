@@ -80,17 +80,26 @@ def check_order(c, d, ids, log):
         ]
         roots = events["root_true"] + events["root_false"]
         require(
-            roots == r // c["ell"]
+            roots <= r // c["ell"]
             and events["row_aba"] == n * events["root_false"]
             and events["dummy"] == n * r - len(ids),
             "incorrect decision or ABA counts",
         )
         require(not c["faults"] or not events["root_true"], "silent row on optimistic path")
         count = re.search(r"ABA Instance count: (\d+)", log)
-        require(
-            count and int(count[1]) == roots + events["row_aba"] + events["refinement_aba"],
-            "ABA totals differ from decisions",
-        )
+        require(count, "missing ABA instance count")
+        decided = int(count[1])
+        if "agreement_instances" in d:
+            # A replica may finish the last positions via peers' FINISH quorums
+            # before an internal parent ABA (root/row/refinement) delivers
+            # locally, leaving its *_aba start counters smaller by the skipped
+            # parent's children. agreement_metrics() validates the full tree.
+            require(decided <= d["agreement_instances"], "ABA totals differ from decisions")
+        else:
+            require(
+                decided == roots + events["row_aba"] + events["refinement_aba"],
+                "ABA totals differ from decisions",
+            )
     elif p == "fin":
         require(all(x["transactions"] == c["batch_size"] for x in order), "wrong FIN payload size")
         counts = [0] * r
@@ -198,16 +207,7 @@ def check_run(folder, c, remote, *, allow_legacy=False):
     require(len({d["ordered_log_hash"] for d in details}) == 1, "replica order disagreement")
     if p == "octopus":
         require(
-            len(
-                {
-                    tuple(
-                        x["events"][k]
-                        for k in ("root_true", "root_false", "row_aba", "refinement_aba", "dummy")
-                    )
-                    for x in details
-                }
-            )
-            == 1,
+            len({(x["events"]["root_true"], x["events"]["dummy"]) for x in details}) == 1,
             "replica ABA decision totals differ",
         )
     if p == "tockowl":

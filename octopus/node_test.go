@@ -110,6 +110,7 @@ func setupOctopusNodes(logLevel int, n int, f int, batchSize int, rounds int, us
 func cleanupOctopus(nodes []*Node) {
 	for _, n := range nodes {
 		_ = n.Trans.Close()
+		n.CloseArchive()
 	}
 }
 

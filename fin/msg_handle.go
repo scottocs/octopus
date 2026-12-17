@@ -126,9 +126,12 @@ func (n *Node) ct(m replica.Message, s *epoch, b broadcast) {
 		return
 	}
 	r.delivered = true
+	if m.Epoch < n.epoch {
+		block.Transactions = nil
+	}
 	s.payload[b.Proposer] = &block
 	s.certified[b.Proposer] = time.Now().UnixNano()
-	g.shards = nil
+	r.groups = nil
 	n.Count("ct_deliveries", 1)
 	for p, w := range s.wrbc {
 		if len(w.value) > 0 && !w.echoSent {

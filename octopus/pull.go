@@ -159,10 +159,16 @@ func (n *Node) pullReply(msg *PullRequestMsg) *PullResponseMsg {
 		reply.BlockData = data
 		return reply
 	}
-	// Take the snapshot under the node lock so CBC cannot release the
-	// cached value between looking in pendingBlocks and looking in CBC.
-	reply.BlockData = n.cachedPayload(sn, n.ClusterName[i], msg.DataHash)
+	archived := b != nil && b.BlockStatus == ResolvedRQC && bytes.Equal(n.rqcDigests[sn], msg.DataHash)
+	if !archived {
+		// Take the snapshot under the node lock so CBC cannot release the
+		// cached value between looking in pendingBlocks and looking in CBC.
+		reply.BlockData = n.cachedPayload(sn, n.ClusterName[i], msg.DataHash)
+	}
 	n.Lock.Unlock()
+	if archived {
+		reply.BlockData = n.loadArchivedPayload(msg.DataHash)
+	}
 	if len(reply.BlockData) == 0 {
 		return nil
 	}

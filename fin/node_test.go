@@ -1,7 +1,10 @@
 package fin
 
 import (
+	"encoding/hex"
 	"octopus/broadcast_primitive/pisa"
+	"octopus/broadcast_primitive/utils"
+	"octopus/common/replica"
 	"octopus/common/testutil"
 	"testing"
 	"time"
@@ -67,5 +70,80 @@ func TestFutureRABADecisionAdoptedWhenElectionViewCatchesUp(t *testing.T) {
 	n.tick()
 	if s.view != 2 {
 		t.Fatal("cached decision was lost when local view caught up")
+	}
+}
+
+func TestFINReleasesCommittedAndLatePayloads(t *testing.T) {
+	confs := testutil.ReplicaConfigs(t, 4, 3, 2, nil)
+	n := NewNode(confs[0])
+	defer n.Close()
+
+	s := n.at(0)
+	bitmap := []bool{true, true, true, false}
+	for p := uint64(0); p < 3; p++ {
+		blk := n.Payload(0)
+		blk.Proposer = n.ClusterName[p]
+		blk.ProposerID = p
+		s.payload[p] = blk
+	}
+	s.proposed = true
+	s.elected = true
+	s.leader = 0
+	s.started = true
+	dec := 1
+	s.decision = &dec
+	w := n.weakAt(s, 0)
+	w.value = bitmap
+	w.output = replica.Hash(bitmap)
+
+	n.tick()
+	if n.epoch != 1 {
+		t.Fatalf("epoch = %d, want 1", n.epoch)
+	}
+	for p := uint64(0); p < 3; p++ {
+		if s.payload[p] == nil {
+			t.Fatalf("proposer %d shell removed after commit", p)
+		}
+		if s.payload[p].Transactions != nil {
+			t.Fatalf("proposer %d transactions retained after commit", p)
+		}
+	}
+	if !n.validBitmap(s, bitmap) {
+		t.Fatal("validBitmap must remain true after clearing committed transactions")
+	}
+
+	// Late RBC delivery for epoch 0 after advancing to epoch 1 must not retain transactions.
+	late := n.Payload(0)
+	late.Proposer = n.ClusterName[3]
+	late.ProposerID = 3
+	data := replica.Pack(late)
+	k := n.NodeNum - 2*n.GetFaultyNum()
+	shards, err := utils.Encode(data, k, n.NodeNum-k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := utils.BuildMerkleTree(shards)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := hex.EncodeToString(tree[1])
+	for i := 0; i < n.QuorumNum; i++ {
+		branch, err := utils.GetMerkleBranch(tree, i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sender := n.ClusterName[uint64(i)]
+		n.ct(replica.Message{Kind: "ct", Epoch: 0, Sender: sender}, s, broadcast{
+			Proposer: 3, Phase: "echo", Root: root, Size: len(data), Index: i, Shard: shards[i], Branch: branch,
+		})
+		n.ct(replica.Message{Kind: "ct", Epoch: 0, Sender: sender}, s, broadcast{
+			Proposer: 3, Phase: "ready", Root: root, Size: len(data),
+		})
+	}
+	if s.payload[3] == nil || s.payload[3].Transactions != nil {
+		t.Fatal("late CT-RBC delivery retained transactions after epoch commit")
+	}
+	if s.rbc[3].groups != nil {
+		t.Fatal("delivered CT-RBC retained shard groups")
 	}
 }

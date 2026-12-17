@@ -742,12 +742,14 @@ class AWSCluster:
                             "FromPort": port,
                             "ToPort": port,
                             "IpRanges": [{"CidrIp": cidr} for cidr in peer_cidrs],
+                            "UserIdGroupPairs": [{"GroupId": peer_sg}],
                         },
                         {
                             "IpProtocol": "icmp",
                             "FromPort": -1,
                             "ToPort": -1,
                             "IpRanges": [{"CidrIp": cidr} for cidr in peer_cidrs],
+                            "UserIdGroupPairs": [{"GroupId": peer_sg}],
                         },
                     ],
                 )
@@ -877,18 +879,23 @@ with open(known_path, "w") as f:
 
 def check_worker(h):
     alias = h["alias"]
+    last_err = ""
     for attempt in range(30):
         cmd = (
             "cloud-init status --wait >/dev/null && "
             "python3 -c 'import os; assert os.cpu_count()==2' && "
             "LC_ALL=C chronyc -n tracking"
         )
-        p = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", alias, cmd],
-                           capture_output=True, text=True, timeout=90)
-        if p.returncode == 0 and "Leap status" in p.stdout and "Normal" in p.stdout:
-            return alias, p.stdout.strip()
+        try:
+            p = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", alias, cmd],
+                               capture_output=True, text=True, timeout=240)
+            if p.returncode == 0 and "Leap status" in p.stdout and "Normal" in p.stdout:
+                return alias, p.stdout.strip()
+            last_err = p.stderr[-300:]
+        except subprocess.TimeoutExpired as exc:
+            last_err = f"timeout: {exc}"
         time.sleep(6)
-    raise RuntimeError(f"Worker {alias} failed cloud-init/chrony check: {p.stderr[-300:]}")
+    raise RuntimeError(f"Worker {alias} failed cloud-init/chrony check: {last_err}")
 
 with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
     checks = list(pool.map(check_worker, workers))
@@ -916,9 +923,13 @@ cli = (
 
 def start_srv(h):
     subprocess.run(
-        ["ssh", h["alias"],
-         f"cat > /tmp/oct_mesh.py && nohup python3 /tmp/oct_mesh.py >/tmp/oct_mesh.log 2>&1 </dev/null & echo $! > /tmp/oct_mesh.pid"],
+        ["ssh", h["alias"], "cat > /tmp/oct_mesh.py"],
         input=srv, text=True, check=True, timeout=30
+    )
+    subprocess.run(
+        ["ssh", h["alias"],
+         "nohup setsid python3 /tmp/oct_mesh.py >/tmp/oct_mesh.log 2>&1 </dev/null & echo $! > /tmp/oct_mesh.pid"],
+        check=True, timeout=30
     )
 
 def stop_srv(h):
@@ -930,7 +941,8 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
 time.sleep(2)
 try:
     def probe_from(h):
-        p = subprocess.run(["ssh", h["alias"], "python3 -c " + shlex.quote(cli) + " " + shlex.quote(json.dumps(workers))],
+        peers = [w for w in workers if w["alias"] != h["alias"]]
+        p = subprocess.run(["ssh", h["alias"], "python3 -c " + shlex.quote(cli) + " " + shlex.quote(json.dumps(peers))],
                            capture_output=True, text=True, check=True, timeout=60)
         return h["alias"], json.loads(p.stdout)
     with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
@@ -1294,8 +1306,11 @@ def cmd_launch(args):
     )
     bg = (
         f"rm -f {job_prefix}.exit && "
-        f"nohup bash -c {shlex.quote(inner)} > {job_prefix}.log 2>&1 < /dev/null & "
-        f"PID=$!; echo $PID > {job_prefix}.pid; sleep 2; cat {job_prefix}.pid"
+        f"python3 -c \"import subprocess,sys; "
+        f"f=open({job_prefix + '.log'!r},'wb'); "
+        f"p=subprocess.Popen(['bash','-c',sys.argv[1]],stdin=subprocess.DEVNULL,stdout=f,stderr=subprocess.STDOUT,start_new_session=True,close_fds=True); "
+        f"open({job_prefix + '.pid'!r},'w').write(str(p.pid)+'\\n'); print(p.pid)\" "
+        f"{shlex.quote(inner)}"
     )
     p = cluster.ssh.call(bip, bg, timeout=60)
     pid = p.stdout.strip().splitlines()[-1]

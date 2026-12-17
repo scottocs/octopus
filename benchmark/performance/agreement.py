@@ -57,11 +57,11 @@ def agreement_metrics(stats, protocol, n, rounds, node_details, *, allow_legacy=
         records = read_instances(path)
         require(records and len(records) == detail["agreement_instances"], f"{path}: wrong instance count")
         # A replica's local view and proposal time need not agree with its peers.
-        identity = {key: (r[0], r[1], r[4]) for key, r in records.items()}
-        if reference is None:
-            reference = identity
-        require(reference == identity, f"{path}: replicas disagree on decision ranges, bits or payload counts")
         if not aba:
+            identity = {key: (r[0], r[1], r[4]) for key, r in records.items()}
+            if reference is None:
+                reference = identity
+            require(reference == identity, f"{path}: replicas disagree on decision ranges, bits or payload counts")
             delivered = 0
             for (start, end), (kind, bit, proposal, decision, payloads, view) in records.items():
                 require(kind == "mvba" and start == end and bit == "" and int(view) >= 0 and int(payloads) > 0,
@@ -76,12 +76,32 @@ def agreement_metrics(stats, protocol, n, rounds, node_details, *, allow_legacy=
         width = n * ell
         normal = {x["id"] for x in detail["order"]}
         by_level = defaultdict(int)
+        skipped_internal = defaultdict(int)
+        skipped_total = defaultdict(int)
+        observed_root_false = 0
+        canonical = {}
 
         def visit(start, end, kind):
             # Follow the producer-row split used by refineRowSegmentRequests.
-            row_kind, bit, proposal, decision, payloads, view = records.pop((start, end))
+            nonlocal observed_root_false
+            row = records.pop((start, end), None)
+            if row is None:
+                # A replica may resolve final positions via peers' FINISH quorums
+                # before an internal parent ABA finishes locally. Only internal
+                # nodes (start < end) can be skipped, and only when every child
+                # subtree is present and consistent with delivery.
+                require(start < end, f"{path}: missing terminal {kind} record {(start, end)}")
+                skipped_total[kind] += 1
+                skipped_internal[kind] += 1
+                canonical[(start, end)] = (kind, "0", "")
+                if kind == "aba_root":
+                    return max(visit(start + i, end - n + 1 + i, "aba_row") for i in range(n))
+                right = start + ((end - start) // n + 2) // 2 * n
+                return max(visit(start, right - n, "aba_refinement"), visit(right, end, "aba_refinement"))
+            row_kind, bit, proposal, decision, payloads, view = row
             require(row_kind == kind and bit in ("0", "1") and not payloads and not view,
                     f"{path}: invalid {kind} record")
+            canonical[(start, end)] = (row_kind, bit, payloads)
             sample("aba_all", proposal, decision)
             sample(kind, proposal, decision)
             by_level[kind] += 1
@@ -91,6 +111,7 @@ def agreement_metrics(stats, protocol, n, rounds, node_details, *, allow_legacy=
                         f"{path}: ABA decisions disagree with delivery")
                 return decision
             if kind == "aba_root":
+                observed_root_false += 1
                 return max(visit(start + i, end - n + 1 + i, "aba_row") for i in range(n))
             right = start + ((end - start) // n + 2) // 2 * n
             return max(visit(start, right - n, "aba_refinement"), visit(right, end, "aba_refinement"))
@@ -98,14 +119,27 @@ def agreement_metrics(stats, protocol, n, rounds, node_details, *, allow_legacy=
         positive = 0
         for start in range(0, n * rounds, width):
             end = start + width - 1
-            root = records[start, end]
-            positive += root[1] == "1"
-            sample("aba_batch", root[2], visit(start, end, "aba_root"))
+            root = records.get((start, end))
+            positive += bool(root and root[1] == "1")
+            proposal = root[2] if root else None
+            sample("aba_batch", proposal, visit(start, end, "aba_root"))
+        expected_rows = n * observed_root_false
+        expected_refs = (
+            by_level["aba_refinement"]
+            + skipped_total["aba_refinement"]
+            - 2 * (skipped_internal["aba_row"] + skipped_internal["aba_refinement"])
+        )
         require(
-            not records and positive == events["root_true"] and rounds // ell - positive == events["root_false"]
-            and by_level["aba_row"] == events["row_aba"] and by_level["aba_refinement"] == events["refinement_aba"],
+            not records
+            and positive == events["root_true"]
+            and observed_root_false == events["root_false"]
+            and events["row_aba"] == expected_rows
+            and events["refinement_aba"] == expected_refs,
             f"{path}: ABA counts differ from diagnostics",
         )
+        if reference is None:
+            reference = canonical
+        require(reference == canonical, f"{path}: replicas disagree on decision ranges, bits or payload counts")
 
     require(reference, "missing agreement instances")
     metrics = {"aba_instances" if aba else "mvba_instances": len(reference)}

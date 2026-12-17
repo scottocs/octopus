@@ -56,6 +56,13 @@ type Node struct {
 	producerSpace              uint64                       // window in columns beyond the delivered prefix
 	producerBroadcastCurHeight uint64                       // the current height up to which producer will broadcast blocks
 	producerBroadcastLimit     uint64                       // exclusive upper bound, advanced only by fully delivered columns
+	payloadRetention           uint64                       // committed columns whose payloads stay resident in RAM
+	payloadArchiveFloor        uint64                       // lowest committed column not yet scheduled for spillover
+	archiveMu                  sync.Mutex                   // guards payloadArchiveDir, archiveClosed, and archiveWG.Add
+	archiveIOMu                sync.Mutex                   // serializes atomic archive writes in payloadArchiveDir
+	archiveWG                  sync.WaitGroup               // tracks active background spillover goroutines
+	payloadArchiveDir          string                       // lazily created TMPDIR directory for spilled payloads
+	archiveClosed              bool                         // set by CloseArchive
 	pullRecoveries             map[uint64]chan struct{}     // cancel once a lookup succeeds or becomes obsolete
 	certWaiters                map[uint64]map[string]bool   // peers whose certificate requests arrived early
 
@@ -141,6 +148,7 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 	n.blockSend = make(map[uint64]map[uint64]bool)
 	n.roundNumber = uint64(conf.Round)
 	n.producerSpace = producerSpace
+	n.payloadRetention = max(uint64(8), 2*n.producerSpace)
 	n.producerBroadcastCurHeight = 0
 	n.producerBroadcastLimit = min(n.producerSpace, n.producerEnd())
 	n.pullRecoveries = make(map[uint64]chan struct{})

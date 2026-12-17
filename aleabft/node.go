@@ -38,10 +38,12 @@ type Node struct {
 	queueReady chan struct{}
 	stopCh     chan struct{}
 
-	recoveryLock      sync.RWMutex
-	recovery          map[string]FillerMsg
-	recoveryFloor     map[uint64]uint64
-	recoveryRetention uint64
+	recoveryLock       sync.RWMutex
+	recovery           map[string]FillerMsg
+	recoveryFloor      map[uint64]uint64
+	recoveryRetention  uint64
+	recoveryArchiveMu  sync.Mutex
+	recoveryArchiveDir string
 
 	// broadcastWait notifies BroadcastLoop when there's space in queues
 	broadcastWait chan struct{}
@@ -107,8 +109,8 @@ func NewNode(conf *config.Config) *Node {
 
 func calculateRecoveryRetention(queueSize, rounds uint64) uint64 {
 	retention := 2 * queueSize
-	if retention < 64 {
-		retention = 64
+	if retention < 8 {
+		retention = 8
 	}
 	if rounds > 0 && retention > rounds {
 		retention = rounds
@@ -319,6 +321,10 @@ func (n *Node) rememberRecoveryProof(proposerID, slot uint64, finalSig []byte) {
 func (n *Node) rememberDeliveredRecovery(proposerID, slot uint64, value []byte) {
 	key := n.recoveryKey(proposerID, slot)
 	n.recoveryLock.Lock()
+	if slot < n.recoveryFloor[proposerID] {
+		n.recoveryLock.Unlock()
+		return
+	}
 	if n.recovery == nil {
 		n.recovery = make(map[string]FillerMsg)
 	}
@@ -336,15 +342,32 @@ func (n *Node) pruneRecovery(proposerID, head uint64) {
 		return
 	}
 	cutoff := head - n.recoveryRetention
+	n.recoveryLock.RLock()
+	floor := n.recoveryFloor[proposerID]
+	var toArchive []FillerMsg
+	for slot := floor; slot < cutoff; slot++ {
+		if filler, ok := n.recovery[n.recoveryKey(proposerID, slot)]; ok && len(filler.Value) > 0 {
+			toArchive = append(toArchive, filler)
+		}
+	}
+	n.recoveryLock.RUnlock()
+
+	for _, filler := range toArchive {
+		if err := n.storeArchivedRecovery(filler); err != nil && n.Logger != nil {
+			n.Logger.Error("cannot archive recovery entry", "proposerID", filler.ProposerID, "slot", filler.Slot, "error", err)
+		}
+	}
+
 	n.recoveryLock.Lock()
 	if n.recoveryFloor == nil {
 		n.recoveryFloor = make(map[uint64]uint64)
 	}
-	floor := n.recoveryFloor[proposerID]
-	for slot := floor; slot < cutoff; slot++ {
+	for slot := n.recoveryFloor[proposerID]; slot < cutoff; slot++ {
 		delete(n.recovery, n.recoveryKey(proposerID, slot))
 	}
-	n.recoveryFloor[proposerID] = cutoff
+	if cutoff > n.recoveryFloor[proposerID] {
+		n.recoveryFloor[proposerID] = cutoff
+	}
 	n.recoveryLock.Unlock()
 }
 

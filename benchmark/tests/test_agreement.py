@@ -36,6 +36,27 @@ def test_batch_uses_last_terminal_decision_including_dummy(tmp_path):
         agreement_metrics(tmp_path, "octopus", 4, 2, {0: detail})
 
 
+def test_octopus_allows_inferred_zero_parent_when_children_decided(tmp_path):
+    full = [
+        ("aba_root", 0, 7, 0, "", 1, 4),
+        ("aba_row", 3, 7, 0, "", 4, 7),
+        ("aba_refinement", 3, 3, 1, "", None, 8),
+        ("aba_refinement", 7, 7, 0, "", None, 12),
+        *(("aba_row", i, i + 4, 1, "", 4, 9) for i in range(3)),
+    ]
+    # Node 1 resolved both refinement singletons via peers' FINISH quorums
+    # before its local aba_row (3, 7) finished, so it never started the 2 children.
+    without_parent = [r for r in full if (r[0], r[1], r[2]) != ("aba_row", 3, 7)]
+    write_rows(tmp_path, 0, full)
+    write_rows(tmp_path, 1, without_parent)
+    d0 = dict(agreement_instances=7, ell=2, order=[{"id": i} for i in range(7)],
+              events=dict(root_true=0, root_false=1, row_aba=4, refinement_aba=2))
+    d1 = dict(agreement_instances=6, ell=2, order=[{"id": i} for i in range(7)],
+              events=dict(root_true=0, root_false=1, row_aba=4, refinement_aba=0))
+    r = agreement_metrics(tmp_path, "octopus", 4, 2, {0: d0, 1: d1})
+    assert r["aba_instances"] == 7 and r["fast_path_rate"] == 0 and r["aba_per_column"] == 3.5
+
+
 def test_mvba_uses_one_sample_per_proposal_and_skips_remote_only(tmp_path):
     details = {i: dict(agreement_instances=2, order=[{"id": j} for j in range(5)]) for i in [1, 3]}
     for i in details:

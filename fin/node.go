@@ -127,6 +127,11 @@ func (n *Node) tick() {
 			n.CommitBlock(s.payload[uint64(p)], s.certified[uint64(p)], s.agreement, "acs")
 		}
 	}
+	for _, blk := range s.payload {
+		if blk != nil {
+			blk.Transactions = nil
+		}
+	}
 	n.Count("acs_epochs", 1)
 	n.raba.Release(id)
 	// Keep serving older RBC/WRBC instances: a fast quorum may finish an epoch

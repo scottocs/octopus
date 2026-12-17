@@ -146,8 +146,12 @@ func (n *Node) onFillGap(msg FillGapMsg) {
 	key := n.recoveryKey(msg.ProposerID, msg.Slot)
 	n.recoveryLock.RLock()
 	filler, ok := n.recovery[key]
+	floor := n.recoveryFloor[msg.ProposerID]
 	n.recoveryLock.RUnlock()
 
+	if !ok && msg.Slot < floor {
+		filler, ok = n.loadArchivedRecovery(msg.ProposerID, msg.Slot)
+	}
 	if !ok {
 		return
 	}

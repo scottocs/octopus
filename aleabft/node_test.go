@@ -1,6 +1,7 @@
 package aleabft
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"slices"
 	"strconv"
@@ -262,8 +263,13 @@ func TestRecoveryCacheRetainsOnlyBoundedDeliveredWindow(t *testing.T) {
 		recoveryFloor:     make(map[uint64]uint64),
 		recoveryRetention: 2,
 	}
+	defer node.CloseArchive()
+	if got := calculateRecoveryRetention(1, 120); got != 8 {
+		t.Fatalf("calculateRecoveryRetention(1, 120) = %d, want 8", got)
+	}
 	payload := make([]byte, 1024*1024)
 	for slot := uint64(0); slot < 5; slot++ {
+		payload[0] = byte(slot + 1)
 		node.rememberRecoveryProof(0, slot, []byte("proof"))
 		if got := len(node.recovery[node.recoveryKey(0, slot)].Value); got != 0 {
 			t.Fatalf("pending slot %d duplicated %d payload bytes in recovery", slot, got)
@@ -275,6 +281,10 @@ func TestRecoveryCacheRetainsOnlyBoundedDeliveredWindow(t *testing.T) {
 	for slot := uint64(0); slot < 3; slot++ {
 		if _, ok := node.recovery[node.recoveryKey(0, slot)]; ok {
 			t.Fatalf("slot %d survived recovery cutoff", slot)
+		}
+		archived, ok := node.loadArchivedRecovery(0, slot)
+		if !ok || len(archived.Value) != len(payload) || archived.Value[0] != byte(slot+1) || !bytes.Equal(archived.FinalSig, []byte("proof")) {
+			t.Fatalf("slot %d missing or corrupted in recovery archive", slot)
 		}
 	}
 	for slot := uint64(3); slot < 5; slot++ {

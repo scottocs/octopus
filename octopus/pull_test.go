@@ -162,3 +162,69 @@ func TestMissingTransactionArrayRejectedBeforeVote(t *testing.T) {
 		t.Fatal("a certificate-only placeholder is not a valid CBC proposal")
 	}
 }
+
+func TestPullServesArchivedPayloadAfterRetentionCutoff(t *testing.T) {
+	n := newRowConsensusTestNode(4, 1)
+	defer n.CloseArchive()
+	n.Name = "node0"
+	n.roundNumber = 4
+	n.payloadRetention = 2
+	n.TxSize = 32
+	n.BatchSize = 2
+
+	wantRaw := make(map[uint64][]byte)
+	wantHash := make(map[uint64][]byte)
+	for epoch := uint64(0); epoch < 4; epoch++ {
+		for proposer := uint64(0); proposer < 4; proposer++ {
+			blk := &Block{
+				Proposer:     n.ClusterName[proposer],
+				ProposerID:   proposer,
+				Epoch:        epoch,
+				Timestamp:    int64(epoch*10 + proposer + 1),
+				Transactions: [][]byte{[]byte("tx-a"), []byte("tx-b")},
+			}
+			raw, err := encodeProposal(blk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hash := utils.GenMsgHashSum(raw)
+			sn := epoch*4 + proposer
+			wantRaw[sn] = raw
+			wantHash[sn] = hash
+			n.onCBCDelivered(cbc.Decision{
+				Proposer: n.ClusterName[proposer],
+				DataSN:   sn,
+				Data:     raw,
+				DataHash: hash,
+				FinalSig: []byte{1},
+			})
+			n.onABADecided(aba.Decision{Start: sn, End: sn, Value: true})
+		}
+	}
+	n.FlushArchive()
+
+	n.Lock.RLock()
+	for epoch := uint64(0); epoch < 2; epoch++ {
+		if n.ledger.Blocks[epoch][0].Transactions != nil {
+			n.Lock.RUnlock()
+			t.Fatalf("epoch %d payload was not evicted from memory", epoch)
+		}
+	}
+	for epoch := uint64(2); epoch < 4; epoch++ {
+		if len(n.ledger.Blocks[epoch][0].Transactions) != 2 {
+			n.Lock.RUnlock()
+			t.Fatalf("epoch %d payload should remain resident in memory", epoch)
+		}
+	}
+	n.Lock.RUnlock()
+
+	reply := n.pullReply(&PullRequestMsg{Sender: "node1", Epoch: 0, ProposerID: 2, DataHash: wantHash[2]})
+	if reply == nil || !bytes.Equal(reply.BlockData, wantRaw[2]) {
+		t.Fatal("pullReply failed to serve archived committed payload")
+	}
+	badHash := bytes.Clone(wantHash[2])
+	badHash[0] ^= 0xff
+	if bad := n.pullReply(&PullRequestMsg{Sender: "node1", Epoch: 0, ProposerID: 2, DataHash: badHash}); bad != nil {
+		t.Fatal("pullReply served archived payload for mismatched digest")
+	}
+}

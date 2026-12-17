@@ -884,11 +884,13 @@ func (n *Node) advanceViewLocked() {
 		return
 	}
 
-	// Retain decided values and proofs for late requesters throughout the run.
+	// Retain decided values and proofs for late requesters throughout the run;
+	// spill older committed payloads to TMPDIR to keep resident memory bounded.
 	n.ledger.H = n.consumerView / nodeNum
 	admitted := min(n.ledger.H+n.producerSpace, n.producerEnd())
 	if admitted > n.producerBroadcastLimit {
 		n.producerBroadcastLimit = admitted
 	}
+	n.schedulePayloadArchiveLocked()
 	n.Logger.Debug("advanced consumer view", "from", oldView, "to", n.consumerView)
 }
