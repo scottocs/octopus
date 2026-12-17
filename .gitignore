@@ -14,6 +14,8 @@ go.work.sum
 octopus-node
 
 # Local settings and output
+/AGENT.md
+/DEPLOYMENT.md
 .env
 .DS_Store
 /.idea/
