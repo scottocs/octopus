@@ -73,6 +73,7 @@ type Runtime struct {
 	Events      map[string]int64
 	Order       []Commit
 	finished    bool
+	lastDone    time.Time
 	stop        chan struct{}
 	stopOnce    sync.Once
 	measured    map[string]bool
@@ -88,7 +89,7 @@ func New(conf *config.Config, protocol string) *Runtime {
 	r := &Runtime{BaseNode: b, Conf: conf, Protocol: protocol, In: make(chan Message, 8192), Finished: make(chan bool, 1), stats: base.NewStatistics(), writers: map[string]chan outbound{}, coins: map[string]*coinState{}, committed: map[uint64]bool{}, Events: map[string]int64{}, stop: make(chan struct{})}
 	r.control = control.New(b, protocol, b.ReflectedTypesMap, func(tag uint8, value interface{}) bool {
 		m, ok := value.(Message)
-		return tag == WireTag && ok && (m.Kind == "coin" || m.Kind == "raba" || m.Kind == "tcv" || m.Kind == "align")
+		return tag == WireTag && ok && (m.Kind == "coin" || m.Kind == "raba" || m.Kind == "tcv" || m.Kind == "align" || m.Kind == "measured-done")
 	})
 	r.measured = map[string]bool{}
 	r.barrier = make(chan struct{})
@@ -171,10 +172,7 @@ func (r *Runtime) Start(handle func(Message), tick func(), begin func()) {
 				return
 			case m := <-r.In:
 				if m.Kind == "measured-done" {
-					r.measured[m.Sender] = true
-					if len(r.measured) >= r.ActiveNodeCount() {
-						r.barrierOnce.Do(func() { close(r.barrier) })
-					}
+					r.recordMeasured(m.Sender)
 				} else if m.Kind == "coin" {
 					r.handleCoin(m)
 				} else {
@@ -182,6 +180,10 @@ func (r *Runtime) Start(handle func(Message), tick func(), begin func()) {
 				}
 				tick()
 			case <-timer.C:
+				if r.finished && !r.AllMeasured() && time.Since(r.lastDone) >= 500*time.Millisecond {
+					r.lastDone = time.Now()
+					r.Broadcast(Message{Kind: "measured-done"})
+				}
 				tick()
 			}
 		}
@@ -202,7 +204,7 @@ func (r *Runtime) Send(to string, m Message) {
 }
 func (r *Runtime) Broadcast(m Message) {
 	m.Sender = r.Name
-	if m.Kind == "coin" || m.Kind == "raba" || m.Kind == "tcv" || m.Kind == "align" {
+	if m.Kind == "coin" || m.Kind == "raba" || m.Kind == "tcv" || m.Kind == "align" || m.Kind == "measured-done" {
 		if err := r.control.Broadcast(WireTag, m); err != nil {
 			r.Count("send_errors", 1)
 		}
@@ -370,11 +372,20 @@ func (r *Runtime) CommitBlock(b *base.Block, certified, agreement int64, kind st
 	r.Events["committed."+kind]++
 	r.mu.Unlock()
 }
+func (r *Runtime) recordMeasured(sender string) {
+	r.measured[sender] = true
+	if len(r.measured) >= r.ActiveNodeCount() {
+		r.barrierOnce.Do(func() { close(r.barrier) })
+	}
+}
+
 func (r *Runtime) Complete() {
 	if r.finished {
 		return
 	}
 	r.finished = true
+	r.lastDone = time.Now()
+	r.recordMeasured(r.Name)
 	r.Broadcast(Message{Kind: "measured-done"})
 	r.BaseNode.CalculateAndLogStatistics(r.stats, r.BatchSize, uint64(r.Conf.Round), r.Finished)
 }
