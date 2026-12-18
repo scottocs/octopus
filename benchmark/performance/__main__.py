@@ -3,7 +3,7 @@ from pathlib import Path
 
 from benchmark.config import DEFAULT_OCTOPUS_WIDTH, DEFAULT_OCTOPUS_WINDOW
 
-from .plan import BATCHES, PROTOCOLS, SENSITIVITY_WINDOWS, SIZES, STUDIES, build_plan, write_json
+from .plan import BATCHES, OPTIONAL_STUDIES, PROTOCOLS, SENSITIVITY_WINDOWS, SIZES, STUDIES, build_plan, write_json
 from .report import report
 from .runner import run
 
@@ -13,7 +13,7 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("plan")
     p.add_argument("--out", required=True, type=Path)
-    p.add_argument("--studies", nargs="+", choices=STUDIES, default=STUDIES)
+    p.add_argument("--studies", nargs="+", choices=STUDIES + OPTIONAL_STUDIES, default=STUDIES)
     p.add_argument("--nodes", nargs="+", type=int, choices=SIZES, default=SIZES)
     p.add_argument("--protocols", nargs="+", choices=PROTOCOLS, default=PROTOCOLS)
     p.add_argument("--reps", type=int, default=3)

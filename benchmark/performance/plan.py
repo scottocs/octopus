@@ -14,6 +14,7 @@ SIZES = (4, 8, 16, 32, 64)
 BATCHES = (200, 600, 1000, 1400, 1800, 2200)
 SENSITIVITY_WINDOWS = (4, 8, 12)
 STUDIES = ("batch", "scale", "faults", "sensitivity", "ablation")
+OPTIONAL_STUDIES = ("batch_fmax",)
 FAULTS = {16: range(6), 32: (0, 1, 2, 4, 6, 8, 10)}
 
 
@@ -66,6 +67,7 @@ def build_plan(
         if n <= 32:
             for b in batches:
                 add("batch", n, 0, b)
+                add("batch_fmax", n, f, b)
             for s, width, space in product((0, f), (1, 2, 3), sensitivity_windows):
                 add("sensitivity", n, s, 1000, width, space)
         for s in (0, 1, f):
@@ -83,7 +85,7 @@ def build_plan(
 
         def position(k, order=order):
             n, s, b, p, params = k
-            extra = not (points[k] & {"batch", "scale", "faults"})
+            extra = not (points[k] & {"batch", "batch_fmax", "scale", "faults"})
             return n, s, b, extra, order.index(p), params
 
         for key in sorted(points, key=position):
