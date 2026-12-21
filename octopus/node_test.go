@@ -132,6 +132,9 @@ func newRowConsensusTestNode(nodeNum, rowThreshold int) *Node {
 		ledger:          base.NewCommonLedger(),
 		pendingBlocks:   make(map[uint64]map[uint64]*Block),
 		rqcDigests:      make(map[uint64][]byte),
+		decodedVALs:     make(map[uint64]decodedVAL),
+		payloads:        make(map[uint64]verifiedPayload),
+		rqcByColumn:     make(map[uint64]*columnRQCs),
 		resolvedBlocks:  make(map[uint64]uint8),
 		producerSpace:   uint64(rowThreshold + 1),
 
@@ -144,6 +147,9 @@ func newRowConsensusTestNode(nodeNum, rowThreshold int) *Node {
 func addTestRQC(node *Node, epoch, proposerID uint64) {
 	if node.pendingBlocks[epoch] == nil {
 		node.pendingBlocks[epoch] = make(map[uint64]*Block)
+	}
+	if !hasRQCCertificate(node.pendingBlocks[epoch][proposerID]) {
+		node.countNewRQCLocked(epoch, true)
 	}
 	node.pendingBlocks[epoch][proposerID] = &Block{
 		ProposerID:   proposerID,

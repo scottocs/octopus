@@ -16,11 +16,9 @@ import (
 	"octopus/common/base"
 	"octopus/common/utils"
 	"octopus/sign"
-
-	"go.dedis.ch/kyber/v3/pairing/bn256"
 )
 
-var canonicalElectionProofLen = bn256.NewSuite().G1().PointLen()
+var canonicalElectionProofLen = sign.ThresholdSignatureSize()
 
 type agreementEvent struct {
 	epoch, view uint64

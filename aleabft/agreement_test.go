@@ -145,7 +145,7 @@ func TestMissingHeadRequiresCertifiedPayload(t *testing.T) {
 	if !r.gapRequested || a.current != 0 || len(n.delivered) != 0 || a.rounds[1].core != nil {
 		t.Fatal("missing head must block delivery and promotion")
 	}
-	data, err := utils.Encode(&base.Block{Proposer: "node0", Timestamp: 1, Transactions: [][]byte{[]byte("tx")}})
+	data, err := proposalCodec.Encode(&base.Block{Proposer: "node0", Timestamp: 1, Transactions: [][]byte{[]byte("tx")}})
 	if err != nil {
 		t.Fatal(err)
 	}

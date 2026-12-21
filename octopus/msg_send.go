@@ -98,6 +98,9 @@ func (n *Node) broadcastBlock(k uint64, i uint64) {
 
 	// The local VAL stays in CBC until its digest is certified, just like a remote VAL.
 	n.stats.SetBroadcastStartTime(dataSN, block.Timestamp)
+	n.Lock.Lock()
+	n.rememberVALLocked(dataSN, block, data)
+	n.Lock.Unlock()
 
 	if err = n.broadcastOctopusVAL(cbcInst, k, dataSN, data); err != nil {
 		n.Logger.Error("fail to broadcast VALMsg for block", "k", k, "i", i, "error", err)

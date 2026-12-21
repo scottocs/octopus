@@ -2,54 +2,101 @@ package octopus
 
 import (
 	"bytes"
-	"errors"
+	"encoding/binary"
 
-	"github.com/hashicorp/go-msgpack/codec"
+	"octopus/common/base"
 )
 
-var proposalCodecMagic = [...]byte{'O', 'C', 'P', 1}
+var proposalCodec = base.ProposalCodec{'O', 'C', 'P', 1}
 
-func newProposalCodecHandle() *codec.MsgpackHandle {
-	handle := &codec.MsgpackHandle{}
-	// A fixed-order array is both smaller and deterministic. Determinism matters
-	// because CBC certificates bind the encoded bytes, not the decoded Block.
-	handle.StructToArray = true
-	return handle
-}
-
-// encodeProposal uses a compact, versioned binary representation for Octopus
-// payloads. CBC treats the result as opaque bytes, so this changes neither the
-// CBC primitive nor the wire representation used by other protocols.
 func encodeProposal(block *Block) ([]byte, error) {
-	if block == nil {
-		return nil, errors.New("nil block")
-	}
-
-	var payload bytes.Buffer
-	payload.Grow(len(proposalCodecMagic) + len(block.Transactions)*3)
-	payload.Write(proposalCodecMagic[:])
-	enc := codec.NewEncoder(&payload, newProposalCodecHandle())
-	if err := enc.Encode(block); err != nil {
-		return nil, err
-	}
-	return payload.Bytes(), nil
+	return proposalCodec.Encode(block)
 }
 
 func decodeProposal(data []byte, block *Block) error {
-	if block == nil {
-		return errors.New("nil block destination")
+	return proposalCodec.Decode(data, block)
+}
+
+// proposalView borrows the transaction bytes of an immutable OCP v1 VAL.
+// Only the canonical MessagePack array and raw string forms used by the
+// encoder qualify. All other encodings go through the general decoder.
+// The ordinary codec verifies every non-transaction field on a small copy
+// with an empty transaction array, including the normalized proof fields.
+func proposalView(raw []byte) (Block, bool) {
+	const prefixLen = len(proposalCodec)
+	if len(raw) < prefixLen+3 || !bytes.Equal(raw[:prefixLen], proposalCodec[:]) ||
+		raw[prefixLen] != 0x9a || raw[prefixLen+1]&0xe0 != 0xa0 { // array(10), fixstr proposer
+		return Block{}, false
 	}
-	if len(data) < len(proposalCodecMagic) || !bytes.Equal(data[:len(proposalCodecMagic)], proposalCodecMagic[:]) {
-		return errors.New("unsupported Octopus proposal encoding")
+	start := prefixLen + 2 + int(raw[prefixLen+1]&31)
+	if start >= len(raw) {
+		return Block{}, false
 	}
-	dec := codec.NewDecoder(bytes.NewReader(data[len(proposalCodecMagic):]), newProposalCodecHandle())
-	if err := dec.Decode(block); err != nil {
-		return err
+	pos := start + 1
+	var count int
+	list := raw[start]
+	switch {
+	case list&0xf0 == 0x90: // fixarray
+		count = int(list & 15)
+	case list == 0xdc && len(raw)-pos >= 2: // array16
+		count = int(binary.BigEndian.Uint16(raw[pos:]))
+		if count < 16 {
+			return Block{}, false
+		}
+		pos += 2
+	default:
+		return Block{}, false
 	}
-	// Check before voting as well as on recovery. A valid empty block
-	// encodes an empty array, while nil is reserved for missing data.
-	if block.Transactions == nil {
-		return errors.New("missing Octopus transaction array")
+	if count > (len(raw)-pos)/2 {
+		return Block{}, false
 	}
-	return nil
+	txs := make([][]byte, count)
+	for i := range txs {
+		if pos >= len(raw) {
+			return Block{}, false
+		}
+		tag := raw[pos]
+		pos++
+		var size int
+		switch {
+		case tag&0xe0 == 0xa0: // fixstr
+			size = int(tag & 31)
+			// Let the general codec handle empty vs nil.
+			if size == 0 {
+				return Block{}, false
+			}
+		case tag == 0xda && len(raw)-pos >= 2: // str16 (WriteExt is disabled)
+			size = int(binary.BigEndian.Uint16(raw[pos:]))
+			if size < 32 {
+				return Block{}, false
+			}
+			pos += 2
+		default:
+			return Block{}, false
+		}
+		if size > len(raw)-pos {
+			return Block{}, false
+		}
+		end := pos + size
+		txs[i] = raw[pos:end:end]
+		pos = end
+	}
+	// Three integers, status and four nil proof fields fit in 32 bytes.
+	if len(raw)-pos > 32 {
+		return Block{}, false
+	}
+	stub := make([]byte, 0, start+1+len(raw)-pos)
+	stub = append(stub, raw[:start]...)
+	stub = append(stub, 0x90)
+	stub = append(stub, raw[pos:]...)
+	var block Block
+	if decodeProposal(stub, &block) != nil {
+		return Block{}, false
+	}
+	canonical, err := canonicalProposalData(&block)
+	if err != nil || !bytes.Equal(canonical, stub) {
+		return Block{}, false
+	}
+	block.Transactions = txs
+	return block, true
 }

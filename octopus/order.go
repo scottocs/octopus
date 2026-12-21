@@ -20,12 +20,17 @@ type resolutionEntry struct {
 func (n *Node) recordResolutionLocked(id uint64, status uint8, b *Block) {
 	e := resolutionEntry{ID: id, Hash: "dummy", Kind: "dummy"}
 	if status == ResolvedRQC {
-		data, err := canonicalProposalData(b)
-		if err != nil {
-			panic(err)
+		digest := n.payloads[id].orderDigest
+		if len(digest) == 0 {
+			// A directly supplied block has no certified byte image.
+			data, err := canonicalProposalData(b)
+			if err != nil {
+				panic(err)
+			}
+			h := sha256.Sum256(data)
+			digest = h[:]
 		}
-		h := sha256.Sum256(data)
-		e.Hash = hex.EncodeToString(h[:])
+		e.Hash = hex.EncodeToString(digest)
 		e.Kind = "normal"
 	}
 	n.orderedResolutions = append(n.orderedResolutions, e)

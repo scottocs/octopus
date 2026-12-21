@@ -52,7 +52,7 @@ func TestCachedCBCFinalStillDeliversLatePayloadAndRejectsAlteredProof(t *testing
 		t.Fatal("cache accepted different signature")
 	}
 	c.lock.Lock()
-	c.valCache[sn]["node0"] = bytes.Clone(payload)
+	c.valCache[sn]["node0"] = newCachedVAL(payload)
 	c.lock.Unlock()
 	if err := c.HandleCBCFinalMsg(private, final); err != nil {
 		t.Fatal(err)
@@ -71,5 +71,29 @@ func TestCachedCBCFinalStillDeliversLatePayloadAndRejectsAlteredProof(t *testing
 	}
 	if err := c.VerifyCertificate("node0", sn, hash, bad); err == nil {
 		t.Fatal("release made arbitrary PULL proof valid")
+	}
+}
+
+func TestCachedVALIsImmutableAndDigestBound(t *testing.T) {
+	c := NewCBCer("node1", "immutable-node1", "", nil, nil, nil, nil, nil, 1, 4, 3, 0, nil, nil, false)
+	raw := []byte("first")
+	digest := utils.GenMsgHashSum(raw)
+	c.ensureMaps(1, "node1")
+	c.valCache[1]["node1"] = newCachedVAL(raw)
+	raw[0] ^= 1
+	first := c.CachedPayload("node1", 1, digest)
+	if string(first) != "first" {
+		t.Fatal("cache aliases caller bytes")
+	}
+	first[0] ^= 1
+	if string(c.CachedPayload("node1", 1, digest)) != "first" {
+		t.Fatal("returned payload aliases cache")
+	}
+	if c.CachedPayload("node1", 1, utils.GenMsgHashSum(raw)) != nil || c.CachedPayload("node1", 2, digest) != nil || c.CachedPayload("node0", 1, digest) != nil {
+		t.Fatal("cache did not bind payload to digest, proposer and slot")
+	}
+	c.Release(1)
+	if c.CachedPayload("node1", 1, digest) != nil {
+		t.Fatal("released cache survived")
 	}
 }

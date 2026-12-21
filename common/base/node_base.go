@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/go-hclog"
-	"go.dedis.ch/kyber/v3/share"
+	"go.dedis.ch/kyber/v4/share"
 	"octopus/common/quorum"
 	"octopus/common/utils"
 	"octopus/config"

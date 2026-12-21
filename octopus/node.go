@@ -37,6 +37,12 @@ type octopusDiagnostics struct {
 	pullAttempts          atomic.Uint64
 }
 
+// seen includes verified certificates arriving before or after a dummy.
+// pending counts only live certified slots, the predicate for root input 1.
+type columnRQCs struct {
+	seen, pending int
+}
+
 type Node struct {
 	orderedResolutions []resolutionEntry
 	*base.BaseNode     // Embedded base node with common fields
@@ -49,6 +55,9 @@ type Node struct {
 
 	ledger                     *Ledger
 	pendingBlocks              map[uint64]map[uint64]*Block // map from block height k to proposer i to block
+	decodedVALs                map[uint64]decodedVAL        // VAL prevalidation, guarded by Lock
+	payloads                   map[uint64]verifiedPayload   // until dummy or successful archive, guarded by Lock
+	rqcByColumn                map[uint64]*columnRQCs       // guarded by Lock
 	rqcDigests                 map[uint64][]byte            // verified CBC payload hash by dataSN
 	resolvedBlocks             map[uint64]uint8             // decided status by dataSN, pending ordered delivery
 	consumerView               uint64                       // length of the consecutively delivered dataSN prefix
@@ -143,6 +152,9 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 	n.ledger = base.NewCommonLedger()
 	n.pendingBlocks = make(map[uint64]map[uint64]*Block)
 	n.rqcDigests = make(map[uint64][]byte)
+	n.rqcByColumn = make(map[uint64]*columnRQCs)
+	n.decodedVALs = make(map[uint64]decodedVAL)
+	n.payloads = make(map[uint64]verifiedPayload)
 	n.resolvedBlocks = make(map[uint64]uint8)
 	n.consumerView = 0
 	n.blockSend = make(map[uint64]map[uint64]bool)

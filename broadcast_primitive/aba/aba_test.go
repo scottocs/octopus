@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"go.dedis.ch/kyber/v3/pairing/bn256"
-	"go.dedis.ch/kyber/v3/sign/tbls"
 	"octopus/broadcast_primitive/utils"
 	"octopus/sign"
 )
@@ -600,7 +598,7 @@ func TestConcurrentCoinShareSignedAndSentOnce(t *testing.T) {
 		t.Fatalf("sent %d shares", len(sent))
 	}
 	digest := utils.ComputeCommonCoinMessage("40|43", 0)
-	if err := tbls.Verify(bn256.NewSuite(), pub, digest, sent[0].PartialSig); err != nil {
+	if ok, err := sign.VerifyTSPartial(pub, 0, digest, sent[0].PartialSig); err != nil || !ok {
 		t.Fatal(err)
 	}
 	a.ReleaseInstance(id.Start, id.End)

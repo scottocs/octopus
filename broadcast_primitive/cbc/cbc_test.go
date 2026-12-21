@@ -290,7 +290,7 @@ func TestCBCReleaseDropsStateAndRejectsLateMessages(t *testing.T) {
 	c.ensureMaps(dataSN, "node0")
 	c.echoSigs[dataSN]["node0"] = [][]byte{{1, 2, 3}}
 	c.echoFromSender[dataSN]["node0"]["node1"] = true
-	c.valCache[dataSN]["node0"] = []byte("payload")
+	c.valCache[dataSN]["node0"] = newCachedVAL([]byte("payload"))
 	c.finalSent[dataSN]["node0"] = true
 	c.certified[dataSN]["node0"] = true
 	c.delivered[dataSN]["node0"] = true
@@ -386,7 +386,7 @@ func TestCBCFinalEmitsCertificateBeforeMatchingPayload(t *testing.T) {
 
 	c.lock.Lock()
 	c.ensureMaps(dataSN, "node0")
-	c.valCache[dataSN]["node0"] = payload
+	c.valCache[dataSN]["node0"] = newCachedVAL(payload)
 	c.lock.Unlock()
 	if err := c.HandleCBCFinalMsg(nil, final); err != nil {
 		t.Fatalf("handle FINAL after VAL: %v", err)

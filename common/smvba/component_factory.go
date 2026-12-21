@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"sync"
 
-	"go.dedis.ch/kyber/v3/share"
+	"go.dedis.ch/kyber/v4/share"
 
 	"octopus/broadcast_primitive/le"
 	"octopus/broadcast_primitive/pb"

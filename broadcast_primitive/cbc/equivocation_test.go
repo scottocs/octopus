@@ -37,7 +37,7 @@ func TestCBCRejectsConflictingValuesBeforeSigning(t *testing.T) {
 			}()
 		}
 		wg.Wait()
-		if !bytes.Equal(c.valCache[0]["node0"], a.Data) {
+		if !bytes.Equal(c.valCache[0]["node0"].data, a.Data) {
 			t.Fatal("conflict replaced first value")
 		}
 	}

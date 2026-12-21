@@ -12,7 +12,7 @@ import (
 	"strings"
 
 	"github.com/spf13/viper"
-	"go.dedis.ch/kyber/v3/share"
+	"go.dedis.ch/kyber/v4/share"
 	"octopus/sign"
 )
 

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"go.dedis.ch/kyber/v3/share"
+	"go.dedis.ch/kyber/v4/share"
 	"octopus/conn"
 	"octopus/sign"
 )

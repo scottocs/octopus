@@ -8,8 +8,8 @@ import (
 	"math/rand"
 	"sync"
 
-	"go.dedis.ch/kyber/v3/share"
-	"go.dedis.ch/kyber/v3/sign/tbls"
+	"go.dedis.ch/kyber/v4/share"
+	"go.dedis.ch/kyber/v4/sign/tbls"
 	"octopus/sign"
 )
 

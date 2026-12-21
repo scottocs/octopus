@@ -13,6 +13,9 @@ import (
 	"octopus/config"
 )
 
+// VCBC, queue entries and FILL-GAP replies use the same certified bytes.
+var proposalCodec = base.ProposalCodec{'A', 'L', 'P', 1}
+
 type Node struct {
 	abaTransport *control.Transport
 	*base.BaseNode
@@ -160,7 +163,7 @@ func (n *Node) BroadcastLoop() {
 
 		dataSN := slot*uint64(n.NodeNum) + n.Index
 		block := n.newBlock(slot)
-		payload, err := utils.Encode(block)
+		payload, err := proposalCodec.Encode(block)
 		if err != nil {
 			n.Logger.Error("failed to encode block", "slot", slot, "error", err)
 			continue
@@ -268,7 +271,7 @@ func (n *Node) startVCBCListener(cbcInst *cbc.ConsistentBroadcaster) {
 // onVCBCDelivered updates queue and recovery cache after a local VCBC delivery.
 func (n *Node) onVCBCDelivered(cbcInst *cbc.ConsistentBroadcaster, decision cbc.Decision) {
 	block := &base.Block{}
-	if err := utils.Decode(decision.Data, block); err != nil {
+	if err := proposalCodec.Decode(decision.Data, block); err != nil {
 		n.Logger.Error("failed to decode VCBC decision", "error", err)
 		return
 	}

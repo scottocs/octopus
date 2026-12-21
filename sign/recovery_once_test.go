@@ -3,10 +3,10 @@ package sign
 import (
 	"bytes"
 	"encoding/binary"
-	"go.dedis.ch/kyber/v3/pairing/bn256"
-	"go.dedis.ch/kyber/v3/sign/tbls"
 	"sync"
 	"testing"
+
+	"go.dedis.ch/kyber/v4/sign/tbls"
 )
 
 func TestRecoveryReusesAdmissionVerification(t *testing.T) {
@@ -23,7 +23,7 @@ func TestRecoveryReusesAdmissionVerification(t *testing.T) {
 	if got := partialPairingChecks.Load() - before; got != 3 {
 		t.Fatalf("admission pairings=%d, want 3", got)
 	}
-	reference, err := tbls.Recover(bn256.NewSuite(), pub, msg, parts, 3, 4)
+	reference, err := tbls.NewThresholdSchemeOnG1(blsSuite).Recover(pub, msg, parts, 3, 4)
 	if err != nil {
 		t.Fatal(err)
 	}

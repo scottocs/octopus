@@ -184,7 +184,7 @@ func (n *Node) onFiller(m FillerMsg) {
 		return
 	}
 	var block base.Block
-	if utils.Decode(m.Value, &block) != nil || block.Proposer != proposer || block.ProposerID != m.ProposerID ||
+	if proposalCodec.Decode(m.Value, &block) != nil || block.Proposer != proposer || block.ProposerID != m.ProposerID ||
 		block.Epoch != m.Slot || block.Timestamp <= 0 || len(block.Transactions) != n.BatchSize {
 		return
 	}

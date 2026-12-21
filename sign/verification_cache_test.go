@@ -8,8 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"go.dedis.ch/kyber/v3/pairing/bn256"
-	"go.dedis.ch/kyber/v3/sign/bls"
+	"go.dedis.ch/kyber/v4/sign/bls"
 )
 
 func TestVerificationCacheConcurrentSuccess(t *testing.T) {
@@ -166,7 +165,7 @@ func BenchmarkThresholdVerification(b *testing.B) {
 	b.Run("raw_pairing", func(b *testing.B) {
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
-			if err := bls.Verify(bn256.NewSuite(), pub.Commit(), msg, sig); err != nil {
+			if err := bls.NewSchemeOnG1(blsSuite).Verify(pub.Commit(), msg, sig); err != nil {
 				b.Fatal(err)
 			}
 		}

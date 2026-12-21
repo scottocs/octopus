@@ -13,7 +13,7 @@ type archiveCandidate struct {
 	height     uint64
 	proposerID uint64
 	digest     []byte
-	snapshot   Block
+	data       []byte
 }
 
 // schedulePayloadArchiveLocked collects committed RQC blocks older than the
@@ -36,14 +36,14 @@ func (n *Node) schedulePayloadArchiveLocked() {
 			}
 			sn := height*nodeNum + proposerID
 			digest := n.rqcDigests[sn]
-			if len(digest) != sha256.Size {
+			if len(digest) != sha256.Size || n.payloads[sn].data == nil {
 				continue
 			}
 			candidates = append(candidates, archiveCandidate{
 				height:     height,
 				proposerID: proposerID,
 				digest:     bytes.Clone(digest),
-				snapshot:   *b,
+				data:       n.payloads[sn].data,
 			})
 		}
 	}
@@ -66,14 +66,7 @@ func (n *Node) schedulePayloadArchiveLocked() {
 func (n *Node) archiveCommittedPayloads(candidates []archiveCandidate) {
 	defer n.archiveWG.Done()
 	for _, c := range candidates {
-		data, err := canonicalProposalData(&c.snapshot)
-		if err != nil {
-			if n.Logger != nil {
-				n.Logger.Error("cannot encode committed payload for archive", "height", c.height, "proposerID", c.proposerID, "error", err)
-			}
-			continue
-		}
-		if err := n.storeArchivedPayload(c.digest, data); err != nil {
+		if err := n.storeArchivedPayload(c.digest, c.data); err != nil {
 			if !errors.Is(err, os.ErrClosed) && n.Logger != nil {
 				n.Logger.Error("cannot archive committed payload", "height", c.height, "proposerID", c.proposerID, "error", err)
 			}
@@ -82,6 +75,7 @@ func (n *Node) archiveCommittedPayloads(candidates []archiveCandidate) {
 		n.Lock.Lock()
 		if cur := n.ledger.Blocks[c.height][c.proposerID]; cur != nil && cur.BlockStatus == ResolvedRQC {
 			cur.Transactions = nil
+			delete(n.payloads, c.height*uint64(n.NodeNum)+c.proposerID)
 		}
 		n.Lock.Unlock()
 	}

@@ -41,7 +41,7 @@ func TestCBCReceiverDoesNotRelayFINAL(t *testing.T) {
 			privateKey, _ := sign.GenED25519Keys()
 			if withPayload {
 				c.ensureMaps(0, "node0")
-				c.valCache[0]["node0"] = bytes.Clone(data)
+				c.valCache[0]["node0"] = newCachedVAL(data)
 			}
 			if err := c.HandleCBCFinalMsg(privateKey, msg); err != nil {
 				t.Fatal(err)
@@ -118,7 +118,7 @@ func TestCBCNoRelayAllowsPayloadAfterCertificate(t *testing.T) {
 	<-c.ReturnCertificateChan()
 	// Model the matching proposal reaching the cache after the certificate.
 	c.lock.Lock()
-	c.valCache[0]["node0"] = bytes.Clone(data)
+	c.valCache[0]["node0"] = newCachedVAL(data)
 	c.lock.Unlock()
 	if err := c.HandleCBCFinalMsg(privateKey, msg); err != nil {
 		t.Fatal(err)

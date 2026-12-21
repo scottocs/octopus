@@ -2,10 +2,9 @@ package sign
 
 import (
 	"fmt"
-	"go.dedis.ch/kyber/v3/pairing/bn256"
-	"go.dedis.ch/kyber/v3/share"
-	"go.dedis.ch/kyber/v3/sign/tbls"
 	"sync/atomic"
+
+	"go.dedis.ch/kyber/v4/share"
 )
 
 var partialVerifications = newVerificationCache(32768)
@@ -21,17 +20,17 @@ func VerifyTSPartial(pub *share.PubPoly, expected int, message, signature []byte
 	if pub == nil || expected < 0 {
 		return false, fmt.Errorf("invalid partial key")
 	}
-	idx, err := tbls.SigShare(signature).Index()
+	idx, err := thresholdScheme.IndexOf(signature)
 	if err != nil || idx != expected {
 		return false, fmt.Errorf("partial signer index mismatch")
 	}
-	encoded, err := pub.Eval(expected).V.MarshalBinary()
+	encoded, err := pub.Eval(uint32(expected)).V.MarshalBinary()
 	if err != nil {
 		return false, err
 	}
 	return partialVerifications.verify(verificationKey(encoded, message, signature), func() (bool, error) {
 		partialPairingChecks.Add(1)
-		if err := tbls.Verify(bn256.NewSuite(), pub, message, signature); err != nil {
+		if err := thresholdScheme.VerifyPartial(pub, message, signature); err != nil {
 			return false, err
 		}
 		return true, nil

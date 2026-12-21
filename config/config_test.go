@@ -1,18 +1,35 @@
 package config
 
 import (
+	"encoding/hex"
 	"fmt"
+	"octopus/sign"
 	"testing"
 
 	"github.com/spf13/viper"
 )
 
 func TestConfigRead(t *testing.T) {
-	config, err := LoadConfig("./config", "config_test")
+	// Generate the fixture's threshold keys with the configured suite.
+	shares, pub := sign.GenTSKeys(3, 4)
+	key, err := sign.EncodeTSPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	share, err := sign.EncodeTSPartialKey(shares[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OCTOPUS_TEST_TSPUBKEY", hex.EncodeToString(key))
+	t.Setenv("OCTOPUS_TEST_TSSHARE", hex.EncodeToString(share))
+	config, err := LoadConfig("octopus_test", "config_test")
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	if !config.TsPublicKey.Equal(pub) || !config.TsPublicKey.Check(config.TsPrivateKey) {
+		t.Fatal("loaded threshold key or share mismatch")
+	}
 	fmt.Println("name:", config.Name)
 	fmt.Println("clusterIndex:", config.ClusterIndex)
 	fmt.Println("clusterPort:", config.ClusterPort)

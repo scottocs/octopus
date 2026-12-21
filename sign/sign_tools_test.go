@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"go.dedis.ch/kyber/v3"
+	"go.dedis.ch/kyber/v4"
 )
 
 // test if keys created twice are the same
@@ -18,7 +18,6 @@ func TestGenED25519KeysDuplicate(t *testing.T) {
 		fmt.Println("keys generated twice are different")
 	}
 }
-
 
 // test aggregate BLS signatures (multiple signers sign the same message)
 func TestBLSAggregateSignatures(t *testing.T) {

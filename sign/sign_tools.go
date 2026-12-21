@@ -13,11 +13,11 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"go.dedis.ch/kyber/v3"
-	"go.dedis.ch/kyber/v3/pairing/bn256"
-	"go.dedis.ch/kyber/v3/share"
-	"go.dedis.ch/kyber/v3/sign/bls"
-	"go.dedis.ch/kyber/v3/sign/tbls"
+	"go.dedis.ch/kyber/v4"
+	"go.dedis.ch/kyber/v4/pairing/bls12381/gnark"
+	"go.dedis.ch/kyber/v4/share"
+	"go.dedis.ch/kyber/v4/sign/bls"
+	"go.dedis.ch/kyber/v4/sign/tbls"
 )
 
 // -----------------------------
@@ -63,53 +63,71 @@ func VerifySignEd25519(publicKey ed25519.PublicKey, data []byte, sig []byte) (bo
 // Aggregate Signature BLS
 // -----------------------------
 
-// GenBLSKeys generates a BLS key pair (private scalar on G2 and public point on G2).
-// The private key is a kyber.Scalar and the public key is a kyber.Point on G2.
+// Curve identifies the suite used for keys, certificates and common coins.
+const Curve = "BLS12-381"
+
+var (
+	blsSuite        = gnark.NewSuite()
+	blsScheme       = bls.NewSchemeOnG1(blsSuite)
+	thresholdScheme = tbls.NewThresholdSchemeOnG1(blsSuite)
+)
+
+// ThresholdSignatureSize returns the encoded size of a recovered signature.
+func ThresholdSignatureSize() int { return blsSuite.G1().PointLen() }
+
+// GenBLSKeys generates a scalar and a G2 public key.
 func GenBLSKeys() (kyber.Scalar, kyber.Point) {
-	suite := bn256.NewSuite()
-	x := suite.G2().Scalar().Pick(suite.RandomStream())
-	X := suite.G2().Point().Mul(x, nil)
-	return x, X
+	return blsScheme.NewKeyPair(blsSuite.RandomStream())
 }
 
-// SignBLS creates a BLS signature on the given message using the private key x.
-// The signature is a point on G1 serialized to bytes.
+// SignBLS returns a compressed G1 signature.
 func SignBLS(x kyber.Scalar, data []byte) ([]byte, error) {
-	suite := bn256.NewSuite()
-	return bls.Sign(suite, x, data)
+	return blsScheme.Sign(x, data)
 }
 
-// VerifyBLS verifies a single BLS signature with the given public key on the message.
+// VerifyBLS verifies a single BLS signature using a G2 key.
 func VerifyBLS(X kyber.Point, data []byte, sig []byte) (bool, error) {
-	suite := bn256.NewSuite()
-	if err := bls.Verify(suite, X, data, sig); err != nil {
+	if X == nil || X.Equal(blsSuite.G2().Point().Null()) || len(sig) != ThresholdSignatureSize() {
+		return false, fmt.Errorf("invalid BLS public key or signature length")
+	}
+	if err := blsScheme.Verify(X, data, sig); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
-// AggregateBLSSignatures aggregates multiple BLS signatures (all on the same message)
-// into a single signature by summing the points on G1.
+// AggregateBLSSignatures sums G1 signatures for the same message.
+// Callers must use trusted keys or separately establish proof of possession.
 func AggregateBLSSignatures(sigs ...[]byte) ([]byte, error) {
-	suite := bn256.NewSuite()
-	return bls.AggregateSignatures(suite, sigs...)
-}
-
-// AggregateBLSPublicKeys aggregates multiple public keys (G2 points) into a single public key
-// for verifying a multisignature on a single message.
-func AggregateBLSPublicKeys(keys ...kyber.Point) kyber.Point {
-	suite := bn256.NewSuite()
-	return bls.AggregatePublicKeys(suite, keys...)
-}
-
-// VerifyBLSAggregate verifies an aggregated signature against an aggregated public key
-// for the case where all signers signed the same message.
-func VerifyBLSAggregate(aggPub kyber.Point, data []byte, aggSig []byte) (bool, error) {
-	suite := bn256.NewSuite()
-	if err := bls.Verify(suite, aggPub, data, aggSig); err != nil {
-		return false, err
+	if len(sigs) == 0 {
+		return nil, fmt.Errorf("no signatures to aggregate")
 	}
-	return true, nil
+	sum := blsSuite.G1().Point().Null()
+	for _, sig := range sigs {
+		if len(sig) != ThresholdSignatureSize() {
+			return nil, fmt.Errorf("invalid BLS signature length")
+		}
+		p := blsSuite.G1().Point()
+		if err := p.UnmarshalBinary(sig); err != nil {
+			return nil, err
+		}
+		sum.Add(sum, p)
+	}
+	return sum.MarshalBinary()
+}
+
+// AggregateBLSPublicKeys adds the registered G2 public keys.
+func AggregateBLSPublicKeys(keys ...kyber.Point) kyber.Point {
+	sum := blsSuite.G2().Point().Null()
+	for _, key := range keys {
+		sum.Add(sum, key)
+	}
+	return sum
+}
+
+// VerifyBLSAggregate verifies a same-message signature for the aggregate key.
+func VerifyBLSAggregate(aggPub kyber.Point, data []byte, aggSig []byte) (bool, error) {
+	return VerifyBLS(aggPub, data, aggSig)
 }
 
 // EncodeBLSPublicKey encodes a G2 public key to bytes.
@@ -119,10 +137,15 @@ func EncodeBLSPublicKey(X kyber.Point) ([]byte, error) {
 
 // DecodeBLSPublicKey decodes bytes into a G2 public key point.
 func DecodeBLSPublicKey(data []byte) (kyber.Point, error) {
-	suite := bn256.NewSuite()
-	X := suite.G2().Point()
+	if len(data) != blsSuite.G2().PointLen() {
+		return nil, fmt.Errorf("invalid BLS public key length")
+	}
+	X := blsSuite.G2().Point()
 	if err := X.UnmarshalBinary(data); err != nil {
 		return nil, err
+	}
+	if X.Equal(blsSuite.G2().Point().Null()) {
+		return nil, fmt.Errorf("invalid identity public key")
 	}
 	return X, nil
 }
@@ -131,23 +154,25 @@ func DecodeBLSPublicKey(data []byte) (kyber.Point, error) {
 // Threshold Signature BLS (t-n)
 // -----------------------------
 
-// GenTSKeys generate private and public keys for threshold signature.
-// @t: the number of threshold (e.g., 2f+1 in BFT).
-// @return: []*share.PriShare includes t private keys, each of which is assigned to a peer.
-// @return: *share.PubPoly is the public key, the same public key is assigned to each peer.
+// GenTSKeys generates n private shares and a public polynomial with threshold t.
+// The threshold signature format encodes each zero-based signer index in two bytes.
 func GenTSKeys(t, n int) ([]*share.PriShare, *share.PubPoly) {
-	suite := bn256.NewSuite()
-	secret := suite.G1().Scalar().Pick(suite.RandomStream())
-	priPoly := share.NewPriPoly(suite.G2(), t, secret, suite.RandomStream())
-	pubPoly := priPoly.Commit(suite.G2().Point().Base())
-	shares := priPoly.Shares(n)
+	if t < 1 || t > n || n > 1<<16 {
+		panic("invalid threshold key parameters")
+	}
+	secret := blsSuite.G2().Scalar().Pick(blsSuite.RandomStream())
+	priPoly := share.NewPriPoly(blsSuite.G2(), uint32(t), secret, blsSuite.RandomStream())
+	pubPoly := priPoly.Commit(blsSuite.G2().Point().Base())
+	shares := priPoly.Shares(uint32(n))
 	return shares, pubPoly
 }
 
 // SignTSPartial generates the partial threshold signature.
 func SignTSPartial(priKey *share.PriShare, data []byte) []byte {
-	suite := bn256.NewSuite()
-	partialSig, err := tbls.Sign(suite, priKey, data)
+	if priKey == nil || priKey.I >= 1<<16 {
+		panic("invalid threshold share index")
+	}
+	partialSig, err := thresholdScheme.Sign(priKey, data)
 	if err != nil {
 		panic(err)
 	}
@@ -170,10 +195,9 @@ func AssembleIntactTSPartial(partialSigs [][]byte, pubPoly *share.PubPoly, data 
 // it would repeat pairings for shares already verified by the protocol.
 // No caller-controlled "already verified" flag can bypass verification.
 func AssembleIntactTSPartialSafe(partialSigs [][]byte, pubPoly *share.PubPoly, data []byte, t, n int) ([]byte, error) {
-	if pubPoly == nil || t <= 0 || n < t || pubPoly.Threshold() != t {
+	if pubPoly == nil || t <= 0 || n < t || n > 1<<16 || pubPoly.Threshold() != int64(t) {
 		return nil, fmt.Errorf("invalid threshold recovery parameters")
 	}
-	suite := bn256.NewSuite()
 	points := make([]*share.PubShare, 0, t)
 	seen := make(map[int]bool, t)
 	for _, raw := range partialSigs {
@@ -194,12 +218,12 @@ func AssembleIntactTSPartialSafe(partialSigs [][]byte, pubPoly *share.PubPoly, d
 		if !ok {
 			return nil, fmt.Errorf("invalid threshold share")
 		}
-		point := suite.G1().Point()
+		point := blsSuite.G1().Point()
 		if err := point.UnmarshalBinary(part.Value()); err != nil {
 			return nil, fmt.Errorf("invalid threshold share point: %w", err)
 		}
 		seen[index] = true
-		points = append(points, &share.PubShare{I: index, V: point})
+		points = append(points, &share.PubShare{I: uint32(index), V: point})
 		if len(points) == t {
 			break
 		}
@@ -207,7 +231,7 @@ func AssembleIntactTSPartialSafe(partialSigs [][]byte, pubPoly *share.PubPoly, d
 	if len(points) < t {
 		return nil, fmt.Errorf("only %d distinct shares, need %d", len(points), t)
 	}
-	point, err := share.RecoverCommit(suite.G1(), points, t, n)
+	point, err := share.RecoverCommit(blsSuite.G1(), points, uint32(t), uint32(n))
 	if err != nil {
 		return nil, fmt.Errorf("threshold interpolation failed: %w", err)
 	}
@@ -229,8 +253,8 @@ func AssembleIntactTSPartialSafe(partialSigs [][]byte, pubPoly *share.PubPoly, d
 
 // VerifyTS verifies the threshold signature.
 func VerifyTS(pubPoly *share.PubPoly, data []byte, intactSig []byte) (bool, error) {
-	if pubPoly == nil {
-		return false, fmt.Errorf("nil threshold public key")
+	if pubPoly == nil || pubPoly.Threshold() < 1 || len(intactSig) != ThresholdSignatureSize() {
+		return false, fmt.Errorf("invalid threshold public key or signature length")
 	}
 	publicKey := pubPoly.Commit()
 	encodedKey, err := publicKey.MarshalBinary()
@@ -239,10 +263,7 @@ func VerifyTS(pubPoly *share.PubPoly, data []byte, intactSig []byte) (bool, erro
 	}
 	key := verificationKey(encodedKey, data, intactSig)
 	return thresholdVerifications.verify(key, func() (bool, error) {
-		if err := bls.Verify(bn256.NewSuite(), publicKey, data, intactSig); err != nil {
-			return false, err
-		}
-		return true, nil
+		return VerifyBLS(publicKey, data, intactSig)
 	})
 }
 
@@ -272,7 +293,8 @@ func decode(s []byte, data interface{}) error {
 // TSPartialMarshalled defines an intermediate type to marshall the partial key,
 // since private share of a threshold signature cannot be encoded as bytes directly.
 type TSPartialMarshalled struct {
-	I      int
+	Curve  string
+	I      uint32
 	Binary []byte
 }
 
@@ -284,6 +306,7 @@ func MarshallTSPartialKey(priShare *share.PriShare) (*TSPartialMarshalled, error
 		return nil, err
 	}
 	return &TSPartialMarshalled{
+		Curve:  Curve,
 		I:      priShare.I,
 		Binary: shareAsBytes,
 	}, nil
@@ -291,14 +314,20 @@ func MarshallTSPartialKey(priShare *share.PriShare) (*TSPartialMarshalled, error
 
 // UnMarshallTSPartialKey unmarshalls the V field in the private share from TSPartialMarshalled.Binary.
 func UnMarshallTSPartialKey(par *TSPartialMarshalled) (*share.PriShare, error) {
-	suite := bn256.NewSuite()
+	if par == nil || par.Curve != Curve || par.I >= 1<<16 || len(par.Binary) != blsSuite.G2().ScalarLen() {
+		return nil, fmt.Errorf("invalid %s share, regenerate node configs", Curve)
+	}
 	shareDecoded := &share.PriShare{
 		I: par.I,
-		V: suite.G2().Scalar(),
+		V: blsSuite.G2().Scalar(),
 	}
 	err := shareDecoded.V.UnmarshalBinary(par.Binary)
 	if err != nil {
 		return nil, err
+	}
+	canonical, err := shareDecoded.V.MarshalBinary()
+	if err != nil || !bytes.Equal(canonical, par.Binary) {
+		return nil, fmt.Errorf("invalid private share encoding")
 	}
 	return shareDecoded, nil
 }
@@ -323,13 +352,13 @@ func DecodeTSPartialKey(data []byte) (*share.PriShare, error) {
 
 // EqualTSPartialKey compares if two private shares equal.
 func EqualTSPartialKey(p1, p2 *share.PriShare) bool {
-	suite := bn256.NewSuite()
-	return p1.I == p2.I && bytes.Equal(p1.Hash(suite), p2.Hash(suite))
+	return p1.I == p2.I && bytes.Equal(p1.Hash(blsSuite), p2.Hash(blsSuite))
 }
 
 // TSPublicMarshalled defines an intermediate type to marshall the public key,
 // since public key of a threshold signature cannot be encoded as bytes directly.
 type TSPublicMarshalled struct {
+	Curve       string
 	BaseBytes   []byte
 	CommitBytes [][]byte
 }
@@ -354,6 +383,7 @@ func MarshallTSPublicKey(pubKey *share.PubPoly) (*TSPublicMarshalled, error) {
 	}
 
 	return &TSPublicMarshalled{
+		Curve:       Curve,
 		BaseBytes:   baseAsBytes,
 		CommitBytes: commitBytes,
 	}, nil
@@ -361,22 +391,23 @@ func MarshallTSPublicKey(pubKey *share.PubPoly) (*TSPublicMarshalled, error) {
 
 // UnMarshallTSPublicKey unmarshalls the public key from TSPublicMarshalled.
 func UnMarshallTSPublicKey(tspm *TSPublicMarshalled) (*share.PubPoly, error) {
-	baseDecoded := bn256.NewSuite().G2().Point()
-	err := baseDecoded.UnmarshalBinary(tspm.BaseBytes)
+	if tspm == nil || tspm.Curve != Curve || len(tspm.CommitBytes) == 0 {
+		return nil, fmt.Errorf("expected %s threshold key, regenerate node configs", Curve)
+	}
+	baseDecoded, err := DecodeBLSPublicKey(tspm.BaseBytes)
 	if err != nil {
 		return nil, err
 	}
 	commitsDecoded := make([]kyber.Point, len(tspm.CommitBytes))
 	for i, cb := range tspm.CommitBytes {
-		tmp := bn256.NewSuite().G2().Point()
-		err = tmp.UnmarshalBinary(cb)
+		tmp, err := DecodeBLSPublicKey(cb)
 		if err != nil {
 			return nil, err
 		}
 		commitsDecoded[i] = tmp
 	}
 
-	return share.NewPubPoly(bn256.NewSuite().G2(), baseDecoded, commitsDecoded), nil
+	return share.NewPubPoly(blsSuite.G2(), baseDecoded, commitsDecoded), nil
 }
 
 // EncodeTSPublicKey encodes the public key of a threshold signature.

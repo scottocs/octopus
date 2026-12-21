@@ -8,7 +8,6 @@ import (
 	"octopus/broadcast_primitive/aba"
 	"octopus/broadcast_primitive/cbc"
 	"octopus/common/base"
-	"octopus/common/utils"
 	"octopus/conn"
 )
 
@@ -89,10 +88,14 @@ func (n *Node) HandleMsgLoop() {
 						if cbcInst.IsReleased(m.DataSN) {
 							return false
 						}
-						block := &Block{}
-						if err := decodeProposal(m.Data, block); err != nil {
-							n.Logger.Error("failed to decode block from VALMsg data", "error", err)
-							return false
+						// The transport allocates a fresh message per VAL. Its
+						// authenticated byte slice remains read-only after dispatch.
+						block, borrowed := proposalView(m.Data)
+						if !borrowed {
+							if err := decodeProposal(m.Data, &block); err != nil {
+								n.Logger.Error("failed to decode block from VALMsg data", "error", err)
+								return false
+							}
 						}
 						proposerID, knownProposer := n.ClusterIndex[block.Proposer]
 						if !knownProposer || block.Epoch != height ||
@@ -104,12 +107,23 @@ func (n *Node) HandleMsgLoop() {
 						}
 						// A VAL alone never satisfies Ready. Even if this position became
 						// dummy, a late correct proposer still needs its READY vote.
-						n.Lock.RLock()
-						if statusMap := n.ledger.BlockStatus[block.Epoch]; statusMap != nil && statusMap[block.ProposerID] == ResolvedRQC {
-							n.Lock.RUnlock()
+						canonical := m.Data
+						if !borrowed {
+							var err error
+							canonical, err = canonicalProposalData(&block)
+							if err != nil {
+								return false
+							}
+						}
+						cacheable := borrowed || bytes.Equal(canonical, m.Data)
+						n.Lock.Lock()
+						defer n.Lock.Unlock()
+						if n.ledger.BlockStatus[block.Epoch][block.ProposerID] == ResolvedRQC {
 							return false
 						}
-						n.Lock.RUnlock()
+						if cacheable {
+							n.rememberVALLocked(m.DataSN, &block, canonical)
+						}
 						return true
 					}
 					handle = func() {
@@ -321,9 +335,11 @@ func (n *Node) installCertificate(cert cbc.Certificate, pulled bool) {
 		return
 	}
 	n.rqcDigests[sn] = bytes.Clone(cert.DataHash)
+	finished := n.finishedLocked(sn, k, i)
+	n.countNewRQCLocked(k, !finished)
 	waiters := n.certWaiters[sn]
 	delete(n.certWaiters, sn)
-	if n.finishedLocked(sn, k, i) {
+	if finished {
 		// A late certificate may still enable the preceding batch. Its
 		// own finalized position must never be reopened.
 		requests := n.lookaheadRequestsLocked(k)
@@ -375,34 +391,6 @@ func (n *Node) tryLateVAL(m *cbc.VALMsg) {
 	}
 }
 
-// Both CBC and PULL must match the locally verified (slot, digest, RQC).
-func (n *Node) installPayload(sn uint64, data, hash []byte, pulled bool) {
-	if len(data) == 0 || !bytes.Equal(utils.GenMsgHashSum(data), hash) {
-		return
-	}
-	k, i := sn/uint64(n.NodeNum), sn%uint64(n.NodeNum)
-	block := &Block{}
-	if err := decodeProposal(data, block); err != nil {
-		return
-	}
-	if owner, ok := n.ClusterIndex[block.Proposer]; !ok || owner != i || block.ProposerID != i || block.Epoch != k {
-		return
-	}
-	n.Lock.Lock()
-	defer n.Lock.Unlock()
-	slot := n.pendingBlocks[k][i]
-	if n.finishedLocked(sn, k, i) || !hasRQCCertificate(slot) || hasRQCPayload(slot) || !bytes.Equal(n.rqcDigests[sn], hash) {
-		return
-	}
-	block.RQC = slot.RQC
-	block.DQC = nil
-	block.BlockStatus = UnresolvedRQC
-	if pulled {
-		n.diagnostics.payloadRecoveries.Add(1)
-	}
-	n.receiveBlockLocked(k, block)
-}
-
 // collectABATriggerRequestsLocked raises BatchReady for a fully certified batch
 // or when the first column immediately following it reaches an RQC quorum.
 func (n *Node) collectABATriggerRequestsLocked(blockEpoch uint64) []abaStartRequest {
@@ -446,16 +434,8 @@ func (n *Node) lookaheadRequestsLocked(blockEpoch uint64) []abaStartRequest {
 
 func (n *Node) lookaheadReadyLocked(start uint64) bool {
 	for i := uint64(0); i < n.lookaheadColumns(); i++ {
-		// A dummy can replace the pending block but cannot erase the
-		// fact that its CBC certificate was verified. Count each slot once.
-		k := start + i
-		count := 0
-		for j := uint64(0); j < uint64(n.NodeNum); j++ {
-			if len(n.rqcDigests[k*uint64(n.NodeNum)+j]) != 0 || hasRQCCertificate(n.pendingBlocks[k][j]) {
-				count++
-			}
-		}
-		if count < n.GetQuorumSize() {
+		counts := n.rqcByColumn[start+i]
+		if counts == nil || counts.seen < n.GetQuorumSize() {
 			return false
 		}
 	}
@@ -496,18 +476,24 @@ func (n *Node) isAllRQCReceivedInEpochRangeLocked(startEpoch, endEpoch uint64) b
 	return true
 }
 
-func (n *Node) countReceivedRQCLocked(blockHeight uint64) int {
-	receivedCount := 0
-	blocks := n.pendingBlocks[blockHeight]
-	if blocks == nil {
-		return receivedCount
+// Call only after the first verified certificate for a slot, under n.Lock.
+func (n *Node) countNewRQCLocked(epoch uint64, pending bool) {
+	c := n.rqcByColumn[epoch]
+	if c == nil {
+		c = &columnRQCs{}
+		n.rqcByColumn[epoch] = c
 	}
-	for i := 0; i < n.NodeNum; i++ {
-		if block, ok := blocks[uint64(i)]; ok && hasRQCCertificate(block) {
-			receivedCount++
-		}
+	c.seen++
+	if pending {
+		c.pending++
 	}
-	return receivedCount
+}
+
+func (n *Node) countReceivedRQCLocked(epoch uint64) int {
+	if c := n.rqcByColumn[epoch]; c != nil {
+		return c.pending
+	}
+	return 0
 }
 
 // onABADecided handles all three levels of the row-oriented consumer:
@@ -665,6 +651,9 @@ func (n *Node) hasRQCsForABARequest(req abaStartRequest) bool {
 	defer n.Lock.RUnlock()
 	step := n.decisionRangeStep(req.start, req.end)
 	nodeNum := uint64(n.NodeNum)
+	if req.root && req.start%nodeNum == 0 && req.end%nodeNum == nodeNum-1 {
+		return n.isAllRQCReceivedInEpochRangeLocked(req.start/nodeNum, req.end/nodeNum)
+	}
 	for sn := req.start; ; sn += step {
 		if !hasRQCCertificate(n.pendingBlocks[sn/nodeNum][sn%nodeNum]) {
 			return false
@@ -793,6 +782,11 @@ func (n *Node) markBlockAsDQC(dataSN uint64) {
 
 	n.cancelPullLocked(dataSN)
 	delete(n.certWaiters, dataSN)
+	n.forgetVALLocked(dataSN)
+	delete(n.payloads, dataSN)
+	if hasRQCCertificate(n.pendingBlocks[epoch][proposerID]) {
+		n.rqcByColumn[epoch].pending--
+	}
 	// Create DQC block (data = ⊥, state = DQC)
 	block := &Block{
 		Proposer:    "",
@@ -872,6 +866,9 @@ func (n *Node) advanceViewLocked() {
 			n.recordResolutionLocked(dataSN, status, block)
 		}
 		n.commitBlockLocked(epoch, block)
+		if hasRQCCertificate(block) {
+			n.rqcByColumn[epoch].pending--
+		}
 		delete(blockMap, proposerID)
 		if len(blockMap) == 0 {
 			delete(n.pendingBlocks, epoch)

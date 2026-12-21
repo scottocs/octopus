@@ -18,7 +18,7 @@ import (
 
 	"github.com/hashicorp/go-msgpack/codec"
 
-	"go.dedis.ch/kyber/v3/sign/tbls"
+	"go.dedis.ch/kyber/v4/sign/tbls"
 	"octopus/broadcast_primitive/utils"
 	"octopus/common/base"
 	"octopus/common/control"

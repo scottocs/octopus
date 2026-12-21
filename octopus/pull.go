@@ -150,6 +150,11 @@ func (n *Node) pullReply(msg *PullRequestMsg) *PullResponseMsg {
 		return nil
 	}
 	if hasRQCPayload(b) && bytes.Equal(n.rqcDigests[sn], msg.DataHash) {
+		if raw := n.payloads[sn].data; raw != nil {
+			n.Lock.Unlock()
+			reply.BlockData = bytes.Clone(raw)
+			return reply
+		}
 		snapshot := *b
 		n.Lock.Unlock()
 		data, err := canonicalProposalData(&snapshot)
