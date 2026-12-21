@@ -35,13 +35,22 @@ func (n *Node) broadcastMessage(msg interface{}, msgTag uint8) error {
 // broadcastProposal broadcasts a block proposal with previous threshold signature
 func (n *Node) broadcastProposal(block *Block, prev []byte) error {
 	block.PrevThresholdSig = bytes.Clone(prev)
-	sig := sign.SignEd25519(n.PrivateKey, authorStatement(block))
-	digest, err := n.safety.store(signedProposal{block, sig})
+	enc, err := encodeProposal(block)
 	if err != nil {
 		return err
 	}
+	sig := sign.SignEd25519(n.PrivateKey, enc.AuthorMsg)
+	if err := n.safety.storeEncoded(enc, sig); err != nil {
+		return err
+	}
+	p := signedProposal{block, sig}
+	verifiedLocal := n.validProposalBody(block)
+	digest := bytes.Clone(enc.Digest[:])
 	n.broadcastLock.Lock()
-	n.rememberProposalLocked(signedProposal{block, sig})
+	n.rememberProposalLocked(p)
+	if verifiedLocal {
+		n.safety.recordVerifiedLocked(enc.Digest, makeVerifiedMeta(p))
+	}
 	// The previous slot already has its QC and its digest is in this block.
 	delete(n.safety.ownDigests, block.Epoch-1)
 	n.safety.ownDigests[block.Epoch] = digest

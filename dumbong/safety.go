@@ -22,7 +22,19 @@ type signedProposal struct {
 	Signature []byte
 }
 
-const pullRetryInterval = 150 * time.Millisecond
+const (
+	pullRetryInterval      = 150 * time.Millisecond
+	maxVerifiedMetaEntries = 8192
+	maxArchivedHintEntries = 8192
+	maxVerifiedQCEntries   = 8192
+)
+
+type verifiedQCKey struct {
+	Producer uint64
+	Slot     uint64
+	Digest   [sha256.Size]byte
+	SigHash  [sha256.Size]byte
+}
 
 type recoveryRef struct {
 	Producer, Slot uint64
@@ -45,6 +57,55 @@ type cachedVote struct {
 	Digest, Share []byte
 }
 
+type verifiedMeta struct {
+	Proposer        string
+	ProposerID      uint64
+	Slot            uint64
+	Timestamp       int64
+	PrevDigest      [sha256.Size]byte
+	HasPrev         bool
+	HasTransactions bool
+	SignatureHash   [sha256.Size]byte
+}
+
+type checkedMeta struct {
+	Meta   verifiedMeta
+	Digest [sha256.Size]byte
+}
+
+type deliveryRow struct {
+	Cursor uint64
+	Next   []byte
+	Blocks []checkedMeta // descending slot order
+	Done   bool
+}
+
+type deliveryPlan struct {
+	Epoch   uint64
+	Value   []byte
+	Vector  []*CertEntry
+	Base    map[uint64]uint64
+	Anchors map[uint64][]byte
+	Rows    []deliveryRow
+}
+
+func makeVerifiedMeta(p signedProposal) verifiedMeta {
+	b := p.Block
+	m := verifiedMeta{
+		Proposer:        b.Proposer,
+		ProposerID:      b.ProposerID,
+		Slot:            b.Epoch,
+		Timestamp:       b.Timestamp,
+		HasTransactions: len(b.Transactions) > 0,
+		SignatureHash:   sha256.Sum256(p.Signature),
+	}
+	if len(b.PrevDigest) == sha256.Size {
+		copy(m.PrevDigest[:], b.PrevDigest)
+		m.HasPrev = true
+	}
+	return m
+}
+
 type safetyState struct {
 	lastVotes     map[uint64]cachedVote
 	send          func(string, uint8, interface{}) // optional authenticated-transport test seam; set before execution
@@ -54,8 +115,13 @@ type safetyState struct {
 	n             *Node
 	dir           string
 	storeMu       sync.Mutex
-	pending       map[string]signedProposal // broadcastLock
+	archived      map[[sha256.Size]byte]bool // protected by storeMu
+	qcMu          sync.RWMutex
+	verifiedQCs   map[verifiedQCKey]struct{} // protected by qcMu
+	pending       map[string]signedProposal  // broadcastLock
 	available     map[string]bool
+	verified      map[[sha256.Size]byte]verifiedMeta               // broadcastLock
+	verifiedIndex map[uint64]map[uint64][][sha256.Size]byte        // producer -> slot -> digests, broadcastLock
 	voted         map[uint64]uint64
 	ownDigests    map[uint64][]byte
 	requests      map[string]recoveryRef
@@ -63,6 +129,8 @@ type safetyState struct {
 	orderedHashes map[uint64][]byte
 	order         []orderedPayload
 	timings       []base.AgreementTiming // measured epochs only, protected by broadcastLock
+	deliveryMu    sync.Mutex
+	plan          *deliveryPlan // protected by deliveryMu
 	ready         chan struct{}
 	delivery      chan struct{}
 	progress      chan struct{}
@@ -76,7 +144,29 @@ func newSafetyState(n *Node) *safetyState {
 	if err != nil {
 		panic(err)
 	}
-	return &safetyState{lastVotes: map[uint64]cachedVote{}, measuredDone: map[string]bool{}, barrier: make(chan struct{}), n: n, dir: dir, pending: map[string]signedProposal{}, available: map[string]bool{}, voted: map[uint64]uint64{}, ownDigests: map[uint64][]byte{}, requests: map[string]recoveryRef{}, decisions: map[uint64]decidedVector{}, orderedHashes: map[uint64][]byte{}, ready: make(chan struct{}, 1), delivery: make(chan struct{}, 1), progress: make(chan struct{}, 1), events: make(chan agreementEvent, 8192), future: map[uint64][]agreementEvent{}}
+	return &safetyState{
+		lastVotes:     map[uint64]cachedVote{},
+		measuredDone:  map[string]bool{},
+		barrier:       make(chan struct{}),
+		n:             n,
+		dir:           dir,
+		archived:      map[[sha256.Size]byte]bool{},
+		verifiedQCs:   map[verifiedQCKey]struct{}{},
+		pending:       map[string]signedProposal{},
+		available:     map[string]bool{},
+		verified:      map[[sha256.Size]byte]verifiedMeta{},
+		verifiedIndex: map[uint64]map[uint64][][sha256.Size]byte{},
+		voted:         map[uint64]uint64{},
+		ownDigests:    map[uint64][]byte{},
+		requests:      map[string]recoveryRef{},
+		decisions:     map[uint64]decidedVector{},
+		orderedHashes: map[uint64][]byte{},
+		ready:         make(chan struct{}, 1),
+		delivery:      make(chan struct{}, 1),
+		progress:      make(chan struct{}, 1),
+		events:        make(chan agreementEvent, 8192),
+		future:        map[uint64][]agreementEvent{},
+	}
 }
 func wake(c chan struct{}) {
 	select {
@@ -85,14 +175,19 @@ func wake(c chan struct{}) {
 	}
 }
 func proposalBytes(b *Block) []byte {
-	c := *b
-	c.BlockStatus = 0
-	c.RQC = nil
-	c.DQC = nil
-	v, _ := utils.Encode(c)
-	return v
+	enc, err := encodeProposal(b)
+	if err != nil {
+		return nil
+	}
+	return enc.Data
 }
-func proposalHash(b *Block) []byte { return utils.GenMsgHashSum(proposalBytes(b)) }
+func proposalHash(b *Block) []byte {
+	enc, err := encodeProposal(b)
+	if err != nil {
+		return nil
+	}
+	return bytes.Clone(enc.Digest[:])
+}
 func broadcastStatement(pid, slot uint64, digest []byte) []byte {
 	b, _ := utils.Encode(struct {
 		Domain         string
@@ -102,13 +197,16 @@ func broadcastStatement(pid, slot uint64, digest []byte) []byte {
 	return b
 }
 func authorStatement(b *Block) []byte {
-	return authorStatementBytes(proposalBytes(b))
+	enc, err := encodeProposal(b)
+	if err != nil {
+		return nil
+	}
+	return enc.AuthorMsg
 }
 func authorStatementBytes(data []byte) []byte {
-	return append([]byte("DumboNG/proposal/v2\x00"), data...)
+	return append([]byte(authorStatementPrefix), data...)
 }
-func (n *Node) validProposal(p signedProposal, expected []byte) bool {
-	b := p.Block
+func (n *Node) validProposalBody(b *Block) bool {
 	if b == nil || b.Epoch == 0 || b.ProposerID >= uint64(n.NodeNum) || n.ClusterName[b.ProposerID] != b.Proposer || b.Timestamp <= 0 {
 		return false
 	}
@@ -131,13 +229,39 @@ func (n *Node) validProposal(p signedProposal, expected []byte) bool {
 	} else if !n.verifyBroadcastQC(b.ProposerID, b.Epoch-1, b.PrevDigest, b.PrevThresholdSig) {
 		return false
 	}
-	// Use one canonical encoding for the selected digest and author signature.
-	data := proposalBytes(b)
-	if expected != nil && !bytes.Equal(utils.GenMsgHashSum(data), expected) {
+	return true
+}
+func (n *Node) verifyEncodedProposal(p signedProposal, enc encodedProposal, expected []byte) bool {
+	if !n.validProposalBody(p.Block) {
 		return false
 	}
-	ok, err := sign.VerifySignEd25519(n.PublicKeyMap[b.Proposer], authorStatementBytes(data), p.Signature)
+	if expected != nil && !bytes.Equal(enc.Digest[:], expected) {
+		return false
+	}
+	ok, err := sign.VerifySignEd25519(n.PublicKeyMap[p.Block.Proposer], enc.AuthorMsg, p.Signature)
 	return err == nil && ok
+}
+func (n *Node) verifyProposal(p signedProposal, expected []byte) (encodedProposal, bool) {
+	if !n.validProposalBody(p.Block) {
+		return encodedProposal{}, false
+	}
+	// Use one canonical encoding for the selected digest and author signature.
+	enc, err := encodeProposal(p.Block)
+	if err != nil {
+		return encodedProposal{}, false
+	}
+	if expected != nil && !bytes.Equal(enc.Digest[:], expected) {
+		return encodedProposal{}, false
+	}
+	ok, err := sign.VerifySignEd25519(n.PublicKeyMap[p.Block.Proposer], enc.AuthorMsg, p.Signature)
+	if err != nil || !ok {
+		return encodedProposal{}, false
+	}
+	return enc, true
+}
+func (n *Node) validProposal(p signedProposal, expected []byte) bool {
+	_, ok := n.verifyProposal(p, expected)
+	return ok
 }
 func (n *Node) verifyBroadcastQC(pid, slot uint64, digest, sig []byte) bool {
 	if pid >= uint64(n.NodeNum) || slot == 0 || len(digest) != sha256.Size || len(sig) == 0 {
@@ -146,53 +270,146 @@ func (n *Node) verifyBroadcastQC(pid, slot uint64, digest, sig []byte) bool {
 	if !n.useThresholdCrypto {
 		return true
 	}
-	ok, err := sign.VerifyTS(n.TsPublicKey, broadcastStatement(pid, slot, digest), sig)
-	return err == nil && ok
-}
-func (s *safetyState) store(p signedProposal) ([]byte, error) {
-	data, err := json.Marshal(p)
-	if err != nil {
-		return nil, err
+	var key verifiedQCKey
+	if n.safety != nil {
+		key.Producer = pid
+		key.Slot = slot
+		copy(key.Digest[:], digest)
+		key.SigHash = sha256.Sum256(sig)
+		n.safety.qcMu.RLock()
+		_, cached := n.safety.verifiedQCs[key]
+		n.safety.qcMu.RUnlock()
+		if cached {
+			return true
+		}
 	}
-	digest := proposalHash(p.Block)
-	key := hex.EncodeToString(digest)
+	ok, err := sign.VerifyTS(n.TsPublicKey, broadcastStatement(pid, slot, digest), sig)
+	if err != nil || !ok {
+		return false
+	}
+	if n.safety != nil {
+		n.safety.qcMu.Lock()
+		if len(n.safety.verifiedQCs) >= maxVerifiedQCEntries {
+			clear(n.safety.verifiedQCs)
+		}
+		n.safety.verifiedQCs[key] = struct{}{}
+		n.safety.qcMu.Unlock()
+	}
+	return true
+}
+func (s *safetyState) recordVerifiedLocked(digest [sha256.Size]byte, meta verifiedMeta) {
+	if meta.Slot <= s.n.orderedIndices[meta.ProposerID] {
+		return
+	}
+	if _, exists := s.verified[digest]; exists {
+		return
+	}
+	if len(s.verified) >= maxVerifiedMetaEntries {
+		return
+	}
+	s.verified[digest] = meta
+	bySlot := s.verifiedIndex[meta.ProposerID]
+	if bySlot == nil {
+		bySlot = make(map[uint64][][sha256.Size]byte)
+		s.verifiedIndex[meta.ProposerID] = bySlot
+	}
+	bySlot[meta.Slot] = append(bySlot[meta.Slot], digest)
+}
+
+func (s *safetyState) pruneVerifiedLocked() {
+	for pid, bySlot := range s.verifiedIndex {
+		ordered := s.n.orderedIndices[pid]
+		for slot, digests := range bySlot {
+			if slot <= ordered {
+				for _, d := range digests {
+					delete(s.verified, d)
+				}
+				delete(bySlot, slot)
+			}
+		}
+		if len(bySlot) == 0 {
+			delete(s.verifiedIndex, pid)
+		}
+	}
+}
+
+func (s *safetyState) invalidateArchive(key [sha256.Size]byte) {
+	s.storeMu.Lock()
+	delete(s.archived, key)
+	s.storeMu.Unlock()
+}
+
+func (s *safetyState) storeEncoded(enc encodedProposal, sig []byte) error {
+	key := hex.EncodeToString(enc.Digest[:])
 	s.storeMu.Lock()
 	defer s.storeMu.Unlock()
 	path := filepath.Join(s.dir, key)
-	if _, err = os.Stat(path); err == nil {
-		return digest, nil
+	if s.archived[enc.Digest] {
+		if _, err := os.Stat(path); err == nil {
+			return nil
+		}
+		delete(s.archived, enc.Digest)
 	}
 	f, err := os.CreateTemp(s.dir, "writing-")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	name := f.Name()
 	defer os.Remove(name)
 	// Benchmark recovery archives are retained for peer recovery, not for
 	// crash-restart durability. Match the other protocols' no-fsync policy.
-	_, err = f.Write(data)
+	err = writeArchiveEnvelope(f, enc.Data, sig)
 	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err := os.Rename(name, path); err != nil {
+		return err
+	}
+	if len(s.archived) >= maxArchivedHintEntries {
+		clear(s.archived)
+	}
+	s.archived[enc.Digest] = true
+	return nil
+}
+func (s *safetyState) store(p signedProposal) ([]byte, error) {
+	enc, err := encodeProposal(p.Block)
 	if err != nil {
 		return nil, err
 	}
-	if closeErr != nil {
-		return nil, closeErr
+	if err := s.storeEncoded(enc, p.Signature); err != nil {
+		return nil, err
 	}
-	return digest, os.Rename(name, path)
+	return bytes.Clone(enc.Digest[:]), nil
 }
 func (s *safetyState) load(digest []byte) (signedProposal, bool) {
 	if len(digest) != sha256.Size {
 		return signedProposal{}, false
 	}
+	var key [sha256.Size]byte
+	copy(key[:], digest)
 	data, err := os.ReadFile(filepath.Join(s.dir, hex.EncodeToString(digest)))
 	if err != nil {
 		return signedProposal{}, false
 	}
-	var p signedProposal
-	if json.Unmarshal(data, &p) != nil || p.Block == nil || !bytes.Equal(proposalHash(p.Block), digest) {
+	canonicalBytes, sig, err := decodeArchiveEnvelope(data)
+	if err != nil || sha256.Sum256(canonicalBytes) != key {
+		s.storeMu.Lock()
+		delete(s.archived, key)
+		s.storeMu.Unlock()
 		return signedProposal{}, false
 	}
-	return p, true
+	block, err := decodeCanonicalProposal(canonicalBytes)
+	if err != nil || block == nil {
+		s.storeMu.Lock()
+		delete(s.archived, key)
+		s.storeMu.Unlock()
+		return signedProposal{}, false
+	}
+	return signedProposal{Block: block, Signature: bytes.Clone(sig)}, true
 }
 func (n *Node) handleBroadcastProposal(m *BroadcastProposalMsg) {
 	if m == nil || m.Block == nil || m.Proposer != m.Block.Proposer || m.Epoch != m.Block.Epoch || !bytes.Equal(m.PrevThresholdSig, m.Block.PrevThresholdSig) {
@@ -201,19 +418,25 @@ func (n *Node) handleBroadcastProposal(m *BroadcastProposalMsg) {
 	n.acceptProposal(signedProposal{m.Block, m.AuthorSignature})
 }
 func (n *Node) acceptProposal(p signedProposal) {
-	if !n.validProposal(p, nil) {
+	enc, ok := n.verifyProposal(p, nil)
+	if !ok {
 		return
 	}
-	digest, err := n.safety.store(p)
-	if err != nil {
+	n.acceptVerifiedProposal(p, enc)
+}
+func (n *Node) acceptVerifiedProposal(p signedProposal, enc encodedProposal) {
+	if err := n.safety.storeEncoded(enc, p.Signature); err != nil {
 		n.Logger.Error("cannot retain broadcast prefix", "error", err)
 		return
 	}
+	digest := enc.Digest[:]
 	hash := hex.EncodeToString(digest)
+	meta := makeVerifiedMeta(p)
 	n.broadcastLock.Lock()
 	// The block itself is authenticated and archived. Its ancestors may
 	// still be missing, which blocks voting but does not require another copy.
 	delete(n.safety.requests, hash)
+	n.safety.recordVerifiedLocked(enc.Digest, meta)
 	alreadyAvailable := n.safety.available[hash]
 	cached := n.safety.lastVotes[p.Block.ProposerID]
 	if !alreadyAvailable {
@@ -353,7 +576,7 @@ func (n *Node) waitForVoteShares(epoch uint64) {
 			n.broadcastLock.RLock()
 			hash := bytes.Clone(n.safety.ownDigests[epoch])
 			n.broadcastLock.RUnlock()
-			if p, ok := n.safety.load(hash); ok {
+			if p, ok := n.safety.deliveryProposal(n.Index, epoch, hash); ok {
 				_ = n.broadcastMessage(&BroadcastProposalMsg{Proposer: n.Name, Epoch: epoch, Block: p.Block, PrevThresholdSig: p.Block.PrevThresholdSig, AuthorSignature: p.Signature}, BroadcastProposalTag)
 			}
 		}
@@ -399,8 +622,8 @@ func (n *Node) handlePullRequest(m *PullRequestMsg) {
 	if m == nil || m.ProposerID >= uint64(n.NodeNum) || len(m.Digest) != sha256.Size {
 		return
 	}
-	p, ok := n.safety.load(m.Digest)
-	if !ok || p.Block.ProposerID != m.ProposerID || p.Block.Epoch != m.Epoch {
+	p, ok := n.safety.deliveryProposal(m.ProposerID, m.Epoch, m.Digest)
+	if !ok {
 		return
 	}
 	_ = n.sendPullResponse(&PullResponseMsg{Sender: n.Name, ProposerID: m.ProposerID, Epoch: m.Epoch, Block: p.Block, AuthorSignature: p.Signature}, m.Sender)
@@ -409,12 +632,19 @@ func (n *Node) handlePullResponse(m *PullResponseMsg) {
 	if m == nil || m.Block == nil || m.Epoch != m.Block.Epoch || m.ProposerID != m.Block.ProposerID {
 		return
 	}
-	key := hex.EncodeToString(proposalHash(m.Block))
+	enc, err := encodeProposal(m.Block)
+	if err != nil {
+		return
+	}
+	key := hex.EncodeToString(enc.Digest[:])
 	n.broadcastLock.RLock()
 	_, requested := n.safety.requests[key]
 	n.broadcastLock.RUnlock()
 	if requested {
-		n.acceptProposal(signedProposal{m.Block, m.AuthorSignature})
+		p := signedProposal{m.Block, m.AuthorSignature}
+		if n.verifyEncodedProposal(p, enc, nil) {
+			n.acceptVerifiedProposal(p, enc)
+		}
 	}
 }
 
@@ -590,83 +820,196 @@ func (s *safetyState) deliveryProposal(pid, slot uint64, digest []byte) (signedP
 	if p.Block != nil && n.validProposal(p, digest) {
 		return p, true
 	}
-	p, ok := s.load(digest) // load checks the archived block against digest.
-	if !ok || p.Block.ProposerID != pid || p.Block.Epoch != slot || !n.validProposal(p, nil) {
+	p, ok := s.load(digest) // load checks the archived canonical bytes against digest.
+	if !ok || p.Block.ProposerID != pid || p.Block.Epoch != slot {
+		return signedProposal{}, false
+	}
+	var key [sha256.Size]byte
+	copy(key[:], digest)
+	n.broadcastLock.RLock()
+	meta, haveMeta := s.verified[key]
+	n.broadcastLock.RUnlock()
+	if haveMeta && meta.ProposerID == pid && meta.Slot == slot && sha256.Sum256(p.Signature) == meta.SignatureHash {
+		return p, true
+	}
+	if !n.validProposal(p, nil) {
+		s.invalidateArchive(key)
 		return signedProposal{}, false
 	}
 	return p, true
 }
 
+// deliveryMeta resolves immutable authenticated metadata for tryDeliver without
+// re-reading full archived payloads or re-running cryptographic checks for
+// proposals that were already verified and archived locally.
+func (s *safetyState) deliveryMeta(pid, slot uint64, digest []byte) (verifiedMeta, bool) {
+	if len(digest) != sha256.Size {
+		return verifiedMeta{}, false
+	}
+	var key [sha256.Size]byte
+	copy(key[:], digest)
+	n := s.n
+	n.broadcastLock.RLock()
+	meta, ok := s.verified[key]
+	n.broadcastLock.RUnlock()
+	if ok && meta.ProposerID == pid && meta.Slot == slot {
+		return meta, true
+	}
+	p, ok := s.deliveryProposal(pid, slot, digest)
+	if !ok {
+		return verifiedMeta{}, false
+	}
+	meta = makeVerifiedMeta(p)
+	n.broadcastLock.Lock()
+	s.recordVerifiedLocked(key, meta)
+	n.broadcastLock.Unlock()
+	return meta, true
+}
+
+func (s *safetyState) planMatchesBaselineLocked(n *Node) bool {
+	if s.plan == nil || len(s.plan.Base) != len(n.orderedIndices) {
+		return false
+	}
+	for pid, v := range n.orderedIndices {
+		if s.plan.Base[pid] != v || !bytes.Equal(s.plan.Anchors[pid], s.orderedHashes[pid]) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *safetyState) tryDeliver() bool {
+	s.deliveryMu.Lock()
+	defer s.deliveryMu.Unlock()
+
 	n := s.n
 	n.broadcastLock.RLock()
 	epoch := n.currentMVBAEpoch
 	d, ok := s.decisions[epoch]
-	base := map[uint64]uint64{}
-	anchors := map[uint64][]byte{}
-	for p, v := range n.orderedIndices {
-		base[p] = v
-		anchors[p] = bytes.Clone(s.orderedHashes[p])
+	if !ok {
+		s.plan = nil
+		n.broadcastLock.RUnlock()
+		return false
+	}
+	reusePlan := s.plan != nil && s.plan.Epoch == epoch && bytes.Equal(s.plan.Value, d.Value) && s.planMatchesBaselineLocked(n)
+	var base map[uint64]uint64
+	var anchors map[uint64][]byte
+	if !reusePlan {
+		base = make(map[uint64]uint64, len(n.orderedIndices))
+		anchors = make(map[uint64][]byte, len(n.orderedIndices))
+		for p, v := range n.orderedIndices {
+			base[p] = v
+			anchors[p] = bytes.Clone(s.orderedHashes[p])
+		}
 	}
 	n.broadcastLock.RUnlock()
-	if !ok {
-		return false
-	}
-	vector, ok := n.validateVector(d.Value, base)
-	if !ok {
-		return false
-	}
-	type checkedBlock struct {
-		block  *Block
-		digest []byte
-	}
-	blocks := []checkedBlock{}
-	for pi, e := range vector {
-		pid := uint64(pi)
-		if e.Current <= base[pid] {
-			continue
-		}
-		cursor := e.Current
-		hash := e.Digest
-		row := []checkedBlock{}
-		for cursor > base[pid] {
-			p, have := s.deliveryProposal(pid, cursor, hash)
-			if !have {
-				n.requestChain(pid, cursor, hash)
-				return false
-			}
-			b := p.Block
-			row = append(row, checkedBlock{b, hash})
-			hash = b.PrevDigest
-			cursor--
-		}
-		if base[pid] > 0 && !bytes.Equal(hash, anchors[pid]) {
+
+	if !reusePlan {
+		vector, valid := n.validateVector(d.Value, base)
+		if !valid {
+			s.plan = nil
 			return false
 		}
-		for j := len(row) - 1; j >= 0; j-- {
-			blocks = append(blocks, row[j])
+		rows := make([]deliveryRow, len(vector))
+		for pi, e := range vector {
+			pid := uint64(pi)
+			if e.Current <= base[pid] {
+				rows[pi].Done = true
+				continue
+			}
+			rows[pi] = deliveryRow{
+				Cursor: e.Current,
+				Next:   bytes.Clone(e.Digest),
+			}
+		}
+		s.plan = &deliveryPlan{
+			Epoch:   epoch,
+			Value:   bytes.Clone(d.Value),
+			Vector:  vector,
+			Base:    base,
+			Anchors: anchors,
+			Rows:    rows,
 		}
 	}
+
+	incomplete := false
+	anchorFailed := false
+	for pi := range s.plan.Rows {
+		row := &s.plan.Rows[pi]
+		if row.Done {
+			continue
+		}
+		pid := uint64(pi)
+		targetBase := s.plan.Base[pid]
+		for row.Cursor > targetBase {
+			meta, have := s.deliveryMeta(pid, row.Cursor, row.Next)
+			if !have {
+				n.requestChain(pid, row.Cursor, row.Next)
+				incomplete = true
+				break
+			}
+			var dig [sha256.Size]byte
+			copy(dig[:], row.Next)
+			row.Blocks = append(row.Blocks, checkedMeta{Meta: meta, Digest: dig})
+			if meta.HasPrev {
+				row.Next = bytes.Clone(meta.PrevDigest[:])
+			} else {
+				row.Next = nil
+			}
+			row.Cursor--
+		}
+		if row.Cursor == targetBase {
+			if targetBase > 0 && !bytes.Equal(row.Next, s.plan.Anchors[pid]) {
+				anchorFailed = true
+				break
+			}
+			row.Done = true
+		}
+	}
+	if anchorFailed {
+		s.plan = nil
+		return false
+	}
+	if incomplete {
+		return false
+	}
+
+	plan := s.plan
 	// No partial application: every referenced range has been recovered and
 	// checked before exposing any part of this epoch's deterministic output.
 	n.broadcastLock.Lock()
-	if n.currentMVBAEpoch != epoch {
+	dec, exists := s.decisions[epoch]
+	if n.currentMVBAEpoch != epoch || !exists || !bytes.Equal(dec.Value, plan.Value) || !s.planMatchesBaselineLocked(n) {
+		s.plan = nil
 		n.broadcastLock.Unlock()
 		return false
 	}
 	before := len(s.order)
-	for _, checked := range blocks {
-		b := checked.block
-		id := b.Epoch*uint64(n.NodeNum) + b.ProposerID
-		n.stats.SetBroadcastStartTime(id, b.Timestamp)
-		n.stats.SetBroadcastEndTimeIfAbsent(id, time.Now().UnixNano())
-		n.stats.SetAgreementStartTime(id, d.Started)
-		n.commitBlock(b.Epoch, b)
-		if len(b.Transactions) > 0 && b.Epoch <= uint64(n.rounds) {
-			s.order = append(s.order, orderedPayload{id, hex.EncodeToString(checked.digest)})
+	for pi := range plan.Rows {
+		row := &plan.Rows[pi]
+		for j := len(row.Blocks) - 1; j >= 0; j-- {
+			checked := row.Blocks[j]
+			meta := checked.Meta
+			id := meta.Slot*uint64(n.NodeNum) + meta.ProposerID
+			n.stats.SetBroadcastStartTime(id, meta.Timestamp)
+			n.stats.SetBroadcastEndTimeIfAbsent(id, time.Now().UnixNano())
+			n.stats.SetAgreementStartTime(id, dec.Started)
+			compact := Block{
+				Proposer:   meta.Proposer,
+				ProposerID: meta.ProposerID,
+				Epoch:      meta.Slot,
+				Timestamp:  meta.Timestamp,
+			}
+			if meta.HasPrev {
+				compact.PrevDigest = bytes.Clone(meta.PrevDigest[:])
+			}
+			n.commitCompactBlock(meta.Slot, &compact, meta.HasTransactions)
+			if meta.HasTransactions && meta.Slot <= uint64(n.rounds) {
+				s.order = append(s.order, orderedPayload{id, hex.EncodeToString(checked.Digest[:])})
+			}
 		}
 	}
-	for i, e := range vector {
+	for i, e := range plan.Vector {
 		pid := uint64(i)
 		if e.Current > n.orderedIndices[pid] {
 			n.orderedIndices[pid] = e.Current
@@ -674,13 +1017,14 @@ func (s *safetyState) tryDeliver() bool {
 		}
 	}
 	// Do not count a speculative or drain epoch without measured payloads.
-	if !d.Timing.Decided.IsZero() && len(s.order) > before {
-		d.Timing.Payloads = uint64(len(s.order) - before)
-		s.timings = append(s.timings, d.Timing)
+	if !dec.Timing.Decided.IsZero() && len(s.order) > before {
+		dec.Timing.Payloads = uint64(len(s.order) - before)
+		s.timings = append(s.timings, dec.Timing)
 	}
 	delete(s.decisions, epoch)
 	n.currentMVBAEpoch = epoch + 1
 	n.pruneCommittedPayloadsLocked()
+	s.plan = nil
 	n.broadcastLock.Unlock()
 	n.retireMVBAEpoch(epoch)
 	wake(s.progress)

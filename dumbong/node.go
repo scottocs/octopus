@@ -341,6 +341,13 @@ func (n *Node) receiveBlock(epoch uint64, block *Block) {
 
 // commitBlock commits a block to the ledger
 func (n *Node) commitBlock(epoch uint64, block *Block) {
+	n.commitCompactBlock(epoch, block, block != nil && len(block.Transactions) > 0)
+}
+
+func (n *Node) commitCompactBlock(epoch uint64, block *Block, hasTransactions bool) {
+	if block == nil {
+		return
+	}
 	n.Lock.Lock()
 	defer n.Lock.Unlock()
 
@@ -371,7 +378,7 @@ func (n *Node) commitBlock(epoch uint64, block *Block) {
 	measuredPayload := epoch >= 1 &&
 		epoch <= uint64(n.rounds) &&
 		block.Timestamp > 0 &&
-		len(block.Transactions) > 0 &&
+		hasTransactions &&
 		!n.FaultyNodes[proposerID]
 	if measuredPayload {
 		n.stats.SetFinalCommitTime(dataSN, commitTime)

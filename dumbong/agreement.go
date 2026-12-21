@@ -16,7 +16,11 @@ import (
 	"octopus/common/base"
 	"octopus/common/utils"
 	"octopus/sign"
+
+	"go.dedis.ch/kyber/v3/pairing/bn256"
 )
+
+var canonicalElectionProofLen = bn256.NewSuite().G1().PointLen()
 
 type agreementEvent struct {
 	epoch, view uint64
@@ -31,6 +35,7 @@ type viewProof struct {
 type spbInput struct{ Value, Proof []byte }
 type ngView struct {
 	echoShares                             [2]map[uint64][]byte
+	echoSeen                               [2]map[string]bool
 	ownSigma                               [2][]byte
 	input                                  *spbInput
 	values                                 [2]map[uint64]*spbInput
@@ -39,6 +44,8 @@ type ngView struct {
 	finishes                               map[uint64]*FINISHMsg
 	done                                   map[string]bool
 	doneSent, coinSent, abandoned, elected bool
+	ownCoinShare                           []byte
+	coinSenders                            map[string]bool
 	coin                                   *primitive.CommonCoinContainer
 	coinProof                              []byte
 	leader                                 uint64
@@ -46,6 +53,17 @@ type ngView struct {
 	vote                                   *VOTEMsg
 	prevotes                               map[string]*PREVOTEMsg
 	votes                                  map[string]*VOTEMsg
+	prevoteChecked                         map[string]bool
+	prevoteYes                             *PREVOTEMsg
+	prevoteNo                              *primitive.CommonCoinContainer
+	voteChecked                            map[string]bool
+	voteChosenYes                          *VOTEMsg
+	voteYesCount                           int
+	voteNoCount                            int
+	voteYesParts                           *primitive.CommonCoinContainer
+	voteNoParts                            *primitive.CommonCoinContainer
+	verifiedNoPNSigHash                    [sha256.Size]byte
+	hasVerifiedNoPN                        bool
 }
 type ngAgreement struct {
 	epoch, view       uint64
@@ -102,10 +120,23 @@ func (n *Node) collector() *primitive.CommonCoinContainer {
 func (a *ngAgreement) at(n *Node, view uint64) *ngView {
 	v := a.views[view]
 	if v == nil {
-		v = &ngView{finishes: map[uint64]*FINISHMsg{}, done: map[string]bool{}, coin: n.collector(), prevotes: map[string]*PREVOTEMsg{}, votes: map[string]*VOTEMsg{}}
+		v = &ngView{
+			finishes:       map[uint64]*FINISHMsg{},
+			done:           map[string]bool{},
+			coinSenders:    map[string]bool{},
+			coin:           n.collector(),
+			prevotes:       map[string]*PREVOTEMsg{},
+			votes:          map[string]*VOTEMsg{},
+			prevoteChecked: map[string]bool{},
+			prevoteNo:      n.collector(),
+			voteChecked:    map[string]bool{},
+			voteYesParts:   n.collector(),
+			voteNoParts:    n.collector(),
+		}
 		for i := 0; i < 2; i++ {
 			v.values[i] = map[uint64]*spbInput{}
 			v.echoShares[i] = map[uint64][]byte{}
+			v.echoSeen[i] = map[string]bool{}
 			v.parts[i] = n.collector()
 		}
 		a.views[view] = v
@@ -113,6 +144,9 @@ func (a *ngAgreement) at(n *Node, view uint64) *ngView {
 	return v
 }
 func (n *Node) elected(epoch, view uint64, proof []byte) (uint64, bool) {
+	if n.useThresholdCrypto && len(proof) != canonicalElectionProofLen {
+		return 0, false
+	}
 	if !n.thresholdVerify(n.agreementStatement(epoch, view, 0, "election", nil), proof) {
 		return 0, false
 	}
@@ -334,18 +368,38 @@ func (n *Node) applyAgreement(e agreementEvent) {
 		return
 	}
 	a := n.ensureAgreement()
+	if e.epoch < a.epoch {
+		return
+	}
+	if e.epoch > a.epoch {
+		n.safety.future[e.epoch] = append(n.safety.future[e.epoch], e)
+		return
+	}
 	if a.decided {
 		return
 	}
 	v := a.at(n, e.view)
 	switch m := e.message.(type) {
 	case pb.VALMsg:
+		if e.view < a.view || v.abandoned {
+			return
+		}
 		stage := 0
 		if e.tag == SMVBA_PB2_VALTag {
 			stage = 1
 		}
-		pid := n.ClusterIndex[m.Proposer]
-		if v.abandoned {
+		pid, known := n.ClusterIndex[m.Proposer]
+		if !known {
+			return
+		}
+		// Deduplicate before expensive proof/vector verification: a previously
+		// accepted (view, stage, pid) entry is immutable, so an identical retransmit
+		// can safely reuse the cached echo share without re-running pairings.
+		if old := v.values[stage][pid]; old != nil {
+			if bytes.Equal(old.Value, m.Data) {
+				echo := pb.ECHOMsg{Pbname: m.Pbname, Sender: n.Name, Proposer: m.Proposer, DataSN: m.DataSN, ShareSig: v.echoShares[stage][pid]}
+				n.sendAsync(m.Proposer, echo, map[int]uint8{0: SMVBA_PB1_ECHOTag, 1: SMVBA_PB2_ECHOTag}[stage])
+			}
 			return
 		}
 		if stage == 0 {
@@ -357,13 +411,6 @@ func (n *Node) applyAgreement(e agreementEvent) {
 				return
 			}
 		}
-		if old := v.values[stage][pid]; old != nil {
-			if bytes.Equal(old.Value, m.Data) {
-				echo := pb.ECHOMsg{Pbname: m.Pbname, Sender: n.Name, Proposer: m.Proposer, DataSN: m.DataSN, ShareSig: v.echoShares[stage][pid]}
-				n.sendAsync(m.Proposer, echo, map[int]uint8{0: SMVBA_PB1_ECHOTag, 1: SMVBA_PB2_ECHOTag}[stage])
-			}
-			return
-		}
 		v.values[stage][pid] = &spbInput{bytes.Clone(m.Data), bytes.Clone(m.Proof)}
 		echo := pb.ECHOMsg{Pbname: m.Pbname, Sender: n.Name, Proposer: m.Proposer, DataSN: m.DataSN, ShareSig: n.thresholdSign(n.agreementStatement(a.epoch, e.view, pid, fmt.Sprintf("pb%d", stage+1), m.Data))}
 		v.echoShares[stage][pid] = bytes.Clone(echo.ShareSig)
@@ -374,20 +421,21 @@ func (n *Node) applyAgreement(e agreementEvent) {
 			n.proposeAgreement(a, e.view, m.Data, m.Proof)
 		}
 	case pb.ECHOMsg:
-		if v.abandoned || v.input == nil {
+		if e.view < a.view || v.abandoned || v.input == nil {
 			return
 		}
 		stage := 0
 		if e.tag == SMVBA_PB2_ECHOTag {
 			stage = 1
 		}
-		if v.completed[stage] {
+		if v.completed[stage] || v.echoSeen[stage][m.Sender] {
 			return
 		}
 		statement := n.agreementStatement(a.epoch, e.view, n.Index, fmt.Sprintf("pb%d", stage+1), v.input.Value)
 		if !n.partialVerify(m.Sender, statement, m.ShareSig) {
 			return
 		}
+		v.echoSeen[stage][m.Sender] = true
 		v.parts[stage].AddSignature(m.Sender, m.ShareSig)
 		if !v.parts[stage].HasQuorum() {
 			return
@@ -405,8 +453,11 @@ func (n *Node) applyAgreement(e agreementEvent) {
 			_ = n.broadcastFinishMsg(&FINISHMsg{Proposer: n.Name, ID: a.epoch, View: e.view, V: v.input.Value, Sigma: sigma})
 		}
 	case FINISHMsg:
+		if e.view < a.view {
+			return
+		}
 		pid, known := n.ClusterIndex[m.Proposer]
-		if !known {
+		if !known || v.finishes[pid] != nil {
 			return
 		}
 		if _, ok := n.validateVector(m.V, a.baseline); !ok || !n.thresholdVerify(n.agreementStatement(a.epoch, e.view, pid, "pb2", m.V), m.Sigma) {
@@ -414,17 +465,27 @@ func (n *Node) applyAgreement(e agreementEvent) {
 		}
 		v.finishes[pid] = &m
 	case DONEMsg:
-		if _, known := n.ClusterIndex[m.Proposer]; !known {
+		if e.view < a.view {
+			return
+		}
+		if _, known := n.ClusterIndex[m.Proposer]; !known || v.done[m.Proposer] {
 			return
 		}
 		v.done[m.Proposer] = true
 	case le.SHAREMsg:
+		if e.view < a.view || v.elected || v.coin.HasQuorum() || v.coinSenders[m.Sender] {
+			return
+		}
 		statement := n.agreementStatement(a.epoch, e.view, 0, "election", nil)
 		if !n.partialVerify(m.Sender, statement, m.PartialSig) {
 			return
 		}
+		v.coinSenders[m.Sender] = true
 		v.coin.AddSignature(m.Sender, m.PartialSig)
 	case PREVOTEMsg:
+		if e.view < a.view {
+			return
+		}
 		if _, known := n.ClusterIndex[m.Proposer]; !known {
 			return
 		}
@@ -432,6 +493,9 @@ func (n *Node) applyAgreement(e agreementEvent) {
 			v.prevotes[m.Proposer] = &m
 		}
 	case VOTEMsg:
+		if e.view < a.view {
+			return
+		}
 		if _, known := n.ClusterIndex[m.Proposer]; !known {
 			return
 		}
@@ -464,6 +528,7 @@ func (n *Node) driveAgreement(a *ngAgreement) {
 		if !v.coinSent {
 			v.coinSent = true
 			share := n.thresholdSign(n.agreementStatement(e, view, 0, "election", nil))
+			v.ownCoinShare = bytes.Clone(share)
 			_ = n.broadcastMessage(le.SHAREMsg{Lename: fmt.Sprintf("DumboNG-r%d-v%d-smvba-le-%s", e, view, n.Name), Sender: n.Name, InstanceID: view, PartialSig: share}, SMVBA_LE_SHARETag)
 		}
 	}
@@ -503,75 +568,112 @@ func (n *Node) driveAgreement(a *ngAgreement) {
 		v.prevote = m
 		_ = n.broadcastPreVoteMsg(m)
 	}
-	no := n.collector()
-	var yes *PREVOTEMsg
-	for from, m := range v.prevotes {
-		if m.Leader != v.leader {
-			continue
-		}
-		if m.Yes {
-			if _, ok := n.validateVector(m.V, a.baseline); ok && n.thresholdVerify(n.agreementStatement(e, view, v.leader, "pb1", m.V), m.Sigma) {
-				yes = m
-			}
-		} else if n.partialVerify(from, n.agreementStatement(e, view, v.leader, "prevote-no", nil), m.NoShare) {
-			no.AddSignature(from, m.NoShare)
-		}
-	}
 	if v.vote == nil {
-		if yes != nil {
-			v.vote = &VOTEMsg{Proposer: n.Name, ID: e, View: view, Leader: v.leader, Yes: true, V: yes.V, Sigma1: yes.Sigma, Stage2Share: n.thresholdSign(n.agreementStatement(e, view, v.leader, "pb2", yes.V))}
+		var prevoteNoStmt []byte
+		for from, m := range v.prevotes {
+			if v.prevoteChecked[from] {
+				continue
+			}
+			v.prevoteChecked[from] = true
+			if m.Leader != v.leader {
+				continue
+			}
+			if m.Yes {
+				if v.prevoteYes != nil {
+					continue
+				}
+				if _, ok := n.validateVector(m.V, a.baseline); ok && n.thresholdVerify(n.agreementStatement(e, view, v.leader, "pb1", m.V), m.Sigma) {
+					v.prevoteYes = m
+				}
+			} else if !v.prevoteNo.HasQuorum() {
+				if prevoteNoStmt == nil {
+					prevoteNoStmt = n.agreementStatement(e, view, v.leader, "prevote-no", nil)
+				}
+				if n.partialVerify(from, prevoteNoStmt, m.NoShare) {
+					v.prevoteNo.AddSignature(from, m.NoShare)
+				}
+			}
 		}
-		if v.vote == nil && no.HasQuorum() {
-			sigma, err := no.ReconstructSignatureAndVerify(n.agreementStatement(e, view, v.leader, "prevote-no", nil))
+		if v.prevoteYes != nil {
+			v.vote = &VOTEMsg{Proposer: n.Name, ID: e, View: view, Leader: v.leader, Yes: true, V: v.prevoteYes.V, Sigma1: v.prevoteYes.Sigma, Stage2Share: n.thresholdSign(n.agreementStatement(e, view, v.leader, "pb2", v.prevoteYes.V))}
+		}
+		if v.vote == nil && v.prevoteNo.HasQuorum() {
+			sigma, err := v.prevoteNo.ReconstructSignatureAndVerify(n.agreementStatement(e, view, v.leader, "prevote-no", nil))
 			if err == nil {
 				v.vote = &VOTEMsg{Proposer: n.Name, ID: e, View: view, Leader: v.leader, SigmaPN: sigma, UnlockedShare: n.thresholdSign(n.agreementStatement(e, view, v.leader, "unlocked", nil))}
 			}
 		}
 		if v.vote != nil {
-			if v.input == nil && yes != nil {
-				v.input = &spbInput{Value: yes.V}
+			if v.input == nil && v.prevoteYes != nil {
+				v.input = &spbInput{Value: v.prevoteYes.V}
 			}
 			_ = n.broadcastVoteMsg(v.vote)
 		}
 	}
-	y, nc := n.collector(), n.collector()
-	countY, countN := 0, 0
-	var chosen *VOTEMsg
+	var prevoteNoStmt, unlockedStmt []byte
 	for from, m := range v.votes {
+		if v.voteChecked[from] {
+			continue
+		}
+		v.voteChecked[from] = true
 		if m.Leader != v.leader {
 			continue
 		}
 		if m.Yes {
-			if _, ok := n.validateVector(m.V, a.baseline); ok && n.thresholdVerify(n.agreementStatement(e, view, v.leader, "pb1", m.V), m.Sigma1) && n.partialVerify(from, n.agreementStatement(e, view, v.leader, "pb2", m.V), m.Stage2Share) {
-				chosen = m
-				countY++
-				y.AddSignature(from, m.Stage2Share)
+			valOK := v.voteChosenYes != nil && bytes.Equal(v.voteChosenYes.V, m.V) && bytes.Equal(v.voteChosenYes.Sigma1, m.Sigma1)
+			if !valOK {
+				_, ok := n.validateVector(m.V, a.baseline)
+				valOK = ok && n.thresholdVerify(n.agreementStatement(e, view, v.leader, "pb1", m.V), m.Sigma1)
 			}
-		} else if n.thresholdVerify(n.agreementStatement(e, view, v.leader, "prevote-no", nil), m.SigmaPN) && n.partialVerify(from, n.agreementStatement(e, view, v.leader, "unlocked", nil), m.UnlockedShare) {
-			countN++
-			nc.AddSignature(from, m.UnlockedShare)
+			if valOK && n.partialVerify(from, n.agreementStatement(e, view, v.leader, "pb2", m.V), m.Stage2Share) {
+				v.voteChosenYes = m
+				v.voteYesCount++
+				v.voteYesParts.AddSignature(from, m.Stage2Share)
+			}
+		} else {
+			pnHash := sha256.Sum256(m.SigmaPN)
+			pnOK := v.hasVerifiedNoPN && pnHash == v.verifiedNoPNSigHash
+			if !pnOK {
+				if prevoteNoStmt == nil {
+					prevoteNoStmt = n.agreementStatement(e, view, v.leader, "prevote-no", nil)
+				}
+				pnOK = n.thresholdVerify(prevoteNoStmt, m.SigmaPN)
+				if pnOK {
+					v.verifiedNoPNSigHash = pnHash
+					v.hasVerifiedNoPN = true
+				}
+			}
+			if pnOK {
+				if unlockedStmt == nil {
+					unlockedStmt = n.agreementStatement(e, view, v.leader, "unlocked", nil)
+				}
+				if n.partialVerify(from, unlockedStmt, m.UnlockedShare) {
+					v.voteNoCount++
+					v.voteNoParts.AddSignature(from, m.UnlockedShare)
+				}
+			}
 		}
 	}
-	if countY >= n.QuorumNum {
-		sig, err := y.ReconstructSignatureAndVerify(n.agreementStatement(e, view, v.leader, "pb2", chosen.V))
+	if v.voteYesCount >= n.QuorumNum && v.voteChosenYes != nil {
+		sig, err := v.voteYesParts.ReconstructSignatureAndVerify(n.agreementStatement(e, view, v.leader, "pb2", v.voteChosenYes.V))
 		if err == nil {
-			n.decideAgreement(a, &HALTMsg{Proposer: n.Name, ID: e, View: view, Leader: v.leader, V: chosen.V, Sigma2: sig, Election: v.coinProof})
+			n.decideAgreement(a, &HALTMsg{Proposer: n.Name, ID: e, View: view, Leader: v.leader, V: v.voteChosenYes.V, Sigma2: sig, Election: v.coinProof})
 		}
 		return
 	}
-	if countY+countN < n.QuorumNum {
+	if v.voteYesCount+v.voteNoCount < n.QuorumNum {
 		return
 	}
 	var proof []viewProof
 	var value []byte
-	if chosen != nil {
-		proof = []viewProof{{View: view, Leader: v.leader, Yes: true, Coin: v.coinProof, Signature: chosen.Sigma1}}
-		value = chosen.V
+	if v.voteChosenYes != nil {
+		proof = []viewProof{{View: view, Leader: v.leader, Yes: true, Coin: v.coinProof, Signature: v.voteChosenYes.Sigma1}}
+		value = v.voteChosenYes.V
 	} else {
 		if v.input == nil {
 			return
 		}
-		sig, err := nc.ReconstructSignatureAndVerify(n.agreementStatement(e, view, v.leader, "unlocked", nil))
+		sig, err := v.voteNoParts.ReconstructSignatureAndVerify(n.agreementStatement(e, view, v.leader, "unlocked", nil))
 		if err != nil {
 			return
 		}
@@ -618,6 +720,9 @@ func (n *Node) retransmitAgreement() {
 	}
 	if v.doneSent {
 		_ = n.broadcastDoneMsg(&DONEMsg{Proposer: n.Name, ID: a.epoch, View: a.view})
+	}
+	if v.coinSent && len(v.ownCoinShare) > 0 {
+		_ = n.broadcastMessage(le.SHAREMsg{Lename: fmt.Sprintf("DumboNG-r%d-v%d-smvba-le-%s", a.epoch, a.view, n.Name), Sender: n.Name, InstanceID: a.view, PartialSig: v.ownCoinShare}, SMVBA_LE_SHARETag)
 	}
 	if v.prevote != nil {
 		_ = n.broadcastPreVoteMsg(v.prevote)

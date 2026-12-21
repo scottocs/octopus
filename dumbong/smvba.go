@@ -52,4 +52,7 @@ func (n *Node) pruneCommittedPayloadsLocked() {
 			}
 		}
 	}
+	if n.safety != nil {
+		n.safety.pruneVerifiedLocked()
+	}
 }

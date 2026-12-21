@@ -191,3 +191,77 @@ func TestSafetyMVBAReorderingAndByzantineMessages(t *testing.T) {
 		})
 	}
 }
+
+func TestVerifyBroadcastQCCacheAndReplayRejection(t *testing.T) {
+	n, cs := safetyTestNode(t, 4, 1, 2)
+	_, certs := certifiedChain(t, n, cs, 0, 2)
+	c0 := certs[0]
+	if !n.verifyBroadcastQC(0, 1, c0.Digest, c0.ThresholdSig) {
+		t.Fatal("valid QC rejected")
+	}
+	if len(n.safety.verifiedQCs) != 1 {
+		t.Fatalf("expected 1 cached QC, got %d", len(n.safety.verifiedQCs))
+	}
+	// Cache hit must succeed, while position/digest/sig tampering must still fail.
+	if !n.verifyBroadcastQC(0, 1, c0.Digest, c0.ThresholdSig) {
+		t.Fatal("cached QC rejected")
+	}
+	if n.verifyBroadcastQC(1, 1, c0.Digest, c0.ThresholdSig) || n.verifyBroadcastQC(0, 2, c0.Digest, c0.ThresholdSig) {
+		t.Fatal("QC replay across position accepted")
+	}
+	badDigest := bytes.Clone(c0.Digest)
+	badDigest[0] ^= 0xff
+	if n.verifyBroadcastQC(0, 1, badDigest, c0.ThresholdSig) {
+		t.Fatal("tampered digest accepted")
+	}
+	badSig := bytes.Clone(c0.ThresholdSig)
+	badSig[0] ^= 0xff
+	if n.verifyBroadcastQC(0, 1, c0.Digest, badSig) {
+		t.Fatal("tampered QC signature accepted")
+	}
+}
+
+func TestAgreementDedupAndStaleViewHandling(t *testing.T) {
+	n, cs := safetyTestNode(t, 4, 1, 2)
+	data, _ := vectorFixture(t, n, cs)
+	echoes := 0
+	n.safety.send = func(_ string, tag uint8, _ any) {
+		if tag == SMVBA_PB1_ECHOTag {
+			echoes++
+		}
+	}
+	val := pb.VALMsg{
+		Pbname:   "DumboNG-r0-v0-smvba-pb1-node0",
+		Proposer: "node0",
+		DataSN:   0,
+		Data:     data,
+	}
+	n.applyAgreement(agreementEvent{0, 0, SMVBA_PB1_VALTag, val})
+	n.applyAgreement(agreementEvent{0, 0, SMVBA_PB1_VALTag, val})
+	if echoes != 2 {
+		t.Fatalf("expected duplicate PB1 VAL to resend cached echo, got %d echoes", echoes)
+	}
+	// Equivocating second payload for same (view, stage, pid) must not produce an echo.
+	equiv := val
+	equiv.Data = []byte("conflicting-vector")
+	n.applyAgreement(agreementEvent{0, 0, SMVBA_PB1_VALTag, equiv})
+	if echoes != 2 {
+		t.Fatalf("equivocating PB1 VAL produced an echo: %d", echoes)
+	}
+	// Stale view non-HALT events must be ignored once agreement advances view.
+	a := n.ensureAgreement()
+	a.view = 1
+	n.applyAgreement(agreementEvent{0, 0, SMVBA_DONETag, DONEMsg{Proposer: "node0", ID: 0, View: 0}})
+	if a.at(n, 0).done["node0"] {
+		t.Fatal("stale view DONE mutated old view state")
+	}
+
+	// Non-canonical trailing bytes on an otherwise valid election proof must be rejected.
+	coin := testThreshold(t, n, cs, n.agreementStatement(0, 0, 0, "election", nil))
+	if _, ok := n.elected(0, 0, coin); !ok {
+		t.Fatal("canonical election proof rejected")
+	}
+	if _, ok := n.elected(0, 0, append(bytes.Clone(coin), 0x00)); ok {
+		t.Fatal("non-canonical election proof with trailing byte accepted")
+	}
+}
