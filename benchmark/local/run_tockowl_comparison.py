@@ -141,7 +141,26 @@ def validate_tockowl_phases(details, quorum):
         raise ValueError("TockOwl lacks a quorum of distinct three-phase certificate owners")
 
 
-def validate(folder, protocol, n, batch, rounds, faults=0):
+def parse_memory_bytes(spec):
+    s = str(spec).strip().lower()
+    if s.endswith("g"):
+        return int(float(s[:-1]) * 1024**3)
+    if s.endswith("m"):
+        return int(float(s[:-1]) * 1024**2)
+    return int(s)
+
+
+def load_topology_regions(path):
+    mapping = {}
+    with path.open(newline="") as f:
+        for row in csv.DictReader(f):
+            mapping[int(row["source_node"])] = row["source_region"].strip()
+    if not mapping:
+        return REGIONS
+    return tuple(mapping[k] for k in sorted(mapping))
+
+
+def validate(folder, protocol, n, batch, rounds, faults=0, memory_bytes=1_073_741_824):
     sets, hashes, details = [], [], []
     import yaml
     provenance = folder / "container-provenance.json"
@@ -160,7 +179,7 @@ def validate(folder, protocol, n, batch, rounds, faults=0):
         state = container["State"]
         if state.get("OOMKilled") or state.get("Error"):
             raise ValueError(f"node{i}: Docker error or OOM")
-        if container["HostConfig"]["NanoCpus"] != 1_000_000_000 or container["HostConfig"]["Memory"] != 1_073_741_824:
+        if container["HostConfig"]["NanoCpus"] != 1_000_000_000 or container["HostConfig"]["Memory"] != memory_bytes:
             raise ValueError("container resource limits differ")
         conf = yaml.safe_load((folder / "config" / f"node{i}_0.yaml").read_text())
         if conf["protocol"] != protocol or conf["batch_size"] != batch or conf["round"] != rounds or not conf["use_threshold_crypto"]:
@@ -258,6 +277,9 @@ def main():
     p.add_argument("--base-image", default="debian:bookworm-slim")
     p.add_argument("--runtime-base", help="use a cached native image already containing bash, iproute2, procps and stress-ng")
     p.add_argument("--bandwidth", default="none", help="per-node egress rate; use 'none' for unlimited bandwidth")
+    p.add_argument("--memory", default="1g", help="Docker memory limit per container (e.g. 1g, 3g)")
+    p.add_argument("--go-memory-limit", default="256MiB", help="GOMEMLIMIT inside container (e.g. 256MiB, 2GiB)")
+    p.add_argument("--continue-on-error", action="store_true", help="log failure and continue remaining runs")
     p.add_argument("--allow-oversubscription",action="store_true",help="Explicitly allow host CPU/memory oversubscription; recorded in provenance")
     p.add_argument("--resume", action="store_true")
     args = p.parse_args()
@@ -320,7 +342,7 @@ def main():
         metadata = dict(nodes=args.nodes, batch_sizes=args.batch_sizes, protocols=args.protocols, rounds=args.rounds, runs=args.runs,
                         tx_size=250, faults=args.faults, threshold_crypto=True, host_oversubscribed=oversubscribed, gomaxprocs=1,
                         octopus_batch_width=DEFAULT_OCTOPUS_WIDTH, octopus_producer_space=DEFAULT_OCTOPUS_WINDOW, application_cbc_pacing=False,
-                        cpus_per_node=1, memory_per_node="1g", go_memory_limit="256MiB", bandwidth=bandwidth,
+                        cpus_per_node=1, memory_per_node=args.memory, go_memory_limit=args.go_memory_limit, bandwidth=bandwidth,
                         octopus_aba_input_zero_delay_ms=octopus_delay_ms,
                         wait_seconds=10, image_base=build_base, runtime_base_id=runtime_base_id, binary_sha256=binary_hash,
                         topology_sha256=hashlib.sha256(topology.read_bytes()).hexdigest(),
@@ -349,20 +371,22 @@ def main():
             dest = source / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(PROJECT / name, dest)
+    memory_bytes = parse_memory_bytes(args.memory)
+    topo_regions = load_topology_regions(topology)
     stamp = hashlib.sha256(str(output).encode()).hexdigest()[:12]
-    image = "octopus-comparison:" + binary_hash[:12]
+    image = "octopus-comparison:" + hashlib.sha256(f"{binary_hash}:{args.go_memory_limit}".encode()).hexdigest()[:12]
     stage = output / "image"
     stage.mkdir(exist_ok=True)
     shutil.copy2(binary, stage / "octopus-node")
     shutil.copy2(PROJECT / "benchmark/docker/local-entrypoint.sh", stage / "entrypoint.sh")
-    (stage / "Dockerfile").write_text(f"FROM {build_base}\n{install_tools}COPY octopus-node /usr/local/bin/octopus-node\nCOPY entrypoint.sh /usr/local/bin/octopus-local-entrypoint\nRUN chmod +x /usr/local/bin/octopus-node /usr/local/bin/octopus-local-entrypoint\nENV GOMEMLIMIT=256MiB GOMAXPROCS=1\nENTRYPOINT [\"/usr/local/bin/octopus-local-entrypoint\"]\n")
+    (stage / "Dockerfile").write_text(f"FROM {build_base}\n{install_tools}COPY octopus-node /usr/local/bin/octopus-node\nCOPY entrypoint.sh /usr/local/bin/octopus-local-entrypoint\nRUN chmod +x /usr/local/bin/octopus-node /usr/local/bin/octopus-local-entrypoint\nENV GOMEMLIMIT={args.go_memory_limit} GOMAXPROCS=1\nENTRYPOINT [\"/usr/local/bin/octopus-local-entrypoint\"]\n")
     command(["docker", "build", "--platform", "linux/"+arch, "-t", image, str(stage)], stdout=subprocess.DEVNULL)
     dump(output / "image-provenance.json", json.loads(command(["docker", "image", "inspect", image], capture_output=True).stdout)[0])
     runtime = output / "raw"
     runtime.mkdir(exist_ok=True)
     PathMaker.download_path = staticmethod(lambda: str(runtime))
     class Bench(DockerLocalBench):
-        WAN8_REGIONS = REGIONS
+        WAN8_REGIONS = topo_regions
         IMAGE_NAME = image
         NETWORK_NAME = "protocol-comparison-" + stamp
         def _build_image(self):
@@ -404,17 +428,20 @@ def main():
                                       producer_space=DEFAULT_OCTOPUS_WINDOW,
                                       use_threshold_crypto=True)
                         sim = dict(topology_csvs=[str(topology)], intra_region_rtt_ms=1, intra_region_jitter_ms=0,
-                                   bandwidth=bandwidth, cpus="1", memory="1g", wait_seconds=10, max_run_seconds=args.timeout - 15,
+                                   bandwidth=bandwidth, cpus="1", memory=args.memory, wait_seconds=10, max_run_seconds=args.timeout - 15,
                                    resource_sample_interval=5, run_label=f"r{rep}")
                         bench = Bench(params, sim)
                         try:
                             result = bench.run()
                         except Exception as exc:
                             dump(output / "FAILED.json",dict(protocol=protocol,nodes=n,faults=faults,batch_size=batch,repetition=rep,error=str(exc),kind="benchmark failure"))
+                            if args.continue_on_error:
+                                print(f"FAILED (benchmark) rep={rep} n={n} f={faults} b={batch} {protocol}: {exc}", flush=True)
+                                continue
                             raise
                         folder = Path(PathMaker.benchmark_path(protocol, bench.config_name))
                         try:
-                            details = validate(folder, protocol, n, batch, args.rounds, faults)
+                            details = validate(folder, protocol, n, batch, args.rounds, faults, memory_bytes=memory_bytes)
                             # Docker assigns silent replicas the highest node IDs.
                             agreement = agreement_metrics(
                                 folder / "stats", protocol, n, args.rounds, dict(enumerate(details))
@@ -425,6 +452,9 @@ def main():
                                 raise ValueError("Octopus-only ABA delay leaked into another protocol")
                         except Exception as exc:
                             dump(output / "FAILED.json",dict(protocol=protocol,nodes=n,faults=faults,batch_size=batch,repetition=rep,error=str(exc),kind="validation failure",raw=str(folder)))
+                            if args.continue_on_error:
+                                print(f"FAILED (validation) rep={rep} n={n} f={faults} b={batch} {protocol}: {exc}", flush=True)
+                                continue
                             raise
                         stats = result.node_stats
                         latency = [sum(b[k] for k in ("broadcast_ms", "wait_ms", "agreement_ms")) / 1000 for ns in stats for b in ns.blocks]
