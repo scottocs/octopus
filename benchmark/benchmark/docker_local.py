@@ -62,6 +62,12 @@ class DockerLocalBench:
         self.intra_region_jitter_ms = float(
             simulation_parameters.get('intra_region_jitter_ms', 0.1)
         )
+        raw_link_bw_col = str(
+            simulation_parameters.get('link_bandwidth_col', '')
+        ).strip()
+        self.link_bandwidth_col = (
+            '' if raw_link_bw_col.lower() in ('', 'none') else raw_link_bw_col
+        )
         self.topology_profile = (
             self._load_topology_profile(self.topology_csvs)
             if self.topology_csvs
@@ -100,6 +106,8 @@ class DockerLocalBench:
             'rtt_avg_ms',
             'rtt_mdev_ms',
         }
+        if self.link_bandwidth_col:
+            required_fields.add(self.link_bandwidth_col)
 
         try:
             for path in paths:
@@ -141,8 +149,13 @@ class DockerLocalBench:
                         rtt_mdev_ms = float(row['rtt_mdev_ms'])
                         if rtt_avg_ms <= 0 or rtt_mdev_ms < 0:
                             raise ValueError('RTT values must be positive')
+                        bw_mbps = None
+                        if self.link_bandwidth_col:
+                            bw_mbps = float(row[self.link_bandwidth_col])
+                            if bw_mbps <= 0:
+                                raise ValueError('link bandwidth must be positive')
                         samples[(source_region, destination_region)].append(
-                            (rtt_avg_ms, rtt_mdev_ms)
+                            (rtt_avg_ms, rtt_mdev_ms, bw_mbps)
                         )
         except (OSError, TypeError, ValueError) as e:
             raise BenchError('Invalid WAN topology CSV', e)
@@ -176,15 +189,19 @@ class DockerLocalBench:
             jitter_ms = (
                 cross_sample_std_ms ** 2 + mdev_rms_ms ** 2
             ) ** 0.5 / 2
+            bw_values = [value[2] for value in values if value[2] is not None]
+            bw_mbps = statistics.fmean(bw_values) if bw_values else None
             links[pair] = {
                 'samples': len(values),
                 'rtt_mean_ms': rtt_mean_ms,
                 'delay_ms': rtt_mean_ms / 2,
                 'jitter_ms': jitter_ms,
+                'bw_mbps': bw_mbps,
             }
+            bw_part = f',{bw_mbps:.6f}' if bw_mbps is not None else ''
             canonical.append(
                 f'{pair[0]},{pair[1]},{len(values)},'
-                f'{rtt_mean_ms:.9f},{jitter_ms:.9f}'
+                f'{rtt_mean_ms:.9f},{jitter_ms:.9f}{bw_part}'
             )
 
         digest = hashlib.sha256('\n'.join(canonical).encode('utf-8')).hexdigest()
@@ -215,13 +232,18 @@ class DockerLocalBench:
             if source_region == destination_region:
                 delay_ms = self.intra_region_rtt_ms / 2
                 jitter_ms = self.intra_region_jitter_ms
+                bw_mbps = None
             else:
                 link = self.topology_profile['links'][
                     (source_region, destination_region)
                 ]
                 delay_ms = link['delay_ms']
                 jitter_ms = link['jitter_ms']
-            rows.append((f'node{destination_id}', delay_ms, jitter_ms))
+                bw_mbps = link.get('bw_mbps')
+            if self.link_bandwidth_col:
+                rows.append((f'node{destination_id}', delay_ms, jitter_ms, bw_mbps))
+            else:
+                rows.append((f'node{destination_id}', delay_ms, jitter_ms))
         return rows
 
     def _write_topology_profiles(self, nodes, protocol, config_name):
@@ -232,14 +254,17 @@ class DockerLocalBench:
             path = os.path.join(config_dir, f'netem-node{node_id}.tsv')
             with open(path, 'w', newline='', encoding='utf-8') as f:
                 writer = csv.writer(f, delimiter='\t', lineterminator='\n')
-                for destination, delay_ms, jitter_ms in self._topology_rows_for_node(
-                    node_id, nodes
-                ):
-                    writer.writerow([
+                for entry in self._topology_rows_for_node(node_id, nodes):
+                    destination, delay_ms, jitter_ms = entry[:3]
+                    bw_mbps = entry[3] if len(entry) > 3 else None
+                    row = [
                         destination,
                         f'{delay_ms:.6f}',
                         f'{jitter_ms:.6f}',
-                    ])
+                    ]
+                    if bw_mbps is not None:
+                        row.append(f'{bw_mbps:.2f}mbit')
+                    writer.writerow(row)
 
         summary_path = os.path.join(config_dir, 'netem-topology-summary.csv')
         with open(summary_path, 'w', newline='', encoding='utf-8') as f:
@@ -251,8 +276,10 @@ class DockerLocalBench:
                 'rtt_mean_ms',
                 'one_way_delay_ms',
                 'one_way_jitter_ms',
+                'link_bw_mbps',
             ])
             for pair, link in sorted(self.topology_profile['links'].items()):
+                bw_str = f'{link["bw_mbps"]:.2f}' if link.get('bw_mbps') is not None else ''
                 writer.writerow([
                     pair[0],
                     pair[1],
@@ -260,6 +287,7 @@ class DockerLocalBench:
                     f'{link["rtt_mean_ms"]:.6f}',
                     f'{link["delay_ms"]:.6f}',
                     f'{link["jitter_ms"]:.6f}',
+                    bw_str,
                 ])
 
     @staticmethod

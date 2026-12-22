@@ -52,13 +52,14 @@ resolve_node_ip() {
 apply_topology_netem() {
     local profile="$1"
     local bandwidth="${NETEM_BANDWIDTH:-1000gbit}"
-    local destination delay_ms jitter_ms extra ip
+    local destination delay_ms jitter_ms link_bw extra ip
     local -a destinations=()
     local -a delays=()
     local -a jitters=()
+    local -a link_bws=()
     local -a ips=()
 
-    while read -r destination delay_ms jitter_ms extra; do
+    while read -r destination delay_ms jitter_ms link_bw extra; do
         [[ -z "${destination:-}" || "$destination" == \#* ]] && continue
         if [[ ! "$destination" =~ ^node[0-9]+$ ]]; then
             echo "Invalid topology destination: $destination" >&2
@@ -72,10 +73,15 @@ apply_topology_netem() {
             echo "Invalid topology jitter for $destination: $jitter_ms" >&2
             return 1
         fi
+        if [[ -n "${link_bw:-}" && ! "$link_bw" =~ ^[0-9]+([.][0-9]+)?(kbit|mbit|gbit)$ ]]; then
+            echo "Invalid topology link bandwidth for $destination: $link_bw" >&2
+            return 1
+        fi
         ip="$(resolve_node_ip "$destination")"
         destinations+=("$destination")
         delays+=("$delay_ms")
         jitters+=("$jitter_ms")
+        link_bws+=("${link_bw:-}")
         ips+=("$ip")
     done < "$profile"
 
@@ -90,12 +96,17 @@ apply_topology_netem() {
     tc class add dev eth0 parent 1:1 classid 1:fff htb \
         rate 1kbit ceil "$bandwidth" burst 64k cburst 64k quantum 1500
 
-    local index minor
+    local index minor child_ceil child_rate
     local -a netem_args
     for index in "${!destinations[@]}"; do
         minor=$((16 + index))
+        child_ceil="${link_bws[$index]:-$bandwidth}"
+        child_rate="1mbit"
+        if [[ "$child_ceil" == *kbit || "$bandwidth" == *kbit ]]; then
+            child_rate="1kbit"
+        fi
         tc class add dev eth0 parent 1:1 classid "1:$minor" htb \
-            rate 1kbit ceil "$bandwidth" burst 64k cburst 64k quantum 1500
+            rate "$child_rate" ceil "$child_ceil" burst 256k cburst 256k quantum 1500
         netem_args=(
             "delay" "${delays[$index]}ms"
             "limit" "100000"

@@ -277,6 +277,7 @@ def main():
     p.add_argument("--base-image", default="debian:bookworm-slim")
     p.add_argument("--runtime-base", help="use a cached native image already containing bash, iproute2, procps and stress-ng")
     p.add_argument("--bandwidth", default="none", help="per-node egress rate; use 'none' for unlimited bandwidth")
+    p.add_argument("--link-bandwidth-col", default="none", help="optional topology CSV column for per-link ceil (e.g. bw_p1_mbps, bw_p4_mbps)")
     p.add_argument("--memory", default="1g", help="Docker memory limit per container (e.g. 1g, 3g)")
     p.add_argument("--go-memory-limit", default="256MiB", help="GOMEMLIMIT inside container (e.g. 256MiB, 2GiB)")
     p.add_argument("--continue-on-error", action="store_true", help="log failure and continue remaining runs")
@@ -343,6 +344,7 @@ def main():
                         tx_size=250, faults=args.faults, threshold_crypto=True, host_oversubscribed=oversubscribed, gomaxprocs=1,
                         octopus_batch_width=DEFAULT_OCTOPUS_WIDTH, octopus_producer_space=DEFAULT_OCTOPUS_WINDOW, application_cbc_pacing=False,
                         cpus_per_node=1, memory_per_node=args.memory, go_memory_limit=args.go_memory_limit, bandwidth=bandwidth,
+                        link_bandwidth_col=args.link_bandwidth_col,
                         octopus_aba_input_zero_delay_ms=octopus_delay_ms,
                         wait_seconds=10, image_base=build_base, runtime_base_id=runtime_base_id, binary_sha256=binary_hash,
                         topology_sha256=hashlib.sha256(topology.read_bytes()).hexdigest(),
@@ -428,7 +430,8 @@ def main():
                                       producer_space=DEFAULT_OCTOPUS_WINDOW,
                                       use_threshold_crypto=True)
                         sim = dict(topology_csvs=[str(topology)], intra_region_rtt_ms=1, intra_region_jitter_ms=0,
-                                   bandwidth=bandwidth, cpus="1", memory=args.memory, wait_seconds=10, max_run_seconds=args.timeout - 15,
+                                   bandwidth=bandwidth, link_bandwidth_col=args.link_bandwidth_col,
+                                   cpus="1", memory=args.memory, wait_seconds=10, max_run_seconds=args.timeout - 15,
                                    resource_sample_interval=5, run_label=f"r{rep}")
                         bench = Bench(params, sim)
                         try:
