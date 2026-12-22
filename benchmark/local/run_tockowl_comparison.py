@@ -400,7 +400,7 @@ def main():
                 dump(target / "container-provenance.json", json.loads(inspected.stdout))
             super()._collect_logs(containers, protocol, config_name)
         def _stop_containers(self, containers):
-            deadline = time.monotonic() + 12
+            deadline = time.monotonic() + 30
             # Silent replicas sleep until Docker stops them. Only wait for active replicas to exit.
             active = containers[:len(containers) - self.faults]
             while self.last_completed_early and self._running_containers(active) and time.monotonic() < deadline:
