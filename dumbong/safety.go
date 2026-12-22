@@ -13,6 +13,7 @@ import (
 
 	primitive "octopus/broadcast_primitive/utils"
 	"octopus/common/base"
+	"octopus/common/network"
 	"octopus/common/utils"
 	"octopus/sign"
 )
@@ -23,7 +24,9 @@ type signedProposal struct {
 }
 
 const (
-	pullRetryInterval      = 150 * time.Millisecond
+	pullRetryInterval      = time.Second
+	broadcastRetryInitial  = 5 * time.Second
+	broadcastRetryMax      = 30 * time.Second
 	maxVerifiedMetaEntries = 8192
 	maxArchivedHintEntries = 8192
 	maxVerifiedQCEntries   = 8192
@@ -556,14 +559,65 @@ func (n *Node) handleBroadcastVote(m *BroadcastVoteMsg) {
 	}
 	wake(n.voteReady[m.Epoch])
 }
+func (n *Node) retransmitProposalToMissingPeers(epoch uint64) {
+	n.broadcastLock.RLock()
+	if n.broadcastCertified[epoch] {
+		n.broadcastLock.RUnlock()
+		return
+	}
+	hash := bytes.Clone(n.safety.ownDigests[epoch])
+	var voted map[string]bool
+	if byEpoch := n.broadcastVotes[epoch]; byEpoch != nil {
+		voted = byEpoch[n.Index]
+	}
+	missingAddrs := make(map[string]string, len(n.ClusterAddr))
+	for name, addr := range n.ClusterAddr {
+		if name == n.Name || voted[name] {
+			continue
+		}
+		missingAddrs[name] = addr
+	}
+	n.broadcastLock.RUnlock()
+	if len(missingAddrs) == 0 || len(hash) != sha256.Size {
+		return
+	}
+	p, ok := n.safety.deliveryProposal(n.Index, epoch, hash)
+	if !ok {
+		return
+	}
+	msg := &BroadcastProposalMsg{
+		Proposer:         n.Name,
+		Epoch:            epoch,
+		Block:            p.Block,
+		PrevThresholdSig: p.Block.PrevThresholdSig,
+		AuthorSignature:  p.Signature,
+	}
+	if n.safety != nil && n.safety.send != nil {
+		for to := range missingAddrs {
+			n.safety.send(to, BroadcastProposalTag, msg)
+		}
+		return
+	}
+	if n.Trans == nil {
+		return
+	}
+	_ = network.BroadcastMessageParallel(msg, BroadcastProposalTag, n.PrivateKey, missingAddrs, n.ClusterPort, n.Trans)
+}
+
 func (n *Node) waitForVoteShares(epoch uint64) {
 	n.broadcastLock.Lock()
+	if n.broadcastCertified[epoch] {
+		delete(n.voteReady, epoch)
+		n.broadcastLock.Unlock()
+		return
+	}
 	if n.voteReady[epoch] == nil {
 		n.voteReady[epoch] = make(chan struct{}, 1)
 	}
 	c := n.voteReady[epoch]
 	n.broadcastLock.Unlock()
-	timer := time.NewTicker(time.Second)
+	delay := broadcastRetryInitial
+	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	waiting := true
 	for waiting {
@@ -573,12 +627,12 @@ func (n *Node) waitForVoteShares(epoch uint64) {
 		case <-n.stopChan:
 			waiting = false
 		case <-timer.C:
-			n.broadcastLock.RLock()
-			hash := bytes.Clone(n.safety.ownDigests[epoch])
-			n.broadcastLock.RUnlock()
-			if p, ok := n.safety.deliveryProposal(n.Index, epoch, hash); ok {
-				_ = n.broadcastMessage(&BroadcastProposalMsg{Proposer: n.Name, Epoch: epoch, Block: p.Block, PrevThresholdSig: p.Block.PrevThresholdSig, AuthorSignature: p.Signature}, BroadcastProposalTag)
+			n.retransmitProposalToMissingPeers(epoch)
+			delay *= 2
+			if delay > broadcastRetryMax {
+				delay = broadcastRetryMax
 			}
+			timer.Reset(delay)
 		}
 	}
 	n.broadcastLock.Lock()

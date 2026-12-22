@@ -322,3 +322,45 @@ func TestRecoveryBoundsFullBlockRequestsAndRotatesPeers(t *testing.T) {
 		t.Fatalf("expected recovery and no further requests: peers=%v voted=%d", peers, n.safety.voted[0])
 	}
 }
+
+func TestRetransmitProposalSkipsSelfVotedAndCertified(t *testing.T) {
+	n, cs := safetyTestNode(t, 4, 0, 2)
+	sent := map[string]int{}
+	n.safety.send = func(to string, tag uint8, msg any) {
+		if tag == BroadcastProposalTag {
+			sent[to]++
+		}
+	}
+	b := n.NewBlockWithSlot(1, nil)
+	if err := n.broadcastProposal(b, nil); err != nil {
+		t.Fatalf("broadcastProposal failed: %v", err)
+	}
+	// Record votes from node0 (self) and node1; only node2 and node3 remain missing.
+	digest := n.safety.ownDigests[1]
+	statement := broadcastStatement(0, 1, digest)
+	for _, voter := range []int{0, 1} {
+		n.handleBroadcastVote(&BroadcastVoteMsg{
+			Proposer:   cs[voter].Name,
+			Epoch:      1,
+			ProposerID: 0,
+			SigShare:   sign.SignTSPartial(cs[voter].TsPrivateKey, statement),
+		})
+	}
+	sent = map[string]int{}
+	n.retransmitProposalToMissingPeers(1)
+	if sent["node0"] != 0 || sent["node1"] != 0 || sent["node2"] != 1 || sent["node3"] != 1 {
+		t.Fatalf("unexpected targeted retransmit set: %v", sent)
+	}
+	// Once quorum (3 votes) certifies slot 1, no further retransmissions occur.
+	n.handleBroadcastVote(&BroadcastVoteMsg{
+		Proposer:   cs[2].Name,
+		Epoch:      1,
+		ProposerID: 0,
+		SigShare:   sign.SignTSPartial(cs[2].TsPrivateKey, statement),
+	})
+	sent = map[string]int{}
+	n.retransmitProposalToMissingPeers(1)
+	if len(sent) != 0 {
+		t.Fatalf("certified slot still retransmitted to %v", sent)
+	}
+}
