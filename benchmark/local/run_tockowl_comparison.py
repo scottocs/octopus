@@ -21,6 +21,7 @@ sys.path.insert(0, str(PROJECT / "benchmark"))
 
 from performance.agreement import agreement_metrics, summarize_metrics
 
+DEFAULT_ROUNDS = 50
 PROTOCOLS = ("octopus", "tockowl", "dumbong", "fin", "aleabft")
 REGIONS = ("us-east-1", "us-west-2", "eu-central-1", "ap-southeast-1")
 
@@ -269,7 +270,7 @@ def main():
     p.add_argument("--protocols", nargs="+", choices=PROTOCOLS, default=["octopus","tockowl"])
     p.add_argument("--nodes", nargs="+", type=int, default=[4, 8, 12, 16])
     p.add_argument("--batch-sizes", nargs="+", type=int, default=[500, 1000])
-    p.add_argument("--rounds", type=int, default=30)
+    p.add_argument("--rounds", type=int, default=DEFAULT_ROUNDS)
     p.add_argument("--runs", type=int, default=5)
     p.add_argument("--faults", nargs="+", type=lambda x: x if x == "max" else int(x), default=[0],
                    metavar="COUNT|max", help="silent replicas (highest IDs), e.g. --faults 1 max. max = floor((n-1)/3)")

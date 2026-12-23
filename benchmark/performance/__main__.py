@@ -21,7 +21,7 @@ def main():
     p.add_argument("--nodes", nargs="+", type=int, choices=SIZES, default=SIZES)
     p.add_argument("--protocols", nargs="+", choices=PROTOCOLS, default=PROTOCOLS)
     p.add_argument("--reps", type=int, default=3)
-    p.add_argument("--rounds", type=int, default=120)
+    p.add_argument("--rounds", type=int, help="Defaults to 50, or 120 for the Octopus width sweep")
     p.add_argument("--ell", type=int, default=DEFAULT_OCTOPUS_WIDTH)
     p.add_argument("--window", type=int, default=DEFAULT_OCTOPUS_WINDOW)
     p.add_argument("--queue", type=int, default=1)

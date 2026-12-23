@@ -7,7 +7,7 @@ from itertools import product
 from pathlib import Path
 
 from benchmark.config import DEFAULT_OCTOPUS_WIDTH, DEFAULT_OCTOPUS_WINDOW
-from local.run_tockowl_comparison import PROTOCOLS, protocol_order
+from local.run_tockowl_comparison import DEFAULT_ROUNDS, PROTOCOLS, protocol_order
 
 ROOT = Path(__file__).resolve().parents[2]
 SIZES = (4, 8, 16, 32, 64)
@@ -33,11 +33,15 @@ def active(case):
 
 
 def build_plan(
-    studies=STUDIES, nodes=SIZES, protocols=PROTOCOLS, reps=3, rounds=120,
+    studies=STUDIES, nodes=SIZES, protocols=PROTOCOLS, reps=3, rounds=None,
     ell=DEFAULT_OCTOPUS_WIDTH, window=DEFAULT_OCTOPUS_WINDOW, queue=1,
     batches=BATCHES, sensitivity_windows=SENSITIVITY_WINDOWS, max_silent_only=False,
     fixed_batch=1000, zero_delay_ms=15, ablation_window=4,
 ):
+    if rounds is None:
+        # The optional sensitivity grid includes widths 1, 2 and 3.
+        widths_vary = "sensitivity" in studies and "octopus" in protocols and any(n <= 32 for n in nodes)
+        rounds = 120 if widths_vary else DEFAULT_ROUNDS
     batches = tuple(dict.fromkeys(int(b) for b in batches))
     sensitivity_windows = tuple(dict.fromkeys(int(w) for w in sensitivity_windows))
     if reps < 1 or rounds < 1 or queue < 1 or ell < 1 or window < ell + 1:

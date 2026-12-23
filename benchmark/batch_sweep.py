@@ -21,7 +21,7 @@ def next_batch(b):
 
 
 def batch_plan(nodes, b):
-    return build_plan(studies=["batch"], nodes=nodes, batches=[b], rounds=120, reps=3,
+    return build_plan(studies=["batch"], nodes=nodes, batches=[b], reps=3,
                       ell=2, window=5, zero_delay_ms=20)
 
 
