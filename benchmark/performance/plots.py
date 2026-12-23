@@ -111,14 +111,13 @@ def plot(out):
     lines("tradeoff", split("batch"), "batch_size", "Throughput (kTPS)", SCALE[1:])
     lines("faults", split("faults"), "faults", "Silent replicas")
     scale = family("scale")
-    panels = [
-        (title, [x for x in scale if int(x["faults"]) == fn(int(x["nodes"]))])
-        for title, fn in (
-            ("No faults", lambda n: 0),
-            ("One silent replica", lambda n: 1),
-            ("Maximum silent faults", lambda n: (n - 1) // 3),
-        )
-    ]
+    panels = [("No faults", [x for x in scale if int(x["faults"]) == 0])]
+    single = [x for x in scale if int(x["faults"]) == 1]
+    # At n=4 a single silent replica is already the maximum.
+    if any((int(x["nodes"]) - 1) // 3 > 1 for x in single):
+        panels.append(("One silent replica", single))
+    maximum = [x for x in scale if int(x["faults"]) == (int(x["nodes"]) - 1) // 3]
+    panels.append(("Maximum silent faults", maximum))
     lines("scale", panels, "nodes", "Committee size")
     lines(
         "inclusion-tail",

@@ -13,6 +13,7 @@ from performance.runner import validate_plan
 def test_full_grid_reuses_measurements_and_rotates_failures():
     plan = build_plan()
     validate_plan(plan)
+    assert "max_silent_only" not in plan["options"]
     cases = plan["runs"]
     assert len(cases) == len({c["id"] for c in cases}) == 281 * 3
     assert sum("sensitivity" in c["studies"] for c in cases) == 72 * 3
@@ -40,7 +41,58 @@ def test_full_grid_reuses_measurements_and_rotates_failures():
     assert all(c["delay_ms"] is None and c["lookahead"] is None for c in cases if c["protocol"] != "octopus")
 
 
+def test_max_silent_only_keeps_baseline_and_deduplicates_scale():
+    plan = build_plan(studies=["batch", "scale", "sensitivity", "ablation"], max_silent_only=True)
+    validate_plan(plan)
+    cases = plan["runs"]
+    assert len(cases) == len({c["id"] for c in cases}) == 226 * 3
+    assert sum(not c["faults"] for c in cases) == 163 * 3
+    assert all(c["faults"] in (0, (c["nodes"] - 1) // 3) for c in cases)
+    main = [c for c in cases if "batch" in c["studies"] or "scale" in c["studies"]]
+    assert len(main) == 150 * 3
+    for n, maximum in [(4, 1), (8, 2), (16, 5), (32, 10), (64, 21)]:
+        scale = [c for c in main if c["nodes"] == n and "scale" in c["studies"]]
+        assert {c["faults"] for c in scale} == {0, maximum}
+        assert len(scale) == 2 * 5 * 3
+        assert all(c["batch_size"] == 1000 for c in scale)
+
+
+def test_max_silent_only_filters_intermediate_faults():
+    plan = build_plan(studies=["faults"], max_silent_only=True, reps=1)
+    validate_plan(plan)
+    assert {(c["nodes"], c["faults"]) for c in plan["runs"]} == {(16, 0), (16, 5), (32, 0), (32, 10)}
+
+
+def test_wan_first_batch_is_shared_and_later_batches_are_independent():
+    main = dict(ell=2, window=5, zero_delay_ms=20)
+    plan = build_plan(
+        studies=["batch", "scale", "sensitivity", "ablation"], max_silent_only=True,
+        batches=[2000], fixed_batch=2000, sensitivity_windows=[5, 8, 12], ablation_window=5, **main,
+    )
+    validate_plan(plan)
+    cases = plan["runs"]
+    assert len(cases) == len({c["id"] for c in cases}) == 378
+    assert sum(c["faults"] > 0 for c in cases) == 189
+    assert all(c["faults"] in (0, (c["nodes"] - 1) // 3) and c["batch_size"] == 2000 for c in cases)
+    assert all("scale" in c["studies"] for c in cases if "batch" in c["studies"])
+    octopus = [c for c in cases if c["protocol"] == "octopus"]
+    assert {(c["window"], c["delay_ms"]) for c in octopus if "scale" in c["studies"]} == {(5, 20)}
+    assert {(c["window"], c["delay_ms"]) for c in octopus if "sensitivity" in c["studies"]} == {
+        (5, 20), (8, 20), (12, 20),
+    }
+    assert {(c["window"], c["lookahead"], c["delay_ms"]) for c in octopus if "ablation" in c["studies"]} == {
+        (5, 1, 0), (5, 1, 20), (5, 2, 0), (5, 2, 20),
+    }
+    extra = build_plan(studies=["batch"], nodes=[8], batches=[4000], **main)
+    validate_plan(extra)
+    assert len(extra["runs"]) == 15
+    assert all(c["batch_size"] == 4000 and c["faults"] == 0 for c in extra["runs"])
+
+
 def test_invalid_matrix_inputs():
+    for args in (dict(zero_delay_ms=-1), dict(fixed_batch=0), dict(ablation_window=3)):
+        with pytest.raises(ValueError):
+            build_plan(**args)
     with pytest.raises(ValueError):
         build_plan(rounds=121)
     with pytest.raises(ValueError):

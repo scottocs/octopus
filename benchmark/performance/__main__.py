@@ -14,6 +14,10 @@ def main():
     p = sub.add_parser("plan")
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--studies", nargs="+", choices=STUDIES + OPTIONAL_STUDIES, default=STUDIES)
+    p.add_argument(
+        "--max-silent-only", action="store_true",
+        help="Keep fault-free cases and only the maximum silent count for each committee size",
+    )
     p.add_argument("--nodes", nargs="+", type=int, choices=SIZES, default=SIZES)
     p.add_argument("--protocols", nargs="+", choices=PROTOCOLS, default=PROTOCOLS)
     p.add_argument("--reps", type=int, default=3)
@@ -22,6 +26,12 @@ def main():
     p.add_argument("--window", type=int, default=DEFAULT_OCTOPUS_WINDOW)
     p.add_argument("--queue", type=int, default=1)
     p.add_argument("--batches", nargs="+", type=int, default=list(BATCHES))
+    p.add_argument("--fixed-batch", type=int, default=argparse.SUPPRESS,
+                   help="Transactions per block outside the batch sweeps")
+    p.add_argument("--zero-delay-ms", type=int, default=argparse.SUPPRESS,
+                   help="Octopus wait before proposing 0, also compared with 0 ms in the ablation")
+    p.add_argument("--ablation-window", type=int, default=argparse.SUPPRESS,
+                   help="Octopus producer window for the look-ahead and delay ablation")
     p.add_argument("--sensitivity-windows", nargs="+", type=int, default=list(SENSITIVITY_WINDOWS))
     r = sub.add_parser("run")
     r.add_argument("--plan", required=True, type=Path)

@@ -35,22 +35,29 @@ def active(case):
 def build_plan(
     studies=STUDIES, nodes=SIZES, protocols=PROTOCOLS, reps=3, rounds=120,
     ell=DEFAULT_OCTOPUS_WIDTH, window=DEFAULT_OCTOPUS_WINDOW, queue=1,
-    batches=BATCHES, sensitivity_windows=SENSITIVITY_WINDOWS,
+    batches=BATCHES, sensitivity_windows=SENSITIVITY_WINDOWS, max_silent_only=False,
+    fixed_batch=1000, zero_delay_ms=15, ablation_window=4,
 ):
     batches = tuple(dict.fromkeys(int(b) for b in batches))
     sensitivity_windows = tuple(dict.fromkeys(int(w) for w in sensitivity_windows))
     if reps < 1 or rounds < 1 or queue < 1 or ell < 1 or window < ell + 1:
         raise ValueError("invalid repetition, rounds, queue or producer window")
-    if not batches or any(b < 1 for b in batches):
+    if fixed_batch < 1 or not batches or any(b < 1 for b in batches):
         raise ValueError("invalid batch sizes")
+    if zero_delay_ms < 0:
+        raise ValueError("negative Octopus zero delay")
+    if ablation_window < 4:
+        raise ValueError("ablation requires a window >= 4 for ell=2 and two look-ahead columns")
     if not sensitivity_windows or any(w < 4 for w in sensitivity_windows):
         raise ValueError("invalid sensitivity windows (must be >= 4 for ell up to 3)")
     if len(set(protocols)) != len(protocols) or set(protocols) - set(PROTOCOLS):
         raise ValueError("duplicate or unsupported protocol")
     points = defaultdict(set)
 
-    def add(tag, n, s, b, width=ell, space=window, ahead=1, delay=15):
+    def add(tag, n, s, b, width=ell, space=window, ahead=1, delay=zero_delay_ms):
         if tag not in studies:
+            return
+        if max_silent_only and s not in (0, (n - 1) // 3):
             return
         for protocol in protocols:
             if tag in ("sensitivity", "ablation") and protocol != "octopus":
@@ -69,14 +76,14 @@ def build_plan(
                 add("batch", n, 0, b)
                 add("batch_fmax", n, f, b)
             for s, width, space in product((0, f), (1, 2, 3), sensitivity_windows):
-                add("sensitivity", n, s, 1000, width, space)
+                add("sensitivity", n, s, fixed_batch, width, space)
         for s in (0, 1, f):
-            add("scale", n, s, 1000)
+            add("scale", n, s, fixed_batch)
         for s in FAULTS.get(n, ()):
-            add("faults", n, s, 1000)
+            add("faults", n, s, fixed_batch)
         if n in FAULTS:
-            for s, ahead, delay in product((0, f), (1, 2), (0, 15)):
-                add("ablation", n, s, 1000, 2, 4, ahead, delay)
+            for s, ahead, delay in product((0, f), (1, 2), (0, zero_delay_ms)):
+                add("ablation", n, s, fixed_batch, 2, ablation_window, ahead, delay)
     if not points:
         raise ValueError("empty study selection")
     result = []
@@ -132,4 +139,12 @@ def build_plan(
         options["batches"] = list(batches)
     if sensitivity_windows != SENSITIVITY_WINDOWS:
         options["sensitivity_windows"] = list(sensitivity_windows)
+    if max_silent_only:
+        options["max_silent_only"] = True
+    if fixed_batch != 1000:
+        options["fixed_batch"] = fixed_batch
+    if zero_delay_ms != 15:
+        options["zero_delay_ms"] = zero_delay_ms
+    if ablation_window != 4:
+        options["ablation_window"] = ablation_window
     return {"version": 1, "repetitions": reps, "options": options, "runs": result}
