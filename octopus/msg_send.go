@@ -3,7 +3,6 @@ package octopus
 import (
 	"sort"
 	"strconv"
-	"sync"
 
 	"octopus/broadcast_primitive/cbc"
 	primitiveutils "octopus/broadcast_primitive/utils"
@@ -59,12 +58,18 @@ func (n *Node) broadcastOctopusVAL(cbcInst *cbc.ConsistentBroadcaster, epoch, da
 	}
 
 	targets := n.octopusVALTargets(epoch)
-	var wg sync.WaitGroup
+	// Wait for a quorum of remote sends (QuorumNum-1 plus self) so a single slow
+	// TCP link or silent fault cannot head-of-line block this proposer's next
+	// column, while the remaining goroutines still finish sending in the background.
+	waitFor := len(targets)
+	if n.QuorumNum > 1 && n.QuorumNum-1 < waitFor {
+		waitFor = n.QuorumNum - 1
+	}
+	done := make(chan struct{}, len(targets))
 	for _, targetName := range targets {
 		targetName := targetName
-		wg.Add(1)
 		go func() {
-			defer wg.Done()
+			defer func() { done <- struct{}{} }()
 			target := n.ClusterAddr[targetName] + ":" + strconv.Itoa(n.ClusterPort[targetName])
 			netConn, sendErr := n.Trans.GetConn(target)
 			if sendErr != nil {
@@ -79,7 +84,9 @@ func (n *Node) broadcastOctopusVAL(cbcInst *cbc.ConsistentBroadcaster, epoch, da
 			_ = n.Trans.ReturnConn(netConn)
 		}()
 	}
-	wg.Wait()
+	for i := 0; i < waitFor; i++ {
+		<-done
+	}
 	return nil
 }
 

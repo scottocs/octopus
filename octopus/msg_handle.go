@@ -344,6 +344,7 @@ func (n *Node) installCertificate(cert cbc.Certificate, pulled bool) {
 		// own finalized position must never be reopened.
 		requests := n.lookaheadRequestsLocked(k)
 		n.Lock.Unlock()
+		n.notifyCertificateAdaptiveDelay(k, i)
 		n.startABARequests(requests)
 		return
 	}
@@ -363,6 +364,7 @@ func (n *Node) installCertificate(cert cbc.Certificate, pulled bool) {
 	for peer := range waiters {
 		go n.sendPullResponse(&PullResponseMsg{Sender: n.Name, Epoch: k, ProposerID: i, DataHash: cert.DataHash, RQC: cert.FinalSig}, peer)
 	}
+	n.notifyCertificateAdaptiveDelay(k, i)
 	n.startABARequests(requests)
 	if pulled {
 		if data := n.cachedPayload(sn, cert.Proposer, cert.DataHash); data != nil {
@@ -523,6 +525,15 @@ func (n *Node) onABADecided(decision aba.Decision) {
 			n.Logger.Info("ABA decided false for block", "dataSN", decision.Start)
 		case n.isRootBatchRange(decision.Start, decision.End):
 			n.diagnostics.rootDecisionFalse.Add(1)
+			if n.NodeNum > 0 && n.abaRowThreshold > 0 {
+				n.getZeroDelay().observeRootDecidedFalse(
+					decision.Start/uint64(n.NodeNum),
+					uint64(n.abaRowThreshold),
+					uint64(n.NodeNum),
+					n.producerSpace,
+					n.abaInputZeroDelay,
+				)
+			}
 			if n.rootOnlyBestCase {
 				n.Logger.Error("root-only best-case invariant violated: root ABA decided false",
 					"start", decision.Start, "end", decision.End)
@@ -596,6 +607,65 @@ func (n *Node) onABADecided(decision aba.Decision) {
 		"start", decision.Start, "end", decision.End, "step", step)
 }
 
+func (n *Node) getZeroDelay() *adaptiveZeroDelay {
+	n.abaLock.Lock()
+	if n.zeroDelay == nil {
+		n.zeroDelay = newAdaptiveZeroDelay()
+	}
+	z := n.zeroDelay
+	n.abaLock.Unlock()
+	return z
+}
+
+func (n *Node) notifyCertificateAdaptiveDelay(col, pid uint64) {
+	if n.abaInputZeroDelay <= 0 || n.NodeNum <= 0 {
+		return
+	}
+	z := n.getZeroDelay()
+	z.observeProposerCert(col, pid)
+	now := time.Now()
+	nodeNum := uint64(n.NodeNum)
+
+	// 1. Early wakeup for any pending tentative-0 range whose certificates are now ready.
+	for _, req := range z.candidatesForColumn(col) {
+		if !n.hasRQCsForABARequest(req) {
+			continue
+		}
+		id := aba.ABAInstanceID{Start: req.start, End: req.end}
+		if readyReq, ok := z.claimEarlyWakeup(id, nodeNum, n.abaInputZeroDelay, now); ok {
+			readyReq.value = true
+			n.submitABAInput(readyReq)
+		}
+	}
+
+	// 2. Late-arrival tail measurement for root batches and row ranges.
+	if width := uint64(n.abaRowThreshold); width > 0 {
+		startCol := (col / width) * width
+		n.Lock.RLock()
+		allSeen := true
+		for c := startCol; c < startCol+width; c++ {
+			if counts := n.rqcByColumn[c]; counts == nil || counts.seen < n.NodeNum {
+				allSeen = false
+				break
+			}
+		}
+		n.Lock.RUnlock()
+		if allSeen {
+			z.observeLateRootComplete(startCol, n.abaInputZeroDelay, now)
+		}
+	}
+	z.observeLateRowsComplete(col, pid, func(startCol, endCol uint64) bool {
+		n.Lock.RLock()
+		defer n.Lock.RUnlock()
+		for c := startCol; c <= endCol; c++ {
+			if len(n.rqcDigests[c*nodeNum+pid]) == 0 {
+				return false
+			}
+		}
+		return true
+	}, n.abaInputZeroDelay, now)
+}
+
 // startABARequests reserves exactly one local input per range. Waiting for one
 // missing range never blocks another range whose certificates are ready.
 func (n *Node) startABARequests(requests []abaStartRequest) {
@@ -610,13 +680,28 @@ func (n *Node) startABARequests(requests []abaStartRequest) {
 			continue
 		}
 		n.abaLocalInputs[id] = true
+		if n.zeroDelay == nil {
+			n.zeroDelay = newAdaptiveZeroDelay()
+		}
+		z := n.zeroDelay
 		n.abaLock.Unlock()
 		request := req
 		if request.value || n.abaInputZeroDelay <= 0 {
 			n.submitABAInput(request)
 			continue
 		}
-		time.AfterFunc(n.abaInputZeroDelay, func() { n.submitABAInput(request) })
+		nodeNum := uint64(max(1, n.NodeNum))
+		startCol, endCol := request.start/nodeNum, request.end/nodeNum
+		pid := request.start % nodeNum
+		delay := z.currentDelay(request.root, pid, startCol, n.producerSpace, uint64(n.abaRowThreshold), n.abaInputZeroDelay)
+		z.registerPending(id, request, startCol, endCol, pid, delay, time.Now(), func() {
+			if expired, ok := z.popExpired(id, nodeNum); ok {
+				n.submitABAInput(expired)
+			}
+		})
+		if delay <= 0 {
+			n.submitABAInput(request)
+		}
 	}
 }
 

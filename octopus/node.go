@@ -96,6 +96,7 @@ type Node struct {
 	abaTimings      []base.AgreementTiming          // completed local decisions, protected by abaLock
 	agreementRanges map[aba.ABAInstanceID]time.Time // timing initialized once per ABA range
 	abaLocalInputs  map[aba.ABAInstanceID]bool      // reserved local inputs, including pending timers; protected by abaLock
+	zeroDelay       *adaptiveZeroDelay              // adaptive tentative-0 grace period controller
 	diagnostics     octopusDiagnostics
 	abaTransport    *control.Transport
 }
@@ -177,6 +178,7 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 	n.abaStarted = make(map[uint64]bool)
 	n.agreementRanges = make(map[aba.ABAInstanceID]time.Time)
 	n.abaLocalInputs = make(map[aba.ABAInstanceID]bool)
+	n.zeroDelay = newAdaptiveZeroDelay()
 
 	n.abaTransport = control.New(n.BaseNode, "Octopus", reflectedTypesMap, func(tag uint8, _ interface{}) bool { return tag >= ABA_BVALTag && tag <= ABA_FINISHTag })
 	return &n
@@ -206,7 +208,22 @@ func (n *Node) RunLoop() {
 			var shouldBroadcast bool
 
 			// Reserve the next height strictly under the lock to avoid duplicate broadcasts.
+			// Fast-forward past heights already finalized (e.g. decided DQC while lagging)
+			// so a transiently slow proposer rejoins the live frontier immediately instead
+			// of spending uplink bandwidth on already-committed dummy slots.
 			n.Lock.Lock()
+			if n.producerBroadcastCurHeight < n.ledger.H {
+				n.producerBroadcastCurHeight = n.ledger.H
+			}
+			for n.producerBroadcastCurHeight < n.producerBroadcastLimit &&
+				n.NodeNum > 0 &&
+				n.finishedLocked(
+					n.producerBroadcastCurHeight*uint64(n.NodeNum)+n.Index,
+					n.producerBroadcastCurHeight,
+					n.Index,
+				) {
+				n.producerBroadcastCurHeight++
+			}
 			if n.producerBroadcastCurHeight < n.producerBroadcastLimit {
 				nextHeight = n.producerBroadcastCurHeight
 				n.producerBroadcastCurHeight++
