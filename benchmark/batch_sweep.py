@@ -49,11 +49,12 @@ def load_batch(path, plan, baseline):
     return rows
 
 
-def collect(root):
+def collect(root, sizes=SIZES):
+    sizes = tuple(sizes)
     baseline = read(root / "aws" / "campaign.json")
     extra = [p for p in root.glob("batch-*") if p.is_dir() and p.name[6:].isdigit()]
     curves, confirmed = defaultdict(list), {}
-    nodes, b = list(SIZES), 2000
+    nodes, b = list(sizes), 2000
     for path in [root / "aws", *sorted(extra, key=lambda p: int(p.name[6:]))]:
         require(nodes and path.name == ("aws" if b == 2000 else f"batch-{b}"),
                 f"{path}: unexpected batch or missing earlier stage")
@@ -75,11 +76,12 @@ def collect(root):
     return curves, confirmed, nodes, b
 
 
-def draw(root, curves):
+def draw(root, curves, sizes=SIZES):
     from performance.plots import STYLES, plt
 
+    sizes = tuple(sizes)
     fig, axes = plt.subplots(2, 2, figsize=(11, 8), layout="constrained")
-    for ax, n in zip(axes.flat, SIZES):
+    for ax, n in zip(axes.flat, sizes):
         for p, (label, color, marker) in STYLES.items():
             rows = curves[n, p]
             ax.errorbar(
@@ -89,17 +91,20 @@ def draw(root, curves):
             )
         ax.set(title=f"n = {n}", xlabel="Throughput (kTPS)", ylabel="Mean block latency (s)")
         ax.grid(alpha=0.2)
+    for ax in list(axes.flat)[len(sizes):]:
+        ax.set_visible(False)
     axes[0, 0].legend()
     for ext in ("png", "pdf"):
         fig.savefig(root / f"tradeoff.{ext}", dpi=200)
     plt.close(fig)
 
 
-def sweep(root):
-    curves, confirmed, nodes, b = collect(root)
+def sweep(root, sizes=SIZES):
+    sizes = tuple(sizes)
+    curves, confirmed, nodes, b = collect(root, sizes=sizes)
     table(root / "batch-summary.csv", [row for points in curves.values() for row in points])
-    draw(root, curves)
-    for n in SIZES:
+    draw(root, curves, sizes)
+    for n in sizes:
         status = "continue" if n in nodes else "complete"
         print(f"n={n}  {status}  " + "  ".join(f"{p}={confirmed.get((n, p), '-')}" for p in PROTOCOLS))
     if not nodes:
@@ -117,4 +122,6 @@ def sweep(root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("study", type=Path)
-    sweep(parser.parse_args().study)
+    parser.add_argument("--nodes", nargs="+", type=int, default=list(SIZES))
+    args = parser.parse_args()
+    sweep(args.study, sizes=args.nodes)
