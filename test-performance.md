@@ -1,6 +1,6 @@
 # 五协议 AWS 实验与数据采集
 
-比较 Octopus、Dumbo-NG、TockOwl-NG、FIN 和 Alea-BFT。正式实验每笔交易 250 B，每个生产者 120 轮，每配置独立运行 3 次，交错轮换协议顺序。
+比较 Octopus、Dumbo-NG、TockOwl-NG、FIN 和 Alea-BFT。正式实验每笔交易 250 B，每个生产者 50 轮，每配置独立运行 3 次，交错轮换协议顺序。
 
 预跑、首档和所有追加档均固定 Octopus 的 **ℓ=2、L=5、前瞻 1 列、输入 0 前等待 20 ms**。Alea-BFT 队列容量固定为 1。
 
@@ -48,7 +48,7 @@ python -m performance report --out "$STUDY/pilot"
 
 ```sh
 python -m performance plan --studies batch scale \
-  --max-silent-only --rounds 120 --reps 3 --ell 2 --window 5 --zero-delay-ms 20 \
+  --max-silent-only --rounds 50 --reps 3 --ell 2 --window 5 --zero-delay-ms 20 \
   --batches 2000 --fixed-batch 2000 --out "$STUDY/plan.json"
 python -m performance run --plan "$STUDY/plan.json" --hosts "$STUDY/hosts.csv" \
   --arch "$ARCH" --timeout 3600 --out "$STUDY/aws"
