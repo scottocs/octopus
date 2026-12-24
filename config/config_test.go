@@ -44,6 +44,45 @@ func TestConfigRead(t *testing.T) {
 	if config.AleaQueueSize != 1 {
 		t.Fatalf("alea_queue_size = %d, want default 1", config.AleaQueueSize)
 	}
+	t.Run("Octopus root delay override", func(t *testing.T) {
+		t.Setenv("OCTOPUS_TEST_PROTOCOL", "octopus")
+		t.Setenv("OCTOPUS_TEST_OCTOPUS_ZERO_DELAY_MS", "30")
+		t.Setenv("OCTOPUS_TEST_OCTOPUS_ROOT_ZERO_DELAY_MS", "40")
+		c, err := LoadConfig("octopus_test", "config_test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.OctopusZeroDelayMS == nil || *c.OctopusZeroDelayMS != 30 || c.OctopusRootZeroDelayMS == nil || *c.OctopusRootZeroDelayMS != 40 {
+			t.Fatal("expected independent Octopus input delays")
+		}
+		t.Setenv("OCTOPUS_TEST_OCTOPUS_ROOT_ZERO_DELAY_MS", "-1")
+		if _, err := LoadConfig("octopus_test", "config_test"); err == nil {
+			t.Fatal("negative root input delay accepted")
+		}
+	})
+}
+
+func TestOctopusDelayOverrides(t *testing.T) {
+	for _, key := range []string{"octopus_zero_delay_ms", "octopus_root_zero_delay_ms"} {
+		v := viper.New()
+		v.Set("protocol", "octopus")
+		for _, ms := range []int{-1, 0, 25, 26, 40} {
+			v.Set(key, ms)
+			delay, root, err := ReadOctopusDelays(v)
+			if ms < 0 {
+				if err == nil {
+					t.Fatalf("accepted %s=%d", key, ms)
+				}
+				continue
+			}
+			if key == "octopus_root_zero_delay_ms" {
+				delay, root = root, delay
+			}
+			if err != nil || delay == nil || *delay != ms || root != nil {
+				t.Fatalf("failed to preserve %s=%d with the other setting omitted: %v", key, ms, err)
+			}
+		}
+	}
 }
 
 func TestProducerWindow(t *testing.T) {

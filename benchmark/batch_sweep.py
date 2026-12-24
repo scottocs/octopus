@@ -22,7 +22,7 @@ def next_batch(b):
 
 def batch_plan(nodes, b):
     return build_plan(studies=["batch"], nodes=nodes, batches=[b], reps=3,
-                      ell=2, window=5, zero_delay_ms=20)
+                      ell=2, window=5)
 
 
 def load_batch(path, plan, baseline):

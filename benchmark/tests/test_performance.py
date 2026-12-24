@@ -37,8 +37,18 @@ def test_full_grid_reuses_measurements_and_rotates_failures():
     ]
     assert len(primary) == 3
     assert set(primary[0]["studies"]) == {"scale", "batch", "faults", "sensitivity", "ablation"}
-    assert all((c["ell"], c["window"], c["lookahead"], c["delay_ms"]) == (2, 4, 1, 15) for c in primary)
+    assert all((c["ell"], c["window"], c["lookahead"], c["delay_ms"]) == (2, 4, 1, 25) for c in primary)
     assert all(c["delay_ms"] is None and c["lookahead"] is None for c in cases if c["protocol"] != "octopus")
+
+
+def test_legacy_plan_without_delay_keeps_15_ms():
+    plan = build_plan(studies=["scale"], nodes=[8], protocols=["octopus"], reps=1, zero_delay_ms=15)
+    del plan["options"]["zero_delay_ms"]
+    validate_plan(plan)
+    assert all(c["delay_ms"] == 15 for c in plan["runs"])
+    plan["runs"][0]["delay_ms"] = 30
+    with pytest.raises(ValueError):
+        validate_plan(plan)
 
 
 def test_max_silent_only_keeps_baseline_and_deduplicates_scale():
@@ -89,6 +99,13 @@ def test_wan_first_batch_is_shared_and_later_batches_are_independent():
     assert all(c["batch_size"] == 4000 and c["faults"] == 0 for c in extra["runs"])
 
 
+@pytest.mark.parametrize("delay", [0, 26, 30, 40])
+def test_explicit_octopus_delay(delay):
+    plan = build_plan(studies=["scale"], nodes=[8], protocols=["octopus"], reps=1, zero_delay_ms=delay)
+    validate_plan(plan)
+    assert all(c["delay_ms"] == delay for c in plan["runs"])
+
+
 def test_invalid_matrix_inputs():
     for args in (dict(zero_delay_ms=-1), dict(fixed_batch=0), dict(ablation_window=3)):
         with pytest.raises(ValueError):
@@ -117,7 +134,7 @@ def test_finite_window_hash_and_dummy_counts():
         "producer_space": 4,
         "lookahead": 1,
         "root_only_best_case": False,
-        "aba_input_zero_delay_ms": 15,
+        "aba_input_zero_delay_ms": 25,
         "order": order,
         "resolved_positions": 4,
         "ordered_log_hash": hashlib.sha256(json.dumps(full, separators=(",", ":")).encode()).hexdigest(),

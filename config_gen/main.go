@@ -223,6 +223,10 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
+	zeroDelay, rootDelay, err := config.ReadOctopusDelays(viperRead)
+	if err != nil {
+		panic(err)
+	}
 	octopusRootOnlyBestCase := viperRead.GetBool("octopus_root_only_best_case")
 	aleaQueueSize := viperRead.GetInt("alea_queue_size")
 	if aleaQueueSize <= 0 {
@@ -286,12 +290,14 @@ func main() {
 			viperWrite.Set("producer_space", producerSpace)
 			viperWrite.Set("octopus_root_only_best_case", octopusRootOnlyBestCase)
 			viperWrite.Set("alea_queue_size", aleaQueueSize)
-			if strings.EqualFold(protocol, "octopus") {
-				for _, key := range []string{"octopus_lookahead", "octopus_zero_delay_ms"} {
-					if viperRead.IsSet(key) {
-						viperWrite.Set(key, viperRead.GetInt(key))
-					}
-				}
+			if strings.EqualFold(protocol, "octopus") && viperRead.IsSet("octopus_lookahead") {
+				viperWrite.Set("octopus_lookahead", viperRead.GetInt("octopus_lookahead"))
+			}
+			if zeroDelay != nil {
+				viperWrite.Set("octopus_zero_delay_ms", *zeroDelay)
+			}
+			if rootDelay != nil {
+				viperWrite.Set("octopus_root_zero_delay_ms", *rootDelay)
 			}
 			viperWrite.Set("faulty_number", faultyNum)
 			viperWrite.Set("faulty_nodes", faultyNode)

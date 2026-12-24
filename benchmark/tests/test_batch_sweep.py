@@ -36,6 +36,7 @@ def test_staged_sweep_and_two_points_after_last_confirmation(tmp_path, monkeypat
             plan = read(tmp_path / f"batch-{b}.json")
             validate_plan(plan)
             assert plan["options"]["nodes"] == nodes
+            assert {c["delay_ms"] for c in plan["runs"] if c["protocol"] == "octopus"} == {25}
             assert len(plan["runs"]) == len(nodes) * 15
             assert all(c["batch_size"] == b and not c["faults"] for c in plan["runs"])
         record_stage(tmp_path, nodes, b)

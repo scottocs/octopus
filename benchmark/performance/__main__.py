@@ -1,7 +1,7 @@
 import argparse
 from pathlib import Path
 
-from benchmark.config import DEFAULT_OCTOPUS_WIDTH, DEFAULT_OCTOPUS_WINDOW
+from benchmark.config import DEFAULT_OCTOPUS_WIDTH, DEFAULT_OCTOPUS_WINDOW, DEFAULT_OCTOPUS_ZERO_DELAY_MS
 
 from .plan import BATCHES, OPTIONAL_STUDIES, PROTOCOLS, SENSITIVITY_WINDOWS, SIZES, STUDIES, build_plan, write_json
 from .report import report
@@ -29,7 +29,8 @@ def main():
     p.add_argument("--fixed-batch", type=int, default=argparse.SUPPRESS,
                    help="Transactions per block outside the batch sweeps")
     p.add_argument("--zero-delay-ms", type=int, default=argparse.SUPPRESS,
-                   help="Octopus wait before proposing 0, also compared with 0 ms in the ablation")
+                   help="Wait for incomplete Octopus roots and partially certified rows "
+                        f"(default {DEFAULT_OCTOPUS_ZERO_DELAY_MS} ms)")
     p.add_argument("--ablation-window", type=int, default=argparse.SUPPRESS,
                    help="Octopus producer window for the look-ahead and delay ablation")
     p.add_argument("--sensitivity-windows", nargs="+", type=int, default=list(SENSITIVITY_WINDOWS))
@@ -51,7 +52,10 @@ def main():
     if args.command == "plan":
         opts = vars(args).copy()
         del opts["command"], opts["out"]
-        plan = build_plan(**opts)
+        try:
+            plan = build_plan(**opts)
+        except ValueError as exc:
+            parser.error(str(exc))
         if args.out.exists():
             parser.error("plan already exists, choose a fresh path")
         args.out.parent.mkdir(parents=True, exist_ok=True)

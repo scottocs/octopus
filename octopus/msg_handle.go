@@ -355,6 +355,7 @@ func (n *Node) installCertificate(cert cbc.Certificate, pulled bool) {
 		n.pendingBlocks[k] = make(map[uint64]*Block)
 	}
 	n.pendingBlocks[k][i] = &Block{Proposer: cert.Proposer, ProposerID: i, Epoch: k, RQC: bytes.Clone(cert.FinalSig), BlockStatus: UnresolvedRQC}
+	n.wakeReadyInputsLocked(sn)
 	// A recovered certificate can also complete the preceding batch's look-ahead.
 	requests := n.collectABATriggerRequestsLocked(k)
 	n.Lock.Unlock()
@@ -612,11 +613,65 @@ func (n *Node) startABARequests(requests []abaStartRequest) {
 		n.abaLocalInputs[id] = true
 		n.abaLock.Unlock()
 		request := req
-		if request.value || n.abaInputZeroDelay <= 0 {
+		delay := n.abaInputZeroDelay
+		if request.root && n.abaRootZeroDelay != nil {
+			delay = *n.abaRootZeroDelay
+		}
+		if request.value || delay <= 0 || request.start == request.end {
 			n.submitABAInput(request)
 			continue
 		}
-		time.AfterFunc(n.abaInputZeroDelay, func() { n.submitABAInput(request) })
+		n.prepareABAInput(request, id, delay)
+	}
+}
+
+// Only an incomplete root or a partially certified row waits. Test the
+// certificates and register the waiter under the same lock to avoid missing
+// the last RQC. An empty row is a local observation, not a fault detector.
+func (n *Node) prepareABAInput(req abaStartRequest, id aba.ABAInstanceID, delay time.Duration) {
+	n.Lock.Lock()
+	hasAny, complete := n.rqcCoverageLocked(id)
+	if complete || (!req.root && !hasAny) {
+		n.Lock.Unlock()
+		req.value = complete
+		n.submitABAInput(req)
+		return
+	}
+	if n.abaReady == nil {
+		n.abaReady = make(map[aba.ABAInstanceID]chan struct{})
+	}
+	ready := make(chan struct{})
+	n.abaReady[id] = ready
+	n.Lock.Unlock()
+
+	// A single waiter owns the submission, including when both events race.
+	timer := time.NewTimer(delay)
+	go func() {
+		select {
+		case <-ready:
+			timer.Stop()
+			req.value = true
+		case <-timer.C:
+			n.Lock.Lock()
+			delete(n.abaReady, id)
+			n.Lock.Unlock()
+			// submitABAInput rechecks the certificates on timeout.
+		}
+		n.submitABAInput(req)
+	}()
+}
+
+// Called once per newly installed, live RQC. Overlapping roots and child
+// segments are distinguished by both endpoints, even for proposer zero.
+func (n *Node) wakeReadyInputsLocked(sn uint64) {
+	for id, ready := range n.abaReady {
+		if sn < id.Start || sn > id.End || (sn-id.Start)%n.decisionRangeStep(id.Start, id.End) != 0 {
+			continue
+		}
+		if _, complete := n.rqcCoverageLocked(id); complete {
+			delete(n.abaReady, id)
+			close(ready)
+		}
 	}
 }
 
@@ -644,22 +699,37 @@ func (n *Node) submitABAInput(req abaStartRequest) {
 }
 
 func (n *Node) hasRQCsForABARequest(req abaStartRequest) bool {
-	if n.NodeNum <= 0 || req.end < req.start {
-		return false
-	}
 	n.Lock.RLock()
 	defer n.Lock.RUnlock()
-	step := n.decisionRangeStep(req.start, req.end)
-	nodeNum := uint64(n.NodeNum)
-	if req.root && req.start%nodeNum == 0 && req.end%nodeNum == nodeNum-1 {
-		return n.isAllRQCReceivedInEpochRangeLocked(req.start/nodeNum, req.end/nodeNum)
+	_, complete := n.rqcCoverageLocked(aba.ABAInstanceID{Start: req.start, End: req.end})
+	return complete
+}
+
+// A root spans consecutive columns. A row segment covers only one producer
+// in those columns. Never use an earlier batch or the look-ahead as row data.
+func (n *Node) rqcCoverageLocked(id aba.ABAInstanceID) (hasAny, complete bool) {
+	if n.NodeNum <= 0 || id.End < id.Start {
+		return false, false
 	}
-	for sn := req.start; ; sn += step {
-		if !hasRQCCertificate(n.pendingBlocks[sn/nodeNum][sn%nodeNum]) {
-			return false
+	width := uint64(n.NodeNum)
+	complete = true
+	if n.isRootBatchRange(id.Start, id.End) {
+		for col := id.Start / width; col <= id.End/width; col++ {
+			count := n.countReceivedRQCLocked(col)
+			hasAny = hasAny || count > 0
+			complete = complete && count == n.NodeNum
 		}
-		if req.end-sn < step {
-			return true
+		return hasAny, complete
+	}
+	if !n.isRowSegmentRange(id.Start, id.End) {
+		return false, false
+	}
+	for sn := id.Start; ; sn += width {
+		present := hasRQCCertificate(n.pendingBlocks[sn/width][sn%width])
+		hasAny = hasAny || present
+		complete = complete && present
+		if id.End-sn < width || (hasAny && !complete) {
+			return hasAny, complete
 		}
 	}
 }
@@ -753,17 +823,8 @@ func (n *Node) isAllRQCInRowRange(start, end uint64) bool {
 	n.Lock.RLock()
 	defer n.Lock.RUnlock()
 
-	nodeNum := uint64(n.NodeNum)
-	for dataSN := start; dataSN <= end; dataSN += nodeNum {
-		epoch := dataSN / nodeNum
-		proposerID := dataSN % nodeNum
-		blocks := n.pendingBlocks[epoch]
-		block := blocks[proposerID]
-		if !hasRQCCertificate(block) {
-			return false
-		}
-	}
-	return true
+	_, complete := n.rqcCoverageLocked(aba.ABAInstanceID{Start: start, End: end})
+	return complete
 }
 
 // markBlockAsDQC marks a single block as DQC when ABA decides 0 for a single block

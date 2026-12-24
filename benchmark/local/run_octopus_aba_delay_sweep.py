@@ -14,6 +14,7 @@ import subprocess
 import time
 
 from run_tockowl_comparison import PROJECT, REGIONS, command, csv_write, dump, percentile, validate
+from benchmark.config import DEFAULT_OCTOPUS_ZERO_DELAY_MS
 
 
 def summarize(records, output):
@@ -62,7 +63,7 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--topology", required=True, type=Path)
     parser.add_argument("--cases", nargs="+", default=["8:1000:0"], help="nodes:batch:faults")
-    parser.add_argument("--delays-ms", nargs="+", type=int, default=[0, 5, 10, 25, 50, 100, 200])
+    parser.add_argument("--delays-ms", nargs="+", type=int, default=list(range(0, DEFAULT_OCTOPUS_ZERO_DELAY_MS + 1, 5)))
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--rounds", type=int, default=30)
     parser.add_argument("--timeout", type=int, default=180)
@@ -78,8 +79,10 @@ def main():
     cases = [tuple(map(int, case.split(":"))) for case in args.cases]
     if any(len(c) != 3 or c[0] < 4 or c[1] <= 0 or not 0 <= c[2] <= (c[0]-1)//3 for c in cases):
         raise ValueError("invalid nodes:batch:faults case")
-    if min(args.delays_ms) < 0 or args.runs < 1 or args.rounds < 1:
-        raise ValueError("invalid delay/runs/rounds")
+    if min(args.delays_ms) < 0:
+        parser.error("--delays-ms must be nonnegative")
+    if args.runs < 1 or args.rounds < 1:
+        raise ValueError("invalid runs/rounds")
     output, topology = args.output.resolve(), args.topology.resolve()
     if output == PROJECT or PROJECT in output.parents:
         raise ValueError("output must be outside the source tree")

@@ -17,11 +17,10 @@ import (
 
 const rootOnlyMaxActiveConnsPerTarget = 4
 
-// ABAInputZeroDelay is the grace period before a missing-certificate input can
-// become 0. Configure it before constructing nodes; each node snapshots it so
-// running timers do not race with a later configuration change. Nonpositive
-// values disable the wait. A ready input 1 is always submitted immediately.
-var ABAInputZeroDelay = 15 * time.Millisecond
+// ABAInputZeroDelay bounds the wait for an incomplete root or a partially
+// certified row. Empty rows and singletons take no extra wait. Nodes snapshot
+// this value at construction. Nonpositive values disable the wait.
+var ABAInputZeroDelay = 25 * time.Millisecond
 
 type octopusDiagnostics struct {
 	rootInputTrue         atomic.Uint64
@@ -49,9 +48,12 @@ type Node struct {
 
 	useThresholdCrypto bool // whether to use threshold crypto
 	lookahead          uint64
-	abaRowThreshold    int           // number of consecutive columns covered by one root ABA batch
-	rootOnlyBestCase   bool          // experiment mode: force eligible root ABAs true and disable row ABAs
-	abaInputZeroDelay  time.Duration // snapshot of ABAInputZeroDelay
+	abaRowThreshold    int            // number of consecutive columns covered by one root ABA batch
+	rootOnlyBestCase   bool           // experiment mode: force eligible root ABAs true and disable row ABAs
+	abaInputZeroDelay  time.Duration  // snapshot of ABAInputZeroDelay
+	abaRootZeroDelay   *time.Duration // optional override for root instances only
+
+	abaReady map[aba.ABAInstanceID]chan struct{} // waiting for certificates, guarded by Lock
 
 	ledger                     *Ledger
 	pendingBlocks              map[uint64]map[uint64]*Block // map from block height k to proposer i to block
@@ -146,6 +148,10 @@ func NewNode(conf *config.Config, producerSpace uint64) *Node {
 	n.lookahead = uint64(max(1, conf.OctopusLookahead))
 	if conf.OctopusZeroDelayMS != nil {
 		n.abaInputZeroDelay = time.Duration(*conf.OctopusZeroDelayMS) * time.Millisecond
+	}
+	if conf.OctopusRootZeroDelayMS != nil {
+		delay := time.Duration(*conf.OctopusRootZeroDelayMS) * time.Millisecond
+		n.abaRootZeroDelay = &delay
 	}
 
 	// Initialize protocol-specific fields

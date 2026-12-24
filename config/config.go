@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -42,6 +43,7 @@ type Config struct {
 	AbaRowThreshold         int  // octopus: number of consecutive columns in one root ABA (default: 2)
 	OctopusLookahead        int  // benchmark ablation, default 1
 	OctopusZeroDelayMS      *int // nil keeps the Octopus package default
+	OctopusRootZeroDelayMS  *int // nil inherits OctopusZeroDelayMS
 	ProducerSpace           int  // octopus: production window in columns (default: 4, enlarged if needed)
 	OctopusRootOnlyBestCase bool // octopus experiment: force eligible root ABAs to true and disable row ABAs
 	AleaQueueSize           int  // aleabft: maximum locally delivered, not-yet-committed proposals per proposer (default: 1)
@@ -76,6 +78,30 @@ func New(name string, maxPool int, clusterIndex map[string]int, clusterAddr map[
 }
 
 const DefaultOctopusBatchWidth = 2
+
+// ReadOctopusDelays distinguishes an absent override from an explicit zero.
+// Check both values before generating configs and when loading a node.
+func ReadOctopusDelays(v *viper.Viper) (delay, root *int, err error) {
+	if !strings.EqualFold(v.GetString("protocol"), "octopus") {
+		return nil, nil, nil
+	}
+	read := func(key string) (*int, error) {
+		if !v.IsSet(key) {
+			return nil, nil
+		}
+		ms := v.GetInt(key)
+		if ms < 0 {
+			return nil, fmt.Errorf("%s must be nonnegative", key)
+		}
+		return &ms, nil
+	}
+	delay, err = read("octopus_zero_delay_ms")
+	if err != nil {
+		return nil, nil, err
+	}
+	root, err = read("octopus_root_zero_delay_ms")
+	return delay, root, err
+}
 
 // ReadProducerWindow keeps generation and node startup on the same defaults.
 // Even the first batch must have space for its look-ahead without any delivery.
@@ -191,14 +217,9 @@ func LoadConfig(configPrefix, configName string, configPath ...string) (*Config,
 	if err != nil {
 		return nil, err
 	}
-	if strings.EqualFold(conf.Protocol, "octopus") {
-		if viperConfig.IsSet("octopus_zero_delay_ms") {
-			delay := viperConfig.GetInt("octopus_zero_delay_ms")
-			if delay < 0 {
-				return nil, errors.New("negative Octopus zero delay")
-			}
-			conf.OctopusZeroDelayMS = &delay
-		}
+	conf.OctopusZeroDelayMS, conf.OctopusRootZeroDelayMS, err = ReadOctopusDelays(viperConfig)
+	if err != nil {
+		return nil, err
 	}
 
 	peersP2PPortMapString := viperConfig.GetStringMap("peers_p2p_port")

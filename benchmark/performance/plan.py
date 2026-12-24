@@ -6,7 +6,7 @@ from collections import defaultdict
 from itertools import product
 from pathlib import Path
 
-from benchmark.config import DEFAULT_OCTOPUS_WIDTH, DEFAULT_OCTOPUS_WINDOW
+from benchmark.config import DEFAULT_OCTOPUS_WIDTH, DEFAULT_OCTOPUS_WINDOW, DEFAULT_OCTOPUS_ZERO_DELAY_MS
 from local.run_tockowl_comparison import DEFAULT_ROUNDS, PROTOCOLS, protocol_order
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,7 +36,7 @@ def build_plan(
     studies=STUDIES, nodes=SIZES, protocols=PROTOCOLS, reps=3, rounds=None,
     ell=DEFAULT_OCTOPUS_WIDTH, window=DEFAULT_OCTOPUS_WINDOW, queue=1,
     batches=BATCHES, sensitivity_windows=SENSITIVITY_WINDOWS, max_silent_only=False,
-    fixed_batch=1000, zero_delay_ms=15, ablation_window=4,
+    fixed_batch=1000, zero_delay_ms=DEFAULT_OCTOPUS_ZERO_DELAY_MS, ablation_window=4,
 ):
     if rounds is None:
         # The optional sensitivity grid includes widths 1, 2 and 3.
@@ -49,7 +49,7 @@ def build_plan(
     if fixed_batch < 1 or not batches or any(b < 1 for b in batches):
         raise ValueError("invalid batch sizes")
     if zero_delay_ms < 0:
-        raise ValueError("negative Octopus zero delay")
+        raise ValueError("Octopus zero delay must be nonnegative")
     if ablation_window < 4:
         raise ValueError("ablation requires a window >= 4 for ell=2 and two look-ahead columns")
     if not sensitivity_windows or any(w < 4 for w in sensitivity_windows):
@@ -138,6 +138,7 @@ def build_plan(
         "ell": ell,
         "window": window,
         "queue": queue,
+        "zero_delay_ms": zero_delay_ms,
     }
     if batches != BATCHES:
         options["batches"] = list(batches)
@@ -147,8 +148,6 @@ def build_plan(
         options["max_silent_only"] = True
     if fixed_batch != 1000:
         options["fixed_batch"] = fixed_batch
-    if zero_delay_ms != 15:
-        options["zero_delay_ms"] = zero_delay_ms
     if ablation_window != 4:
         options["ablation_window"] = ablation_window
     return {"version": 1, "repetitions": reps, "options": options, "runs": result}

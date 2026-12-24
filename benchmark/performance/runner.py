@@ -136,7 +136,9 @@ def local_run(folder, binary, files, timeout):
 def validate_plan(plan):
     # Never derive output paths or remote commands from arbitrary user-supplied IDs.
     require(plan["version"] == 1 and plan["runs"], "empty or incompatible plan")
-    require(plan == build_plan(**plan["options"]), "plan differs from the specified experiment matrix")
+    # Earlier version 1 plans omitted the delay only for the old 15 ms default.
+    options = {"zero_delay_ms": 15, **plan["options"]}
+    require({**plan, "options": options} == build_plan(**options), "plan differs from the specified experiment matrix")
 
 
 def run(args):
