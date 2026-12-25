@@ -7,7 +7,7 @@ from benchmark.utils import PathMaker
 
 DEFAULT_OCTOPUS_WIDTH = 2
 DEFAULT_OCTOPUS_WINDOW = 4
-DEFAULT_OCTOPUS_ZERO_DELAY_MS = 25
+DEFAULT_OCTOPUS_ZERO_DELAY_MS = 200
 
 
 class ConfigError(Exception):

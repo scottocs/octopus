@@ -20,7 +20,7 @@ const rootOnlyMaxActiveConnsPerTarget = 4
 // ABAInputZeroDelay bounds the wait for an incomplete root or a partially
 // certified row. Empty rows and singletons take no extra wait. Nodes snapshot
 // this value at construction. Nonpositive values disable the wait.
-var ABAInputZeroDelay = 25 * time.Millisecond
+var ABAInputZeroDelay = 200 * time.Millisecond
 
 type octopusDiagnostics struct {
 	rootInputTrue         atomic.Uint64

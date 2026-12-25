@@ -37,7 +37,7 @@ def test_full_grid_reuses_measurements_and_rotates_failures():
     ]
     assert len(primary) == 3
     assert set(primary[0]["studies"]) == {"scale", "batch", "faults", "sensitivity", "ablation"}
-    assert all((c["ell"], c["window"], c["lookahead"], c["delay_ms"]) == (2, 4, 1, 25) for c in primary)
+    assert all((c["ell"], c["window"], c["lookahead"], c["delay_ms"]) == (2, 4, 1, 200) for c in primary)
     assert all(c["delay_ms"] is None and c["lookahead"] is None for c in cases if c["protocol"] != "octopus")
 
 
@@ -134,7 +134,7 @@ def test_finite_window_hash_and_dummy_counts():
         "producer_space": 4,
         "lookahead": 1,
         "root_only_best_case": False,
-        "aba_input_zero_delay_ms": 25,
+        "aba_input_zero_delay_ms": 200,
         "order": order,
         "resolved_positions": 4,
         "ordered_log_hash": hashlib.sha256(json.dumps(full, separators=(",", ":")).encode()).hexdigest(),

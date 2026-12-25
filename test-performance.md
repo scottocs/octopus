@@ -2,7 +2,7 @@
 
 比较 Octopus、Dumbo-NG、TockOwl-NG、FIN 和 Alea-BFT。正式实验每笔交易 250 B，每个生产者 50 轮，每配置独立运行 3 次，交错轮换协议顺序。
 
-预跑、首档和所有追加档均固定 Octopus 的 **ℓ=2、L=5、前瞻 1 列、等待上限 25 ms**。根 ABA 缺 RQC 或行 ABA 仅收到本行部分 RQC 时，最多等待 25 ms，收齐立即输入 1，超时仍缺则输入 0。本批该行没有 RQC 时立即输入 0。单块 ABA 不额外等待。Alea-BFT 队列容量固定为 1。
+预跑、首档和所有追加档均固定 Octopus 的 **ℓ=2、L=5、前瞻 1 列、等待上限 200 ms**。根 ABA 缺 RQC 或行 ABA 仅收到本行部分 RQC 时，最多等待 200 ms，收齐立即输入 1，超时仍缺则输入 0。本批该行没有 RQC 时立即输入 0。单块 ABA 不额外等待。Alea-BFT 队列容量固定为 1。
 
 | 实验 | 节点数 n | 每块交易数 B | 静默节点数 s |
 |---|---|---|---|
@@ -33,7 +33,7 @@ mkdir "$STUDY" && cp performance/hosts.example.csv "$STUDY/hosts.csv"
 
 ```sh
 python -m performance plan --studies scale --max-silent-only --nodes 4 \
-  --fixed-batch 2000 --ell 2 --window 5 --zero-delay-ms 25 \
+  --fixed-batch 2000 --ell 2 --window 5 --zero-delay-ms 200 \
   --rounds 6 --reps 1 --out "$STUDY/check.json"
 python -m performance run --plan "$STUDY/check.json" --hosts "$STUDY/hosts.csv" \
   --arch "$ARCH" --timeout 600 --out "$STUDY/pilot"
@@ -48,7 +48,7 @@ python -m performance report --out "$STUDY/pilot"
 
 ```sh
 python -m performance plan --studies batch scale \
-  --max-silent-only --rounds 50 --reps 3 --ell 2 --window 5 --zero-delay-ms 25 \
+  --max-silent-only --rounds 50 --reps 3 --ell 2 --window 5 --zero-delay-ms 200 \
   --batches 2000 --fixed-batch 2000 --out "$STUDY/plan.json"
 python -m performance run --plan "$STUDY/plan.json" --hosts "$STUDY/hosts.csv" \
   --arch "$ARCH" --timeout 3600 --out "$STUDY/aws"

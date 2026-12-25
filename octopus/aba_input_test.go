@@ -250,7 +250,7 @@ func TestRowInputWaitsOnlyForPartialCoverage(t *testing.T) {
 		time.Sleep(7 * time.Millisecond)
 		n.onCBCCertified(cbc.Certificate{DataSN: 9, Proposer: "node1", DataHash: []byte{9}, FinalSig: []byte{1}})
 		check(9, true, 7)
-		check(10, false, 25)
+		check(10, false, 200)
 		n.onCBCCertified(cbc.Certificate{DataSN: 14, Proposer: "node2", DataHash: []byte{14}, FinalSig: []byte{1}})
 		synctest.Wait()
 		if len(n.abaReady) != 0 || len(inputs) != 0 {
