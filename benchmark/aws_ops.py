@@ -709,7 +709,9 @@ class AWSCluster:
                 for g in c.describe_security_groups(GroupIds=groups)["SecurityGroups"]
             }
 
-            # SSH group: local controller /32 + bastion IP (/32)
+            # SSH group: local controller /32 + bastion IP (/32), plus strict /32 ICMP
+            # for peer RTT probing so peer_sg stays well under AWS's 60-rule-per-SG limit at n=32.
+            peer_cidrs = sorted({ip + "/32" for ip in worker_ips} | ({bastion["ip"] + "/32"} if bastion else set()))
             ssh_cidrs = {ip + "/32" for ip in controller_ips}
             if bastion:
                 ssh_cidrs.add(bastion["ip"] + "/32")
@@ -727,11 +729,31 @@ class AWSCluster:
                     }
                 ],
             )
+            if peer_cidrs:
+                existing_icmp = {
+                    r["CidrIp"]
+                    for perm in sgs.get(ssh_sg, [])
+                    if perm.get("IpProtocol") == "icmp"
+                    for r in perm.get("IpRanges", [])
+                }
+                missing_icmp = [cidr for cidr in peer_cidrs if cidr not in existing_icmp]
+                if missing_icmp:
+                    self.add_ingress(
+                        region,
+                        ssh_sg,
+                        [
+                            {
+                                "IpProtocol": "icmp",
+                                "FromPort": -1,
+                                "ToPort": -1,
+                                "IpRanges": [{"CidrIp": cidr} for cidr in missing_icmp],
+                            }
+                        ],
+                    )
 
-            # Peer group: replace cleanly with exact active worker /32 IPs (+ bastion for ICMP/mesh check)
+            # Peer group: replace cleanly with exact active worker /32 IPs (+ bastion for mesh check)
             if sgs.get(peer_sg):
                 c.revoke_security_group_ingress(GroupId=peer_sg, IpPermissions=sgs[peer_sg])
-            peer_cidrs = sorted({ip + "/32" for ip in worker_ips} | ({bastion["ip"] + "/32"} if bastion else set()))
             if peer_cidrs:
                 self.add_ingress(
                     region,
@@ -741,13 +763,6 @@ class AWSCluster:
                             "IpProtocol": "tcp",
                             "FromPort": port,
                             "ToPort": port,
-                            "IpRanges": [{"CidrIp": cidr} for cidr in peer_cidrs],
-                            "UserIdGroupPairs": [{"GroupId": peer_sg}],
-                        },
-                        {
-                            "IpProtocol": "icmp",
-                            "FromPort": -1,
-                            "ToPort": -1,
                             "IpRanges": [{"CidrIp": cidr} for cidr in peer_cidrs],
                             "UserIdGroupPairs": [{"GroupId": peer_sg}],
                         },
