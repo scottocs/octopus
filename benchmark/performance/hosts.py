@@ -154,7 +154,7 @@ class Fleet:
                 str(self.args.timeout),
             ]
             cmd = (
-                f"cd {path}/trial && umask 077 && export TMPDIR=$PWD GOMAXPROCS=2 && "
+                f"cd {path}/trial && umask 077 && export TMPDIR=$PWD GOMAXPROCS=2 GOMEMLIMIT=3072MiB && "
                 f"exec {shlex.join(args)} > node-{i}.log 2>&1"
             )
             ssh(h, cmd, timeout=self.args.timeout + 90)
