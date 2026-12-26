@@ -31,6 +31,8 @@ def main():
     p.add_argument("--zero-delay-ms", type=int, default=argparse.SUPPRESS,
                    help="Wait for incomplete Octopus roots and partially certified rows "
                         f"(default {DEFAULT_OCTOPUS_ZERO_DELAY_MS} ms)")
+    p.add_argument("--scale-zero-delay", action="store_true",
+                   help="Multiply --zero-delay-ms by sqrt(n/4) and round to the nearest millisecond")
     p.add_argument("--ablation-window", type=int, default=argparse.SUPPRESS,
                    help="Octopus producer window for the look-ahead and delay ablation")
     p.add_argument("--sensitivity-windows", nargs="+", type=int, default=list(SENSITIVITY_WINDOWS))

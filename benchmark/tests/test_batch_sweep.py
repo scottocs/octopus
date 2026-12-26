@@ -6,7 +6,7 @@ from performance.report import read, table
 from performance.runner import validate_plan
 
 
-def record_stage(root, nodes, batch):
+def record_stage(root, nodes, batch, **delay):
     """The last protocol at each size stops growing at a different batch."""
     path = root / ("aws" if batch == 2000 else f"batch-{batch}")
     path.mkdir()
@@ -14,7 +14,9 @@ def record_stage(root, nodes, batch):
         mode="aws", binary="test", generator="test", hosts_sha256="test", arch="amd64", collector={},
     ))
     rows = []
-    for c in batch_sweep.batch_plan(nodes, batch)["runs"]:
+    plan = batch_sweep.batch_plan(nodes, batch, **delay)
+    write_json(path / "plan.json", plan)
+    for c in plan["runs"]:
         if c["rep"] != 1:
             continue
         n = c["nodes"]
@@ -43,6 +45,18 @@ def test_staged_sweep_and_two_points_after_last_confirmation(tmp_path, monkeypat
         batch_sweep.sweep(tmp_path)
     assert not (tmp_path / "batch-80000.json").exists()
     assert (tmp_path / "batch-summary.csv").exists()
+
+
+def test_sweep_inherits_scaled_delay_from_first_stage(tmp_path, monkeypatch):
+    monkeypatch.setattr(batch_sweep, "draw", lambda *_: None)
+    record_stage(tmp_path, batch_sweep.SIZES, 2000, zero_delay_ms=200, scale_zero_delay=True)
+    batch_sweep.sweep(tmp_path)
+    plan = read(tmp_path / "batch-4000.json")
+    validate_plan(plan)
+    assert plan["options"]["scale_zero_delay"]
+    assert {(c["nodes"], c["delay_ms"]) for c in plan["runs"] if c["protocol"] == "octopus"} == {
+        (4, 200), (8, 283), (16, 400), (32, 566),
+    }
 
 
 def test_sweep_rejects_incomplete_or_skipped_stages(tmp_path):

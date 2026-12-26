@@ -1,8 +1,16 @@
 # 五协议 AWS 实验与数据采集
 
-比较 Octopus、Dumbo-NG、TockOwl-NG、FIN 和 Alea-BFT。正式实验每笔交易 250 B，每个生产者 50 轮，每配置独立运行 3 次，交错轮换协议顺序。
+比较 Octopus、Dumbo-NG、TockOwl、FIN 和 Alea-BFT。正式实验每笔交易 250 B，每个生产者 50 轮，每配置独立运行 3 次，交错轮换协议顺序。
 
-预跑、首档和所有追加档均固定 Octopus 的 **ℓ=2、L=5、前瞻 1 列、等待上限 200 ms**。根 ABA 缺 RQC 或行 ABA 仅收到本行部分 RQC 时，最多等待 200 ms，收齐立即输入 1，超时仍缺则输入 0。本批该行没有 RQC 时立即输入 0。单块 ABA 不额外等待。Alea-BFT 队列容量固定为 1。
+Octopus 固定 $\ell=2$、$L=5$，前瞻 1 列。Alea-BFT 队列容量固定为 1。
+
+预跑、首档和所有追加档均按委员会总节点数 $n$ 设置 Octopus 的 ABA 等待上限 $D=200\sqrt{n/4}\,\mathrm{ms}$。`--zero-delay-ms 200` 指定 4 节点时的基准值，`--scale-zero-delay` 按 $\sqrt{n/4}$ 缩放后四舍五入到整数毫秒。批大小和静默节点数不影响 $D$。
+
+| 节点数 $n$ | 4 | 8 | 16 | 32 | 64 |
+|---|---:|---:|---:|---:|---:|
+| 等待上限 $D$（ms） | 200 | 283 | 400 | 566 | 800 |
+
+根 ABA 满足前瞻条件但本批 RQC 不齐时，或行 ABA 仅收到本行部分 RQC 时，最多等待 $D$。收齐 RQC 立即输入 1，超时复查仍不齐则输入 0。本批该行没有 RQC 时立即输入 0。单块 ABA 不额外等待。
 
 | 实验 | 节点数 n | 每块交易数 B | 静默节点数 s |
 |---|---|---|---|
@@ -33,7 +41,7 @@ mkdir "$STUDY" && cp performance/hosts.example.csv "$STUDY/hosts.csv"
 
 ```sh
 python -m performance plan --studies scale --max-silent-only --nodes 4 \
-  --fixed-batch 2000 --ell 2 --window 5 --zero-delay-ms 200 \
+  --fixed-batch 2000 --ell 2 --window 5 --zero-delay-ms 200 --scale-zero-delay \
   --rounds 6 --reps 1 --out "$STUDY/check.json"
 python -m performance run --plan "$STUDY/check.json" --hosts "$STUDY/hosts.csv" \
   --arch "$ARCH" --timeout 600 --out "$STUDY/pilot"
@@ -48,7 +56,8 @@ python -m performance report --out "$STUDY/pilot"
 
 ```sh
 python -m performance plan --studies batch scale \
-  --max-silent-only --rounds 50 --reps 3 --ell 2 --window 5 --zero-delay-ms 200 \
+  --max-silent-only --rounds 50 --reps 3 --ell 2 --window 5 \
+  --zero-delay-ms 200 --scale-zero-delay \
   --batches 2000 --fixed-batch 2000 --out "$STUDY/plan.json"
 python -m performance run --plan "$STUDY/plan.json" --hosts "$STUDY/hosts.csv" \
   --arch "$ARCH" --timeout 3600 --out "$STUDY/aws"
@@ -65,7 +74,7 @@ python -m performance report --out "$STUDY/aws"
 
 按 n 和协议比较相邻两档的三次运行均值。首次出现**吞吐率持平或下降，且平均区块时延升高**时，后一档为确认点。同一 n 下五个协议同步扫描，最后一个协议确认后再测两档。例如在 20000 确认，继续测 24000、28000。每档每个仍在扫描的规模增加 15 次运行。
 
-首档及每个追加档的 `report` 全部通过后执行以下离线命令。它汇总数据，打印各协议的确认点（`-` 表示尚未确认），仅为仍需测量的规模生成下一档计划。
+首档及每个追加档的 `report` 全部通过后执行以下离线命令。它汇总数据，打印各协议的确认点（`-` 表示尚未确认），仅为仍需测量的规模生成下一档计划。追加档自动沿用首档 `aws/plan.json` 中的等待上限计算规则。
 
 ```sh
 python batch_sweep.py "$STUDY"

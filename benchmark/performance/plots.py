@@ -12,7 +12,7 @@ from matplotlib.patches import Patch
 STYLES = {
     "octopus": ("Octopus", "#006E65", "o"),
     "dumbong": ("Dumbo-NG", "#3660AF", "s"),
-    "tockowl": ("TockOwl-NG", "#A24715", "^"),
+    "tockowl": ("TockOwl", "#A24715", "^"),
     "fin": ("FIN", "#714C94", "D"),
     "aleabft": ("Alea-BFT", "#525F69", "v"),
 }

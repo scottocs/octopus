@@ -20,9 +20,17 @@ def next_batch(b):
     return b + 10_000
 
 
-def batch_plan(nodes, b):
+def delay_options(root):
+    plan = root / "aws" / "plan.json"
+    if not plan.exists():
+        return {}
+    options = read(plan)["options"]
+    return {k: options[k] for k in ("zero_delay_ms", "scale_zero_delay") if k in options}
+
+
+def batch_plan(nodes, b, **delay):
     return build_plan(studies=["batch"], nodes=nodes, batches=[b], reps=3,
-                      ell=2, window=5)
+                      ell=2, window=5, **delay)
 
 
 def load_batch(path, plan, baseline):
@@ -52,13 +60,14 @@ def load_batch(path, plan, baseline):
 def collect(root, sizes=SIZES):
     sizes = tuple(sizes)
     baseline = read(root / "aws" / "campaign.json")
+    delay = delay_options(root)
     extra = [p for p in root.glob("batch-*") if p.is_dir() and p.name[6:].isdigit()]
     curves, confirmed = defaultdict(list), {}
     nodes, b = list(sizes), 2000
     for path in [root / "aws", *sorted(extra, key=lambda p: int(p.name[6:]))]:
         require(nodes and path.name == ("aws" if b == 2000 else f"batch-{b}"),
                 f"{path}: unexpected batch or missing earlier stage")
-        for row in load_batch(path, batch_plan(nodes, b), baseline):
+        for row in load_batch(path, batch_plan(nodes, b, **delay), baseline):
             key = int(row["nodes"]), row["protocol"]
             points = curves[key]
             if points and key not in confirmed:
@@ -110,7 +119,7 @@ def sweep(root, sizes=SIZES):
     if not nodes:
         print("All committee sizes complete.")
         return
-    plan = batch_plan(nodes, b)
+    plan = batch_plan(nodes, b, **delay_options(root))
     target = root / f"batch-{b}.json"
     if target.exists():
         require(read(target) == plan, f"{target}: conflicting plan")

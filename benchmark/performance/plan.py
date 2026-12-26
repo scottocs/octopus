@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 from collections import defaultdict
 from itertools import product
 from pathlib import Path
@@ -37,6 +38,7 @@ def build_plan(
     ell=DEFAULT_OCTOPUS_WIDTH, window=DEFAULT_OCTOPUS_WINDOW, queue=1,
     batches=BATCHES, sensitivity_windows=SENSITIVITY_WINDOWS, max_silent_only=False,
     fixed_batch=1000, zero_delay_ms=DEFAULT_OCTOPUS_ZERO_DELAY_MS, ablation_window=4,
+    scale_zero_delay=False,
 ):
     if rounds is None:
         # The optional sensitivity grid includes widths 1, 2 and 3.
@@ -63,6 +65,8 @@ def build_plan(
             return
         if max_silent_only and s not in (0, (n - 1) // 3):
             return
+        if scale_zero_delay:
+            delay = round(delay * math.sqrt(n / 4))
         for protocol in protocols:
             if tag in ("sensitivity", "ablation") and protocol != "octopus":
                 continue
@@ -146,6 +150,8 @@ def build_plan(
         options["sensitivity_windows"] = list(sensitivity_windows)
     if max_silent_only:
         options["max_silent_only"] = True
+    if scale_zero_delay:
+        options["scale_zero_delay"] = True
     if fixed_batch != 1000:
         options["fixed_batch"] = fixed_batch
     if ablation_window != 4:

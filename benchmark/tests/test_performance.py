@@ -41,6 +41,19 @@ def test_full_grid_reuses_measurements_and_rotates_failures():
     assert all(c["delay_ms"] is None and c["lookahead"] is None for c in cases if c["protocol"] != "octopus")
 
 
+def test_scaled_octopus_delay_uses_full_committee_for_all_batches():
+    plan = build_plan(
+        studies=["batch", "scale"], batches=[2000], fixed_batch=2000,
+        max_silent_only=True, ell=2, window=5, zero_delay_ms=200, scale_zero_delay=True,
+    )
+    validate_plan(plan)
+    assert len(plan["runs"]) == 150
+    delays = {4: 200, 8: 283, 16: 400, 32: 566, 64: 800}
+    for c in plan["runs"]:
+        expected = delays[c["nodes"]] if c["protocol"] == "octopus" else None
+        assert c["delay_ms"] == expected
+
+
 def test_legacy_plan_without_delay_keeps_15_ms():
     plan = build_plan(studies=["scale"], nodes=[8], protocols=["octopus"], reps=1, zero_delay_ms=15)
     del plan["options"]["zero_delay_ms"]
