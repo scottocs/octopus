@@ -12,4 +12,4 @@
 
 总时延从广播开始到按序交付，包含等待。各副本的 `node*_protocol.json` 记录 `aba_input_zero_delay_ms`。用[参数扫描脚本](../benchmark/local/run_octopus_aba_delay_sweep.py)的 `--delays-ms` 指定候选值。
 
-[论文实验](../test-performance.md)可在 Octopus 模板中显式指定 `octopus_lookahead` 和 `octopus_zero_delay_ms`。省略时分别使用 1 列和包级等待值。`octopus_root_zero_delay_ms` 可单独覆盖根 ABA 的等待上限，设为 0 即跳过根等待。两项等待参数均按显式配置的非负毫秒数生效。改变前瞻仅用于消融，要求 1 ≤ 前瞻 ≤ 批宽，且窗口至少容纳一批和全部前瞻列。
+[论文实验](../benchmark/experiments/README.md)可在 Octopus 模板中显式指定 `octopus_lookahead` 和 `octopus_zero_delay_ms`。省略时分别使用 1 列和包级等待值。`octopus_root_zero_delay_ms` 可单独覆盖根 ABA 的等待上限，设为 0 即跳过根等待。两项等待参数均按显式配置的非负毫秒数生效。改变前瞻仅用于消融，要求 1 ≤ 前瞻 ≤ 批宽，且窗口至少容纳一批和全部前瞻列。

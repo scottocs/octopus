@@ -16,6 +16,7 @@ octopus-node
 # Local settings and output
 /AGENT.md
 /DEPLOYMENT.md
+/test-performance.md
 .env
 .DS_Store
 /.idea/

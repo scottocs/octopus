@@ -1,13 +1,13 @@
 # 实验入口
 
-论文实验使用 [AWS 测试与采集指南](../../test-performance.md) 和 [performance](../performance/) 模块，支持离线生成矩阵、回环验证、已部署 EC2 主机运行和结果复核。
+论文实验使用 [performance](../performance/) 模块，支持离线生成矩阵、回环验证、已部署 EC2 主机运行和结果复核。[项目首页](../../README.md) 提供四节点本地验证示例。
 
 本地 Docker 依赖见 [requirements-local.txt](../requirements-local.txt)。以下脚本从仓库根目录运行，用 `--topology` 指定 RTT 表、`--output` 指定仓库外的输出目录。默认无出口限速。
 
 | 实验 | 脚本 |
 |---|---|
 | 全部五个协议 | [run_tockowl_comparison.py](../local/run_tockowl_comparison.py) 加 `--protocols octopus dumbong tockowl fin aleabft --runs 3`，轮换顺序使平均出场位置相同 |
-| Octopus、Dumbo-NG、TockOwl-NG | [run_tockowl_comparison.py](../local/run_tockowl_comparison.py) 加 `--protocols octopus dumbong tockowl` |
+| Octopus、Dumbo-NG、TockOwl | [run_tockowl_comparison.py](../local/run_tockowl_comparison.py) 加 `--protocols octopus dumbong tockowl` |
 | Octopus、Dumbo-NG、FIN | [run_protocol_comparison.py](../local/run_protocol_comparison.py) |
 | Octopus 输入 0 的等待时间 | [run_octopus_aba_delay_sweep.py](../local/run_octopus_aba_delay_sweep.py) |
 
